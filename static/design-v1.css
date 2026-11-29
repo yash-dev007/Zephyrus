@@ -2252,21 +2252,21 @@ body {
 #chats-library-btn { display: none !important; }
 
 
-/* Workspace onboarding: prominent logo + left-aligned folder action row */
+/* Workspace onboarding: hide logo on onboarding view; show prominent logo in chat/workspace-ready */
 .chat-container.welcome-active > #welcome-screen {
-  padding: 52px 26px 32px;
+  padding: 32px 26px;
 }
 
-#welcome-screen .welcome-logo {
-  width: min(360px, 74vw);
-  max-width: 100%;
-  margin: 12px auto 28px;
-  filter: grayscale(1) brightness(1.65) contrast(1.18) drop-shadow(0 0 22px rgba(255, 255, 255, 0.18));
+.chat-container:not(.workspace-ready) #welcome-screen .welcome-logo {
+  display: none;
 }
 
 .workspace-ready #welcome-screen .welcome-logo {
+  display: block;
   width: min(420px, 78vw);
-  margin: 12px auto 24px;
+  max-width: 100%;
+  margin: 0 auto 20px;
+  filter: grayscale(1) brightness(1.65) contrast(1.18) drop-shadow(0 0 22px rgba(255, 255, 255, 0.18));
 }
 
 #welcome-screen .workbench-start {
@@ -2290,11 +2290,4 @@ body {
   padding: 8px 16px;
   font-size: 12px;
   font-weight: 500;
-}
-
-@media (max-height: 740px) {
-  .chat-container:not(.workspace-ready) #welcome-screen .welcome-logo {
-    width: min(260px, 66vw);
-    margin: 8px auto 20px;
-  }
 }

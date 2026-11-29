@@ -11,7 +11,7 @@
 .chat-top-bar > .incognito-btn.chat-corner-btn { background:var(--bg); box-shadow:none; }
 .workbench-bar { position:relative; z-index:2; }
 .workbench-starters button, .workbench-activity-row { height:auto; min-height:52px; }
-.chat-container.welcome-active > #welcome-screen { position:relative; inset:auto; transform:none; width:100%; max-width:680px; min-height:0; flex:1 1 auto; margin:0 auto; padding:52px 20px 32px; box-sizing:border-box; overflow:auto; pointer-events:auto; align-items:center; justify-content:center; }
+.chat-container.welcome-active > #welcome-screen { position:relative; inset:auto; transform:none; width:100%; max-width:680px; min-height:0; flex:1 1 auto; margin:0 auto; padding:32px 20px; box-sizing:border-box; overflow:auto; pointer-events:auto; align-items:center; justify-content:center; }
 .chat-container.welcome-active > #chat-history { display:none; }
 .chat-container.welcome-active .chat-input-bar { margin-bottom:0; flex-shrink:0; }
 .chat-container.welcome-active #welcome-screen { transform:none !important; opacity:1 !important; animation:none; transition:none; }
@@ -28,10 +28,10 @@
 .workbench-state[data-busy=true]::before { background:var(--accent); }
 .workbench-activity > span { font-variant-numeric:tabular-nums; background:var(--bg); border:1px solid var(--border); border-radius:4px; padding:2px 6px; }
 .workbench-activity[data-errors=true] > span { color:var(--danger); }
-#welcome-screen .welcome-logo { display:block; width:min(320px, 72vw); max-width:100%; margin:0 auto 14px; filter:grayscale(1) brightness(1.65) contrast(1.18) drop-shadow(0 0 22px rgba(255,255,255,.18)); }
+#welcome-screen .welcome-logo { display:none; }
 #welcome-screen .welcome-tagline { display:none; }
 .chat-container.workspace-ready.welcome-active > #welcome-screen { align-items:center; }
-.workspace-ready #welcome-screen .welcome-logo { display:block; width:min(420px, 78vw); max-width:100%; margin:0 auto 20px; }
+.workspace-ready #welcome-screen .welcome-logo { display:block; width:min(420px, 78vw); max-width:100%; margin:0 auto 20px; filter:grayscale(1) brightness(1.65) contrast(1.18) drop-shadow(0 0 22px rgba(255,255,255,.18)); }
 .workspace-ready #welcome-screen .welcome-tagline { display:block; width:100%; align-self:center; text-align:center; font:500 11px/1.8 var(--font-ui); letter-spacing:.16em; text-indent:0; margin:0 auto; color:var(--fg-muted); white-space:normal; }
 .workspace-ready #welcome-screen .welcome-sub { margin:24px auto 0; }
 .workbench-intro[hidden] { display:none; }
@@ -97,7 +97,7 @@
   .workbench-state { font-size:11px; }
 }
 @media (max-height:650px) { .chat-container.welcome-active > #welcome-screen { justify-content:flex-start; } }
-@media (max-height:740px) { .chat-container:not(.workspace-ready) #welcome-screen .welcome-logo { width:min(250px, 64vw); margin:0 auto 10px; } #welcome-screen .welcome-tip { display:none; } .workbench-starters button { padding:10px 12px; } }
+@media (max-height:740px) { #welcome-screen .welcome-tip { display:none; } .workbench-starters button { padding:10px 12px; } }
 
 /* Shared geometry: welcome, transcript and composer have one reading axis.
    These rules intentionally supersede legacy compact/mobile insets. */

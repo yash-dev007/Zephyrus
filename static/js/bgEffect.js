@@ -87,13 +87,8 @@ function _motionEnabled() {
 }
 
 export function startBackgroundEffect() {
-  if (document.getElementById('perlin-flow-canvas')) return;
-  document.body.classList.add('bg-pattern-perlin-flow');
-  // Respect prefers-reduced-motion and the user's toggle: static CSS layer
-  // only, no canvas loops.
-  if (_motionEnabled()) {
-    try { _initPerlinFlow(); } catch (_) {}
-  }
+  // Animated Perlin-flow line mesh disabled; ensure any existing canvas is removed.
+  stopBackgroundEffect();
 }
 
 export function stopBackgroundEffect() {
