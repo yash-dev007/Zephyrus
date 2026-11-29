@@ -42,7 +42,7 @@ Key properties:
 Preview clips live in [`docs/`](docs): `chat.webm`, `research.webm`, `gallery.webm`, `notes.webm`, `compare.webm`, `document.webm`, plus `zephyrus.jpg`.
 
 
-![Zephyrus UI preview](docs/Zephyrus-Chat.png)
+<p align="center"><img alt="Zephyrus UI preview" src="docs/Zephyrus-Chat.png" width="100%"></p>
 
 ## Quickstart
 
