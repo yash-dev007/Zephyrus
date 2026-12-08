@@ -44,6 +44,7 @@ from routes.chat_helpers import (
     _allowed_models_for_request,
 )
 from src.action_intents import ToolIntent, classify_tool_intent as _classify_tool_intent
+from src.tool_security import apply_plan_restrictions
 from src.tool_policy import (
     WEB_TOOL_NAMES,
     build_effective_tool_policy,
@@ -679,9 +680,11 @@ def setup_chat_routes(
         search_context = form_data.get("search_context")  # pre-fetched web search results (compare mode)
         compare_mode = str(form_data.get("compare_mode", "")).lower() == "true"
         incognito = str(form_data.get("incognito", "")).lower() == "true"
-        # Plan mode is not part of the merge-ready UI. Ignore stale clients or
-        # manual form posts that still send plan_mode=true.
-        plan_mode = False
+        # Plan mode is a real client toggle (/plan) backed by the read-only
+        # tool allowlist and the PLAN_MODE_DIRECTIVE in the agent loop. Accept
+        # both FormData and JSON callers.
+        _plan_value = form_data.get("plan_mode", (body or {}).get("plan_mode", False))
+        plan_mode = str(_plan_value).strip().lower() in ("1", "true", "yes", "on")
         chat_mode = str(form_data.get("mode", "")).lower()  # 'chat' or 'agent'
         # Workspace: confine the agent's file/shell tools to this folder.
         workspace, workspace_rejected = _resolve_request_workspace(
@@ -690,14 +693,16 @@ def setup_chat_routes(
         # Plan mode is a modifier on agent mode — it only makes sense with tools.
         if plan_mode:
             chat_mode = "agent"
-        # An approved plan being EXECUTED: the frontend sends the checklist back
-        # on each turn so we can pin it in context. This way a long plan on a
-        # weak model survives history truncation — the agent can always re-read
-        # the plan. Ignored while still proposing (plan_mode on). Capped so a
-        # huge plan can't blow the prompt.
+        # An approved plan being EXECUTED: the approval turn sends the checklist
+        # back so we can pin it in context. This way a long plan on a weak model
+        # survives history truncation — the agent can always re-read the plan.
+        # Ignored while still proposing (plan_mode on). Capped so a huge plan
+        # can't blow the prompt.
         approved_plan = ""
         if not plan_mode:
             approved_plan = str(form_data.get("approved_plan") or "").strip()[:8192]
+            if approved_plan and form_data.get("workspace") and not workspace:
+                raise HTTPException(409, "The approved workspace is unavailable. Select it and request a new plan.")
         # Did the USER explicitly pick agent mode? (vs. us auto-escalating
         # below). Skill extraction should only learn from real agent sessions,
         # not chats we quietly promoted for a notes/calendar intent.
@@ -812,10 +817,14 @@ def setup_chat_routes(
 
         # Check for research_pending BEFORE mode persist overwrites it
         do_research = str(use_research).lower() == "true"
-        if not do_research:
+        if use_research is None and not plan_mode:
             if get_session_mode(session) == 'research_pending':
                 do_research = True
                 logger.info(f"Session {session} in research_pending — auto-triggering research")
+        # Plan mode must stay on the agent-loop path: research has its own
+        # pipeline that never applies the plan-mode tool allowlist.
+        if plan_mode:
+            do_research = False
 
         att_ids = []
         if body and isinstance(body.get("attachments"), list):
@@ -827,16 +836,122 @@ def setup_chat_routes(
                 logger.warning("Failed to parse attachments JSON, ignoring attachments", exc_info=e)
 
         no_memory = str(form_data.get("no_memory", "")).lower() == "true"
-        pre_context_tool_policy = build_effective_tool_policy(
+        _research_flags = {"do": do_research}  # Mutable container for generator scope
+        # Build disabled-tools set from frontend toggles + user privileges
+        disabled_tools = set()
+        # Only disable bash when the caller *explicitly* set it to a falsy
+        # value. When unset (None), defer to per-user privilege checks below.
+        # Web search is per-turn opt-in: either the chat pre-search setting
+        # (`use_web=true`) or agent web toggle (`allow_web_search=true`) must
+        # explicitly enable it.
+        if allow_bash is not None and str(allow_bash).lower() != "true":
+            disabled_tools.add("bash")
+        _explicit_web_intent = bool(_tool_intent and _tool_intent.category == "web")
+        if is_web_search_explicitly_denied(allow_web_search) or not _search_enabled:
+            disabled_tools.update(WEB_TOOL_NAMES)
+        if _explicit_web_intent:
+            # A direct lookup/search request should not drift into personal
+            # tools or shell fallbacks. It can only use web_search/web_fetch
+            # when the request's explicit web setting enabled them.
+            disabled_tools.update({
+                "bash", "python",
+                "search_chats", "manage_skills", "manage_memory",
+                "read_file", "write_file", "edit_file",
+                "create_document", "edit_document", "update_document",
+                "manage_notes", "manage_calendar", "manage_tasks",
+                "api_call", "builtin_browser",
+            })
+            if _search_enabled:
+                disabled_tools.difference_update(WEB_TOOL_NAMES)
+            else:
+                disabled_tools.update(WEB_TOOL_NAMES)
+        elif _search_enabled:
+            disabled_tools.difference_update(WEB_TOOL_NAMES)
+
+        # Nobody/incognito mode: deny tools that would expose the user's
+        # persistent memory, past chats, or other identity-linked data.
+        if incognito:
+            disabled_tools.update({
+                "manage_memory",      # persistent memory store
+                "search_chats",       # past chat history
+                "manage_skills",      # skill presets tied to user
+            })
+
+        # Enforce per-user privileges
+        _privs = {}
+        _user = owner
+        if _user and hasattr(request.app.state, 'auth_manager') and request.app.state.auth_manager:
+            _privs = request.app.state.auth_manager.get_privileges(_user)
+        if _privs:
+            if not _privs.get("can_use_bash", True):
+                disabled_tools.update({"bash", "python", "read_file", "write_file"})
+            if not _privs.get("can_use_browser", True):
+                disabled_tools.add("builtin_browser")
+            if not _privs.get("can_use_documents", True):
+                disabled_tools.update({"create_document", "edit_document", "update_document", "suggest_document"})
+            if not _privs.get("can_generate_images", True):
+                disabled_tools.add("generate_image")
+            if not _privs.get("can_manage_memory", True):
+                disabled_tools.update({"manage_memory", "manage_skills"})
+            if not _privs.get("can_use_research", True):
+                _research_flags["do"] = False
+            if not _privs.get("can_use_agent", True):
+                chat_mode = 'chat'
+        from src.settings import is_feature_enabled
+        if not is_feature_enabled("deep_research"):
+            _research_flags["do"] = False
+        # Global admin disabled tools
+        from src.settings import get_setting
+        _global_disabled = get_setting("disabled_tools", [])
+        if _global_disabled and isinstance(_global_disabled, list):
+            disabled_tools.update(_global_disabled)
+
+        # Light auto-escalation: the user is in chat mode and just expressed a
+        # notes/calendar intent. Grant the relevant managers but withhold
+        # the heavy "do things on the computer" tools — otherwise the model
+        # tries to shell out for a request that never needed it, then fails
+        # (and looks broken when the shell is disabled).
+        if auto_escalated:
+            disabled_tools.update({
+                "bash", "python", "read_file", "write_file", "builtin_browser",
+            })
+
+        # Disable document tools in compare sessions — they break the pane UI
+        if sess.name and sess.name.startswith("[CMP]"):
+            disabled_tools.update({"create_document", "edit_document", "update_document"})
+
+        # Compare mode: disable tools based on compare type
+        if compare_mode:
+            _compare_strip = {
+                "create_document", "edit_document", "update_document",
+                "chat_with_model", "create_session", "list_sessions",
+                "send_to_session",
+                "pipeline", "manage_session", "manage_memory", "list_models",
+                "generate_image", "ui_control",
+            }
+            disabled_tools.update(_compare_strip)
+            # In chat mode compare, disable ALL agent tools (no bash, python, file ops)
+            if chat_mode == 'chat':
+                disabled_tools.update({"bash", "python", "read_file", "write_file", "web_search", "web_fetch", "search_chats", "manage_tasks"})
+
+        # Plan mode: investigate read-only, propose a plan, don't mutate. Block
+        # every tool not on the read-only allowlist. (stream_agent_loop enforces
+        # this again + drops MCP, so this is belt-and-suspenders.)
+        if plan_mode:
+            apply_plan_restrictions(disabled_tools)
+
+        tool_policy = build_effective_tool_policy(
+            disabled_tools=disabled_tools,
             last_user_message=message,
         )
-        allow_tool_preprocessing = not pre_context_tool_policy.block_all_tool_calls
+        disabled_tools = tool_policy.all_disabled_names()
+        allow_tool_preprocessing = not tool_policy.block_all_tool_calls
 
         # Inline "remember: ..." commands. The UI streams through this endpoint,
         # so handling them only in /api/chat made the command dead. The handler
         # appends the user + assistant turns itself, so answer before
         # build_chat_context adds the user message a second time.
-        if not pre_context_tool_policy.blocks("manage_memory"):
+        if not tool_policy.blocks("manage_memory"):
             _mem_reply = await chat_handler.handle_memory_command(sess, message, owner=owner)
             if _mem_reply:
                 _mem_id = None
@@ -882,6 +997,8 @@ def setup_chat_routes(
             # manage_skills (agent mode). In plain chat or incognito the
             # index would be useless / unwanted noise.
             agent_mode=(chat_mode == "agent"),
+            allow_document_creation=not tool_policy.blocks("create_document"),
+            display_command=str(form_data.get("display_command") or "")[:8192],
             allow_tool_preprocessing=allow_tool_preprocessing,
         )
 
@@ -895,7 +1012,6 @@ def setup_chat_routes(
                 _user_msg_id = _md.get("_db_id") if isinstance(_md, dict) else None
                 break
 
-        _research_flags = {"do": do_research}  # Mutable container for generator scope
 
         # Query active document — prefer explicit ID from frontend, fall back to session lookup
         active_doc = None
@@ -977,116 +1093,6 @@ def setup_chat_routes(
         finally:
             _doc_db.close()
 
-        # Build disabled-tools set from frontend toggles + user privileges
-        disabled_tools = set()
-        # Only disable bash when the caller *explicitly* set it to a falsy
-        # value. When unset (None), defer to per-user privilege checks below.
-        # Web search is per-turn opt-in: either the chat pre-search setting
-        # (`use_web=true`) or agent web toggle (`allow_web_search=true`) must
-        # explicitly enable it.
-        if allow_bash is not None and str(allow_bash).lower() != "true":
-            disabled_tools.add("bash")
-        _explicit_web_intent = bool(_tool_intent and _tool_intent.category == "web")
-        if is_web_search_explicitly_denied(allow_web_search) or not _search_enabled:
-            disabled_tools.update(WEB_TOOL_NAMES)
-        if _explicit_web_intent:
-            # A direct lookup/search request should not drift into personal
-            # tools or shell fallbacks. It can only use web_search/web_fetch
-            # when the request's explicit web setting enabled them.
-            disabled_tools.update({
-                "bash", "python",
-                "search_chats", "manage_skills", "manage_memory",
-                "read_file", "write_file", "edit_file",
-                "create_document", "edit_document", "update_document",
-                "manage_notes", "manage_calendar", "manage_tasks",
-                "api_call", "builtin_browser",
-            })
-            if _search_enabled:
-                disabled_tools.difference_update(WEB_TOOL_NAMES)
-            else:
-                disabled_tools.update(WEB_TOOL_NAMES)
-        elif _search_enabled:
-            disabled_tools.difference_update(WEB_TOOL_NAMES)
-
-        # Nobody/incognito mode: deny tools that would expose the user's
-        # persistent memory, past chats, or other identity-linked data.
-        if incognito:
-            disabled_tools.update({
-                "manage_memory",      # persistent memory store
-                "search_chats",       # past chat history
-                "manage_skills",      # skill presets tied to user
-            })
-
-        # Enforce per-user privileges
-        _privs = {}
-        _user = ctx.user
-        if _user and hasattr(request.app.state, 'auth_manager') and request.app.state.auth_manager:
-            _privs = request.app.state.auth_manager.get_privileges(_user)
-        if _privs:
-            if not _privs.get("can_use_bash", True):
-                disabled_tools.update({"bash", "python", "read_file", "write_file"})
-            if not _privs.get("can_use_browser", True):
-                disabled_tools.add("builtin_browser")
-            if not _privs.get("can_use_documents", True):
-                disabled_tools.update({"create_document", "edit_document", "update_document", "suggest_document"})
-            if not _privs.get("can_generate_images", True):
-                disabled_tools.add("generate_image")
-            if not _privs.get("can_manage_memory", True):
-                disabled_tools.update({"manage_memory", "manage_skills"})
-            if not _privs.get("can_use_research", True):
-                _research_flags["do"] = False
-            if not _privs.get("can_use_agent", True):
-                _effective_mode = 'chat'
-                chat_mode = 'chat'
-        from src.settings import is_feature_enabled
-        if not is_feature_enabled("deep_research"):
-            _research_flags["do"] = False
-        # Global admin disabled tools
-        from src.settings import get_setting
-        _global_disabled = get_setting("disabled_tools", [])
-        if _global_disabled and isinstance(_global_disabled, list):
-            disabled_tools.update(_global_disabled)
-
-        # Light auto-escalation: the user is in chat mode and just expressed a
-        # notes/calendar intent. Grant the relevant managers but withhold
-        # the heavy "do things on the computer" tools — otherwise the model
-        # tries to shell out for a request that never needed it, then fails
-        # (and looks broken when the shell is disabled).
-        if auto_escalated:
-            disabled_tools.update({
-                "bash", "python", "read_file", "write_file", "builtin_browser",
-            })
-
-        # Disable document tools in compare sessions — they break the pane UI
-        if sess.name and sess.name.startswith("[CMP]"):
-            disabled_tools.update({"create_document", "edit_document", "update_document"})
-
-        # Compare mode: disable tools based on compare type
-        if compare_mode:
-            _compare_strip = {
-                "create_document", "edit_document", "update_document",
-                "chat_with_model", "create_session", "list_sessions",
-                "send_to_session",
-                "pipeline", "manage_session", "manage_memory", "list_models",
-                "generate_image", "ui_control",
-            }
-            disabled_tools.update(_compare_strip)
-            # In chat mode compare, disable ALL agent tools (no bash, python, file ops)
-            if chat_mode == 'chat':
-                disabled_tools.update({"bash", "python", "read_file", "write_file", "web_search", "web_fetch", "search_chats", "manage_tasks"})
-
-        # Plan mode: investigate read-only, propose a plan, don't mutate. Block
-        # every tool not on the read-only allowlist. (stream_agent_loop enforces
-        # this again + drops MCP, so this is belt-and-suspenders.)
-        if plan_mode:
-            from src.tool_security import plan_mode_disabled_tools
-            disabled_tools.update(plan_mode_disabled_tools())
-
-        tool_policy = build_effective_tool_policy(
-            disabled_tools=disabled_tools,
-            last_user_message=message,
-        )
-        disabled_tools = tool_policy.all_disabled_names()
         research_blocked_by_policy = bool(
             tool_policy.blocks("trigger_research")
             or tool_policy.blocks("manage_research")
@@ -1471,7 +1477,7 @@ def setup_chat_routes(
                                     incognito=incognito, compare_mode=compare_mode,
                                     character_name=ctx.preset.character_name,
                                     owner=_user,
-                                    allow_background_extraction=not tool_policy.block_all_tool_calls,
+                                    allow_background_extraction=not plan_mode and not tool_policy.block_all_tool_calls,
                                 )
                             _stream_set(session, status="done")
                             yield chunk
@@ -1504,6 +1510,13 @@ def setup_chat_routes(
                         _tool_budget = int(get_setting("agent_max_tool_calls", 0))
                     except (TypeError, ValueError):
                         _tool_budget = 0
+                    # The Settings panel exposes a per-message round cap. It was
+                    # never forwarded here, so the loop ran unlimited rounds.
+                    try:
+                        _max_rounds = int(get_setting("agent_max_rounds", 20))
+                    except (TypeError, ValueError):
+                        _max_rounds = 20
+                    _max_rounds = max(1, min(200, _max_rounds))
 
                     _forced_tools = None
                     if _search_enabled:
@@ -1518,7 +1531,7 @@ def setup_chat_routes(
                         max_tokens=ctx.preset.max_tokens,
                         prompt_type=preset_id,
                         max_tool_calls=_tool_budget,
-                        max_rounds=0,
+                        max_rounds=_max_rounds,
                         context_length=ctx.context_length,
                         active_document=active_doc,
                         session_id=session,
@@ -1556,7 +1569,7 @@ def setup_chat_routes(
                                     "loop_breaker_triggered",
                                     "intent_nudge_exhausted",
                                     "ask_user",
-                                    "plan_update",
+                                    "plan_update", "plan_generated", "teacher_takeover", "escalation_failed",
                                 ):
                                     if data.get("type") == "agent_step":
                                         _agent_rounds = max(_agent_rounds, data.get("round", 1))
@@ -1614,12 +1627,12 @@ def setup_chat_routes(
                                     _metrics_to_save, ctx.uprefs, memory_manager, memory_vector, webhook_manager,
                                     incognito=incognito, compare_mode=compare_mode,
                                     character_name=ctx.preset.character_name,
-                                                            agent_rounds=_agent_rounds,
+                                    agent_rounds=_agent_rounds,
                                     agent_tool_calls=_agent_tool_calls,
                                     skills_manager=skills_manager,
                                     owner=_user,
                                     extract_skills=user_requested_agent,
-                                    allow_background_extraction=not tool_policy.block_all_tool_calls,
+                                    allow_background_extraction=not plan_mode and not tool_policy.block_all_tool_calls,
                                 )
                             _stream_set(session, status="done")
                             yield chunk

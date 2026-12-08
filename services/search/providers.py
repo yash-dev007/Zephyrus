@@ -3,6 +3,9 @@
 import json
 import logging
 import os
+import socket
+import time
+from functools import lru_cache
 from typing import List, Optional
 from urllib.parse import urljoin, urlparse, parse_qs
 
@@ -14,6 +17,41 @@ from .analytics import RateLimitError, error_logger
 from .query import build_enhanced_query
 
 logger = logging.getLogger(__name__)
+
+# ── SearXNG circuit breaker ──
+# A dead SearXNG instance is expensive: connecting to a refused loopback port
+# costs ~4s (one attempt per resolved address) and the HTML fallback then hits
+# the exact same host and pays it again. comprehensive_web_search retries each
+# provider twice, so a single search could burn ~17s on SearXNG before the
+# DuckDuckGo fallback even started — enough to blow the agent's tool timeout
+# and report a perfectly good fallback search as a failure. Remember the
+# outage and skip SearXNG for a short cooldown instead.
+_SEARXNG_DOWN_UNTIL: dict[str, float] = {}
+_SEARXNG_COOLDOWN_SECONDS = 60.0
+
+
+def _searxng_is_down(instance: str) -> bool:
+    return time.monotonic() < _SEARXNG_DOWN_UNTIL.get(instance, 0.0)
+
+
+def _is_connection_failure(exc: Exception) -> bool:
+    """True when ``exc`` means the host itself could not be reached."""
+    return isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout))
+
+
+def _mark_searxng_down(instance: str, exc: Exception) -> None:
+    _SEARXNG_DOWN_UNTIL[instance] = time.monotonic() + _SEARXNG_COOLDOWN_SECONDS
+    logger.warning(
+        "SearXNG instance unreachable (%s); skipping it for %.0fs",
+        exc,
+        _SEARXNG_COOLDOWN_SECONDS,
+    )
+
+
+def _reset_searxng_circuit_breaker() -> None:
+    """Clear the outage cooldown (used by tests and manual recovery)."""
+    _SEARXNG_DOWN_UNTIL.clear()
+
 
 # Provider registry — maps setting value to (label, needs_key, needs_url)
 PROVIDER_INFO = {
@@ -129,7 +167,28 @@ _NEWS_HINTS = ("news", "nyheter", "headlines", "breaking", "latest", "today", "i
 # routinely rate-limited / CAPTCHA-blocked on this instance and return nothing.
 # Pin engines that actually respond so non-news queries get results without any
 # third-party API fallback. Override via SEARXNG_GENERAL_ENGINES.
-_GENERAL_ENGINES = os.environ.get("SEARXNG_GENERAL_ENGINES", "bing,mojeek,presearch")
+_GENERAL_ENGINES = os.environ.get("SEARXNG_GENERAL_ENGINES", "bing")
+# News engines are pinned separately: the `news` category otherwise fans out to
+# every news engine, most of which are blocked and only add latency + log noise.
+_NEWS_ENGINES = os.environ.get("SEARXNG_NEWS_ENGINES", "bing news")
+# Last-resort retry when the primary pinned set returns nothing. Keep this to
+# engines that are known to answer; dropping the pin and querying the full
+# default set just re-hits the blocked engines.
+_FALLBACK_ENGINES = os.environ.get("SEARXNG_FALLBACK_ENGINES", "bing,google")
+
+
+@lru_cache(maxsize=1)
+def _searxng_client_ip() -> str:
+    """Return this container's address for the X-Real-IP header.
+
+    SearXNG's botdetection middleware logs an ERROR when a request carries
+    neither X-Forwarded-For nor X-Real-IP. Zephyrus is the only client, so
+    reporting its own address is accurate and keeps the boot logs clean.
+    """
+    try:
+        return socket.gethostbyname(socket.gethostname())
+    except OSError:
+        return "127.0.0.1"
 
 
 def searxng_search_api(query: str, count: Optional[int] = None, categories: str = "general",
@@ -137,8 +196,14 @@ def searxng_search_api(query: str, count: Optional[int] = None, categories: str 
     """Search using SearXNG JSON API. Returns list of {title, url, snippet}."""
     count = count if count is not None else _get_result_count()
     instance = _get_search_instance()
+    if _searxng_is_down(instance):
+        logger.debug("Skipping SearXNG search: instance marked unreachable")
+        return []
     api_key = ""
-    headers = {"User-Agent": WEB_FETCH_USER_AGENT}
+    headers = {
+        "User-Agent": WEB_FETCH_USER_AGENT,
+        "X-Real-IP": _searxng_client_ip(),
+    }
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     # News/fresh queries do badly in the 'general' category — it favours
@@ -160,17 +225,22 @@ def searxng_search_api(query: str, count: Optional[int] = None, categories: str 
     q_lc = query.lower()
     is_news = time_filter is not None or any(h in q_lc for h in _NEWS_HINTS)
     if is_news and categories == "general":
-        params["categories"] = "news"
+        # Pin the news engines instead of passing `categories=news`: SearXNG
+        # unions an explicit `engines` list with `categories`, so sending both
+        # queries every default engine too (the blocked ones included).
+        if _NEWS_ENGINES:
+            params["engines"] = _NEWS_ENGINES
+        else:
+            params["categories"] = "news"
         if time_filter in ("day", "week", "month", "year"):
             # 'day' is too sparse on most SearXNG news engines — widen to a week
             # so there's enough volume; the news category already biases recent.
             params["time_range"] = "week" if time_filter in ("day", "week") else time_filter
+    elif categories == "general" and _GENERAL_ENGINES:
+        # Same union caveat as above: do not also send `categories=general`.
+        params["engines"] = _GENERAL_ENGINES
     else:
         params["categories"] = categories
-        # Route general queries to engines that aren't blocked (default general
-        # set returns 0 on this instance — see _GENERAL_ENGINES).
-        if categories == "general" and _GENERAL_ENGINES:
-            params["engines"] = _GENERAL_ENGINES
     try:
         def _parse_results(results):
             return [
@@ -204,11 +274,12 @@ def searxng_search_api(query: str, count: Optional[int] = None, categories: str 
                 "q": query,
                 "format": "json",
                 "language": "en",
-                "categories": "general",
                 "safesearch": _safesearch_for("searxng"),
             }
             if _GENERAL_ENGINES:
                 fallback["engines"] = _GENERAL_ENGINES
+            else:
+                fallback["categories"] = "general"
             logger.info(
                 "SearXNG news search returned 0 results for %r; retrying general engines",
                 query,
@@ -224,14 +295,20 @@ def searxng_search_api(query: str, count: Optional[int] = None, categories: str 
             )
             active_params = fallback
             parsed, data = _run(active_params)
-        if not parsed and active_params.get("engines"):
-            fallback = dict(active_params)
-            fallback.pop("engines", None)
-            logger.info(
-                "SearXNG pinned engines returned 0 results for %r; retrying default engines",
-                query,
-            )
-            parsed, data = _run(fallback)
+        if not parsed and active_params.get("engines") and _FALLBACK_ENGINES:
+            # Do not drop the pin and retry the full default engine set: on a
+            # datacenter IP those engines are CAPTCHA-blocked and only add
+            # latency and log noise. Retry the secondary pinned set instead.
+            if active_params["engines"] != _FALLBACK_ENGINES:
+                fallback = dict(active_params)
+                fallback["engines"] = _FALLBACK_ENGINES
+                logger.info(
+                    "SearXNG pinned engines returned 0 results for %r; retrying %s",
+                    query,
+                    _FALLBACK_ENGINES,
+                )
+                active_params = fallback
+                parsed, data = _run(active_params)
         logger.info(f"SearXNG JSON API returned {len(parsed)} results for: {query}")
         if not parsed:
             unresponsive = data.get("unresponsive_engines") if isinstance(data, dict) else None
@@ -240,6 +317,12 @@ def searxng_search_api(query: str, count: Optional[int] = None, categories: str 
         return parsed
     except Exception as e:
         logger.warning(f"SearXNG JSON API search failed: {e}")
+        if _is_connection_failure(e):
+            # The HTML fallback talks to the same host and would only repeat
+            # the connect timeout; trip the breaker and let the caller fall
+            # through to the next provider immediately.
+            _mark_searxng_down(instance, e)
+            return []
         html_results = searxng_search(query, max_results=count)
         if html_results:
             logger.info(f"SearXNG HTML fallback returned {len(html_results)} results for: {query}")
@@ -249,8 +332,14 @@ def searxng_search_api(query: str, count: Optional[int] = None, categories: str 
 def searxng_search(query, max_results=10):
     """Search using SearXNG instance - parsing HTML."""
     instance = _get_search_instance()
+    if _searxng_is_down(instance):
+        logger.debug("Skipping SearXNG HTML search: instance marked unreachable")
+        return []
     api_key = ""
-    req_headers = {"User-Agent": WEB_FETCH_USER_AGENT}
+    req_headers = {
+        "User-Agent": WEB_FETCH_USER_AGENT,
+        "X-Real-IP": _searxng_client_ip(),
+    }
     if api_key:
         req_headers["Authorization"] = f"Bearer {api_key}"
     try:
@@ -276,6 +365,8 @@ def searxng_search(query, max_results=10):
             return results
     except Exception as e:
         logger.error(f"SearXNG search failed: {e}")
+        if _is_connection_failure(e):
+            _mark_searxng_down(instance, e)
     return []
 
 

@@ -110,6 +110,7 @@ Most setup happens in the UI under Settings. Use `.env` only for deployment-leve
 | `LLM_HOST` / `LLM_HOSTS` | `localhost` | Model discovery hosts |
 | `OLLAMA_BASE_URL` | — | e.g. `http://host.docker.internal:11434/v1` from Docker |
 | `SEARXNG_INSTANCE` | `http://localhost:8080` (`http://searxng:8080` in Compose) | Web search |
+| `SEARXNG_GENERAL_ENGINES` / `SEARXNG_NEWS_ENGINES` | `bing` / `bing news` | Pin SearXNG engines that answer from your IP |
 | `APP_BIND` / `APP_PORT` | `127.0.0.1` / `7000` | Host bind for Compose UI |
 | `AUTH_ENABLED` | `true` | Keep on for any network deployment |
 | `LOCALHOST_BYPASS` | `false` | Dev-only loopback bypass; keep `false` shared |
@@ -254,6 +255,8 @@ Reporting: [SECURITY.md](SECURITY.md). Threat model: [THREAT_MODEL.md](THREAT_MO
 
 ## Roadmap and docs
 
+- [Create and use a skill](docs/guides/skill.mdx)
+- [Use Agent and plan mode in a workspace](docs/guides/agents.mdx)
 - Help wanted: [ROADMAP.md](ROADMAP.md) (install smoke tests, cookbook reliability, research presets, prompt bloat, provider audits).
 - Setup deep-dive: [docs/setup.md](docs/setup.md)
 - Backup/restore: [docs/backup-restore.md](docs/backup-restore.md)

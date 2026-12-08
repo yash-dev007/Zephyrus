@@ -180,6 +180,13 @@ def setup_embedding_routes():
                 None,
                 lambda: TextEmbedding(model_name=model_name, cache_dir=cache),
             )
+            # A successful download clears any FastEmbed failure backoff so the
+            # next RAG/memory/tool-index probe picks the model up immediately.
+            try:
+                from src.embeddings import reset_fastembed_state
+                reset_fastembed_state()
+            except Exception:
+                pass
             return {"status": "downloaded", "model": model_name}
         except Exception as e:
             logger.error(f"Failed to download {model_name}: {e}")

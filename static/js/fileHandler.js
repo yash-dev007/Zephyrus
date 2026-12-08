@@ -215,8 +215,10 @@ export function renderAttachStrip() {
       renderAttachStrip();
     });
     const x = document.createElement('button');
-    x.className = 'thumb-collapsed-x';
-    x.textContent = '\u00d7';
+    x.type = 'button';
+    x.className = 'thumb-x thumb-collapsed-x';
+    x.innerHTML = _X_ICON_SVG;
+    x.setAttribute('aria-label', 'Remove all attachments');
     x.title = 'Remove all';
     x.addEventListener('click', (e) => { e.stopPropagation(); clearPending(); });
     badge.appendChild(x);
@@ -230,25 +232,41 @@ export function renderAttachStrip() {
   if (window._updateSendBtnIcon) window._updateSendBtnIcon();
 }
 
+// Inline glyphs for the attachment chips. Kept as markup (not textContent) so
+// the remove control is a crisp icon at any DPI instead of a font "×" that
+// sits off-baseline and inherits the button's text metrics.
+const _FILE_ICON_SVG = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>';
+const _X_ICON_SVG = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>';
+
 function _createChip(f, idx) {
   const chip = document.createElement('div');
   chip.className = 'thumb';
+  const name = f.name || 'pasted-image';
+  chip.title = name;
   const isImage = f.type?.startsWith('image/') || /\.(png|jpg|jpeg|gif|webp|svg|bmp)$/i.test(f.name || '');
   if (isImage) {
-    chip.classList.add('thumb-image');  // lets CSS overlay the remove-X on the corner (mobile)
+    chip.classList.add('thumb-image');  // lets CSS overlay the remove-X on the corner
     const img = document.createElement('img');
     img.className = 'thumb-img';
     img.src = _getPreviewUrl(f);
-    img.alt = f.name || 'image';
+    img.alt = name;
     chip.appendChild(img);
   } else {
+    const icon = document.createElement('span');
+    icon.className = 'thumb-file-icon';
+    icon.innerHTML = _FILE_ICON_SVG;
+    chip.appendChild(icon);
     const span = document.createElement('span');
-    span.textContent = f.name || 'pasted-image';
+    span.className = 'thumb-name';
+    span.textContent = name;
     chip.appendChild(span);
   }
   const x = document.createElement('button');
-  x.textContent = '\u00d7';
+  x.type = 'button';
+  x.className = 'thumb-x';
+  x.innerHTML = _X_ICON_SVG;
   x.setAttribute('aria-label', 'Remove attachment');
+  x.title = 'Remove';
   x.addEventListener('click', (e) => { e.stopPropagation(); removePending(idx); });
   chip.appendChild(x);
   return chip;

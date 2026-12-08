@@ -1,0 +1,47 @@
+# SearXNG bot detection / limiter configuration.
+#
+# The limiter itself is disabled (server.limiter: false in settings.yml), but
+# SearXNG always initialises botdetection and logs
+# "missing config file: /etc/searxng/limiter.toml" when this file is absent.
+# It also needs to know which networks are trusted proxies so the Docker bridge
+# address is not mistaken for a public client.
+
+[botdetection]
+
+# Number of leading bits compared when grouping a client into a network.
+ipv4_prefix = 32
+ipv6_prefix = 48
+
+# Zephyrus (and the container healthcheck) reach SearXNG over the Docker bridge.
+# Treat private ranges as trusted so X-Forwarded-For / X-Real-IP are honoured.
+trusted_proxies = [
+  '127.0.0.0/8',
+  '::1',
+  '10.0.0.0/8',
+  '172.16.0.0/12',
+  '192.168.0.0/16',
+  'fd00::/8',
+]
+
+[botdetection.ip_limit]
+
+# Link-local clients are not rate limited by default.
+filter_link_local = false
+link_token = false
+
+[botdetection.ip_lists]
+
+block_ip = []
+
+# Private networks have unrestricted access. This is a single-user, in-network
+# deployment, so there is no untrusted client to rate limit.
+pass_ip = [
+  '127.0.0.0/8',
+  '::1',
+  '10.0.0.0/8',
+  '172.16.0.0/12',
+  '192.168.0.0/16',
+  'fd00::/8',
+]
+
+pass_searxng_org = true

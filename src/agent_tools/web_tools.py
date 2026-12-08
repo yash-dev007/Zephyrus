@@ -1,9 +1,27 @@
 import asyncio
 import inspect
 import json
+import os
+import time
 from typing import Dict, Any
 
 from src.constants import MAX_OUTPUT_CHARS
+
+
+def _web_search_timeout_seconds() -> float:
+    """Budget for one web_search tool call.
+
+    A search has to run the provider chain and then fetch page bodies, so 30s
+    was routinely too tight: a fallback search that finished at ~30.0s was
+    cancelled and reported as a timeout, discarding valid results. Allow
+    ``WEB_SEARCH_TIMEOUT_SECONDS`` to tune this per deployment.
+    """
+    try:
+        value = float(os.environ.get("WEB_SEARCH_TIMEOUT_SECONDS", "60"))
+    except (TypeError, ValueError):
+        return 60.0
+    return max(5.0, value)
+
 
 class WebSearchTool:
     async def execute(self, content: str, ctx: dict) -> dict:
@@ -44,6 +62,8 @@ class WebSearchTool:
                 "elapsed_s": 0,
                 "tail": f"Searching web for: {query[:160]}",
             })
+        timeout_s = _web_search_timeout_seconds()
+        started = time.monotonic()
         try:
             text, sources = await asyncio.wait_for(
                 loop.run_in_executor(
@@ -55,11 +75,11 @@ class WebSearchTool:
                         return_sources=True,
                     ),
                 ),
-                timeout=30,
+                timeout=timeout_s,
             )
         except asyncio.TimeoutError:
             return {
-                "error": f"web_search timed out after 30s: {query[:200]}",
+                "error": f"web_search timed out after {timeout_s:.0f}s: {query[:200]}",
                 "exit_code": 1,
             }
         except Exception as e:
@@ -69,7 +89,7 @@ class WebSearchTool:
             }
         if progress_cb:
             await progress_cb({
-                "elapsed_s": 30,
+                "elapsed_s": round(time.monotonic() - started, 1),
                 "tail": "Search completed; preparing sources.",
             })
         output = text[:MAX_OUTPUT_CHARS] if len(text) > MAX_OUTPUT_CHARS else text

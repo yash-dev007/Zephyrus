@@ -92,3 +92,30 @@ def test_pdf_auto_document_uses_original_upload_name(monkeypatch, tmp_path):
     assert captured["title"] == "Quarterly Board Packet"
     assert captured["upload_id"] == pdf_path.name
 
+
+
+def test_read_only_preprocessing_inlines_pdf_without_editor_artifacts(monkeypatch, tmp_path):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from src.chat_handler import ChatHandler
+
+    path = tmp_path / "notes.pdf"
+    path.write_bytes(b"%PDF fixture")
+    upload = {"id": "pdf", "path": str(path), "mime": "application/pdf", "name": path.name}
+    handler = _FakeUploadHandler()
+    handler.resolve_upload = lambda fid, owner: upload if owner == "alice" else None
+    session = SimpleNamespace(id="chat", owner="alice", model="fixture")
+    chat = ChatHandler(None, None, None, None, None, handler)
+    monkeypatch.setattr("src.settings.get_setting", lambda key, default=None: False)
+    monkeypatch.setattr(dp, "_process_pdf", lambda path, owner: "Planning input from PDF")
+    writes = [Mock() for _ in range(3)]
+    for name, record in zip(("save_field_sidecar", "create_form_markdown_document", "create_plain_pdf_document"), writes):
+        monkeypatch.setattr(pdf_form_doc, name, record)
+    opened = []
+    _, content, *_ = asyncio.run(chat.preprocess_message(
+        "Plan the changes", ["pdf"], session, auto_opened_docs=opened, allow_document_creation=False,
+    ))
+    assert "Planning input from PDF" in content
+    assert not opened
+    assert all(not write.called for write in writes)

@@ -471,7 +471,7 @@ def test_rename_updates_upload_metadata_owner(rename_endpoint):
     updated = json.loads((upload_dir / "uploads.json").read_text(encoding="utf-8"))
     assert "alice:hash-alice" not in updated
     assert updated["alice2:hash-alice"]["owner"] == "alice2"
-    assert handler.resolve_upload(upload_id, owner="alice2")["path"] == str(upload_path)
+    assert upload_path.samefile(handler.resolve_upload(upload_id, owner="alice2")["path"])
     assert handler.resolve_upload(upload_id, owner="alice") is None
 
 
@@ -738,3 +738,18 @@ def test_rejected_rename_does_not_mutate_files(monkeypatch, tmp_path):
     assert json.loads(rp.read_text())["owner"] == "alice", "research owner mutated after rejected rename"
     assert json.loads(mem.read_text())[0]["owner"] == "alice", "memory owner mutated after rejected rename"
     assert "owner: alice" in (skill_dir / "SKILL.md").read_text(), "skill owner mutated after rejected rename"
+
+
+def test_account_rename_reports_skill_publication_failure(rename_endpoint, monkeypatch):
+    from fastapi import HTTPException
+    from services.memory.skill_catalog import SkillCatalog
+
+    endpoint, _am, root = rename_endpoint
+    (root / "skills").mkdir()
+    def fail_publication(self):
+        raise OSError("revision unavailable")
+
+    monkeypatch.setattr(SkillCatalog, "bump_revision", fail_publication)
+    with pytest.raises(HTTPException, match="account was renamed") as error:
+        asyncio.run(endpoint("alice", SimpleNamespace(username="alice2"), _request(root)))
+    assert error.value.status_code == 500

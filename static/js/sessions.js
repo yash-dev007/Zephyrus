@@ -2,6 +2,7 @@
 // This module handles all session-related operations
 
 import Storage, { KEYS } from './storage.js';
+import { discardPrivatePlan, markPrivatePlan, setPlanMode } from './planState.js';
 import uiModule, { autoResize, styledPrompt } from './ui.js';
 import chatRenderer from './chatRenderer.js';
 import { providerLogo } from './providers.js';
@@ -13,6 +14,8 @@ const API_BASE = window.location.origin;
 
 let sessions = [];
 let currentSessionId = null;
+let draftScope = {};
+export function getChatScope() { return currentSessionId || draftScope; }
 let _sessionNavToken = 0;
 let _sessionsInitialized = false;
 let _suppressNextSessionLoading = false;
@@ -251,6 +254,7 @@ function _getIncognitoIds() {
   try { return JSON.parse(sessionStorage.getItem(_INCOGNITO_SESSIONS_KEY) || '[]'); } catch { return []; }
 }
 function _markIncognito(sid) {
+  markPrivatePlan(sid);
   const ids = _getIncognitoIds();
   if (!ids.includes(sid)) { ids.push(sid); sessionStorage.setItem(_INCOGNITO_SESSIONS_KEY, JSON.stringify(ids)); }
 }
@@ -259,8 +263,10 @@ async function _cleanupIncognitoSessions() {
   const ids = _getIncognitoIds();
   if (ids.length === 0) return;
   // Keep the current active incognito session alive, delete the rest
+  ids.forEach(markPrivatePlan);
   const toDelete = ids.filter(sid => sid !== currentSessionId);
   if (toDelete.length === 0) return;
+  toDelete.forEach(discardPrivatePlan);
   const keep = ids.filter(sid => sid === currentSessionId);
   sessionStorage.setItem(_INCOGNITO_SESSIONS_KEY, JSON.stringify(keep));
   await Promise.all(toDelete.map(sid =>
@@ -279,9 +285,11 @@ let _sessionListFocused = false;
 
 /** Clear current session from UI (after delete/archive). */
 function _deselectCurrentSession(sid) {
+  discardPrivatePlan(sid);
   if (currentSessionId !== sid) return;
   _clearPeekState();
   currentSessionId = null;
+  draftScope = {};
   uiModule.el('chat-history').innerHTML = '';
   uiModule.el('current-meta').textContent = 'Zephyrus Chat';
   Storage.remove('lastSessionId');
@@ -1890,7 +1898,10 @@ export async function selectSession(id, { keepSidebar = false, showLoading = tru
     if (prevSessionId !== id && window.documentModule?.clearSelection) {
       try { window.documentModule.clearSelection(); } catch {}
     }
+    if (prevSessionId !== id) discardPrivatePlan(prevSessionId);
+    if (_isIncognitoSession(id)) markPrivatePlan(id);
     currentSessionId = id;
+    _pendingChat = null;
     // Identify Assistant / task-output sessions so we don't "trap" the user
     // there on return. Skipped from both `lastSessionId` persistence and the
     // URL hash — the user complained that coming back to Zephyrus kept
@@ -2203,7 +2214,7 @@ export async function selectSession(id, { keepSidebar = false, showLoading = tru
 // Pending session — stored locally until the first message is sent
 let _pendingChat = null; // { url, modelId, endpointId }
 
-export function createDirectChat(url, modelId, endpointId) {
+export function createDirectChat(url, modelId, endpointId, draft = {}) {
   _sessionNavToken++;
   _clearPeekState();
   // Detach any active stream so it doesn't interfere with the new chat
@@ -2219,6 +2230,8 @@ export function createDirectChat(url, modelId, endpointId) {
 
   // Don't hit the API — just store the model info and prepare the UI
   _pendingChat = { url, modelId, endpointId };
+  discardPrivatePlan(currentSessionId);
+  draftScope = draft;
   _suppressNextSessionLoading = true;
   currentSessionId = null;
   Storage.remove('lastSessionId');
@@ -2264,7 +2277,12 @@ export function createDirectChat(url, modelId, endpointId) {
 export async function materializePendingSession() {
   const pending = _pendingChat;
   if (!pending) return false;
+  const draft = draftScope;
+  const navToken = _sessionNavToken;
   _pendingChat = null;
+  const restoreDraft = () => {
+    if (_sessionNavToken === navToken && !_pendingChat) _pendingChat = pending;
+  };
 
   const incognitoChk = document.getElementById('incognito-toggle');
   const isIncognito = incognitoChk && incognitoChk.checked;
@@ -2289,6 +2307,7 @@ export async function materializePendingSession() {
     res = await fetch(`${API_BASE}/api/session`, { method: 'POST', body: fd });
   } catch (e) {
     uiModule.showError('Failed to reach backend: ' + e);
+    restoreDraft();
     return false;
   }
 
@@ -2301,12 +2320,16 @@ export async function materializePendingSession() {
 
   if (!res.ok) {
     uiModule.showError(`Session create failed (${res.status}) ${payload.detail || JSON.stringify(payload)}`);
+    restoreDraft();
     return false;
   }
 
   if (isIncognito && payload.id) {
     _markIncognito(payload.id);
   }
+  if (navToken !== _sessionNavToken) return false;
+  if (draft.planning) setPlanMode(payload.id, true);
+  draft.sessionId = payload.id;
 
   // Clear any leftover document text selection from the previous session
   if (window.documentModule?.clearSelection) {
@@ -2355,8 +2378,11 @@ export function getCurrentEndpointUrl() {
 export function setCurrentSessionId(id) {
   _sessionNavToken++;
   _checkPeekCleanup(id);
+  if (currentSessionId !== id) discardPrivatePlan(currentSessionId);
+  if (_isIncognitoSession(id)) markPrivatePlan(id);
   currentSessionId = id;
   if (!id) {
+    draftScope = {};
     _suppressNextSessionLoading = true;
     Storage.remove('lastSessionId');
     history.replaceState(null, '', window.location.pathname);
@@ -3662,6 +3688,7 @@ const sessionModule = {
   hasPendingChat,
   getPendingChat,
   getCurrentSessionId,
+  getChatScope,
   getSessions,
   getCurrentModel,
   getCurrentEndpointUrl,

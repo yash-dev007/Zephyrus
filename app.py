@@ -66,7 +66,12 @@ from core.constants import (
     REQUEST_TIMEOUT, OPENAI_API_KEY, AUTH_FILE,
 )
 from core.database import SessionLocal, ApiToken
-from core.middleware import SSESafeGZipMiddleware, SecurityHeadersMiddleware, is_cors_preflight
+from core.middleware import (
+    ClientDisconnectMiddleware,
+    SSESafeGZipMiddleware,
+    SecurityHeadersMiddleware,
+    is_cors_preflight,
+)
 from core.auth import AuthManager, normalize_known_username
 from core.exceptions import (
     SessionNotFoundError, InvalidFileUploadError,
@@ -186,6 +191,7 @@ _TIMEOUT_EXEMPT_PREFIXES = (
     "/api/upload",          # large files
     "/api/image",           # diffusion proxies (inpaint/harmonize/upscale/etc.) — own 120s httpx timeout
     "/api/memory/audit",    # retains own 120s LLM inactivity timeout
+    "/api/skills/import-from-url",  # multi-file GitHub bundle fetch; route caps at 20 min
 )
 
 
@@ -478,6 +484,12 @@ if AUTH_ENABLED:
     logger.info("Auth middleware enabled (AUTH_ENABLED=true)")
 else:
     logger.info("Auth middleware disabled (set AUTH_ENABLED=true to enable)")
+
+# Outermost user middleware: silence the "No response returned." traceback that
+# Starlette's BaseHTTPMiddleware raises when a client disconnects before the
+# response starts (browser reload/prefetch, SSE reconnect). Added last so it
+# wraps every other middleware; genuine handler errors still propagate.
+app.add_middleware(ClientDisconnectMiddleware)
 
 # ========= STATIC FILES =========
 os.makedirs(STATIC_DIR, exist_ok=True)

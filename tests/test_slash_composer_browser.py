@@ -80,13 +80,100 @@ try {
 </script>"""
 
 
+PLAN_CHECKS = r"""<output id="test-result"></output>
+<script type="module">
+const result = document.querySelector('#test-result');
+try {
+  await import('/static/app.js');
+  const { default: sessions } = await import('/static/js/sessions.js');
+  const { handleChatSubmit } = await import('/static/js/chat.js');
+  const { default: compare } = await import('/static/js/compare/index.js');
+  const requests = [];
+  let shellRequests = 0;
+  const slashHistory = [];
+  const checklist = '- [ ] Inspect the change\n- [ ] Run tests';
+  const originalFetch = window.fetch;
+  window.fetch = async (url, options) => {
+    const path = new URL(url, location.href).pathname;
+    if (path === '/api/shell/exec') shellRequests++;
+    if (path.endsWith('/message') && options?.method === 'POST') {
+      slashHistory.push(JSON.parse(options.body));
+    }
+    if (path === '/api/skills/fixture-skill/invoke') {
+      return Response.json({message: 'Prepared fixture procedure'});
+    }
+    if (path === '/api/session' && options?.method === 'POST') {
+      return Response.json({id: 'proposal-chat'});
+    }
+    if (path === '/api/chat_stream') {
+      const fields = Object.fromEntries(options.body);
+      requests.push(fields);
+      const delta = fields.plan_mode ? 'Proposed changes\n' + checklist : 'Done.';
+      return new Response('data: ' + JSON.stringify({delta}) + '\n\n' +
+                          (fields.plan_mode ? 'data: {"type":"plan_generated"}\n\n' : '') + 'data: [DONE]\n\n',
+                          {headers: {'Content-Type': 'text/event-stream'}});
+    }
+    if (options?.method === 'POST') return Response.json({});
+    return originalFetch(url, options);
+  };
+  function check(value, message) { if (!value) throw Error(message); }
+  const field = document.querySelector('#message');
+  async function submit(text) {
+    field.value = text;
+    await handleChatSubmit(new Event('submit'));
+  }
+  sessions.createDirectChat('http://fixture.test', 'fixture-model', 'fixture');
+  await submit('/plan on');
+  check(await compare.toggleMode() === false && !compare.isActive(), 'compare opened while planning');
+  await submit('Propose a change');
+  check(requests[0]?.plan_mode === 'true' && requests[0].mode === 'agent', 'missing planning request');
+  await submit('/plan status');
+  check(document.querySelector('#chat-history').lastElementChild.textContent.includes(checklist),
+        'completed checklist missing from status');
+  await submit('/plan approve');
+  check(requests[1]?.approved_plan === checklist && !requests[1].plan_mode, 'approval request mismatch');
+  check(requests[1].session === 'proposal-chat' && requests[1].use_research === 'false', 'approval target');
+  check(!document.querySelector('#chat-history').textContent.includes('Execute the approved plan above'),
+        'composed approval prompt leaked into the transcript');
+  await submit('Next message');
+  check(requests.length === 3 && !requests[2].approved_plan && !requests[2].plan_mode, 'approval reused');
+  for (const [alias, target] of [['!rm', '/chats delete'], ['!mv', '/chats rename']]) {
+    await submit(alias + ' --help');
+    check(document.querySelector('#chat-history').lastElementChild.textContent.includes(target), alias);
+  }
+  check(shellRequests === 0, 'legacy chat alias went to the shell');
+  localStorage.setItem('zephyrus-workspace', '/fixture');
+  for (const command of ['/review', '/init']) {
+    document.getElementById('research-toggle').checked = true;
+    await submit(command);
+    const request = requests.at(-1);
+    check(request.display_command === command, 'missing saved command text');
+    check(request.mode === 'agent' && request.use_research === 'false' && request.workspace === '/fixture',
+          command + ' sent in the wrong mode');
+  }
+  await submit('/fixture-skill summarize this note');
+  check(requests.length === 6, 'composed requests missing or duplicated');
+  check(requests.at(-1).mode === 'agent' && requests.at(-1).display_command === '/fixture-skill summarize this note',
+        'explicit skill was not submitted as one agent request');
+  check(!slashHistory.some(row => row.role === 'user' &&
+          requests.some(turn => turn.display_command === row.content)), 'duplicate persisted command');
+  check(!document.querySelector('#chat-history').textContent.includes('Prepared fixture procedure'),
+        'prepared skill prompt leaked into the transcript');
+  check(!document.querySelector('#chat-history').textContent.includes('Inspect the repository read-only first'),
+        'composed /init prompt leaked into the transcript');
+  result.textContent = 'passed';
+} catch (error) { result.textContent = String(error.stack || error); }
+</script>"""
+
+
 class ComposerFixture(SimpleHTTPRequestHandler):
     def do_GET(self):
-        if self.path == "/":
+        if self.path in ("/", "/plan-flow"):
             page = (Path(self.directory) / "index.html").read_text(encoding="utf-8")
             page = re.sub(r"<script\b[^>]*>.*?</script>", "", page, flags=re.S)
             page = re.sub(r'<link[^>]*href="https?://[^>]+>', "", page)
-            body = page.replace("</body>", CHECKS + "</body>").encode()
+            checks = PLAN_CHECKS if self.path == "/plan-flow" else CHECKS
+            body = page.replace("</body>", checks + "</body>").encode()
             kind = "text/html"
         elif self.path == "/api/skills/slash-catalog":
             body = b'{"skills":[{"name":"fixture-skill","help":"Review the layout and keyboard interactions of the current page.","uses":2},{"name":"harness"}]}'
@@ -107,7 +194,8 @@ class ComposerFixture(SimpleHTTPRequestHandler):
         self.wfile.write(body)
 
 
-def test_slash_composer_keyboard_and_catalog(tmp_path):
+@pytest.mark.parametrize("path", ["/", "/plan-flow"], ids=["keyboard-and-catalog", "plan-flow"])
+def test_slash_composer_browser(tmp_path, path):
     browser = os.getenv("CHROMIUM_BINARY") or shutil.which("chromium") or shutil.which("google-chrome")
     if not browser and os.name == "nt":
         edge = Path(os.environ.get("ProgramFiles(x86)", "")) / "Microsoft/Edge/Application/msedge.exe"
@@ -123,7 +211,7 @@ def test_slash_composer_keyboard_and_catalog(tmp_path):
             run = subprocess.run([
                 browser, "--headless", "--disable-gpu", "--disable-background-networking",
                 "--no-first-run", f"--user-data-dir={tmp_path / 'profile'}",
-                "--dump-dom", "--virtual-time-budget=5000", f"http://127.0.0.1:{server.server_port}/",
+                "--dump-dom", "--virtual-time-budget=7000", f"http://127.0.0.1:{server.server_port}{path}",
             ], capture_output=True, encoding="utf-8", errors="replace", timeout=45)
             marker = '<output id="test-result">'
             assert marker + "passed</output>" in run.stdout, run.stdout.partition(marker)[2][:900] or run.stderr[-900:]

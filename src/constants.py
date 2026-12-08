@@ -73,7 +73,7 @@ MAX_DIFF_LINES = 400            # cap for edit_file unified-diff display
 # and writes to the content cache. The soft cap is the default download
 # budget; the agent can raise it per call (full/max_bytes) but never past
 # the hard cap, so a model can't decide to pull a multi-GB file.
-WEB_FETCH_SOFT_MAX_BYTES = 2_000_000    # default download budget (2 MB)
+WEB_FETCH_SOFT_MAX_BYTES = 5_000_000    # default download budget (5 MB)
 WEB_FETCH_HARD_MAX_BYTES = 20_000_000   # absolute ceiling, even with override (20 MB)
 
 # API Configuration

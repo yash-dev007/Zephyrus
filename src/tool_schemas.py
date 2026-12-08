@@ -659,6 +659,32 @@ FUNCTION_TOOL_SCHEMAS = [
     {
         "type": "function",
         "function": {
+            "name": "skill",
+            "description": (
+                "Read-only skill reader. Search the eligible skill catalogue, load "
+                "a skill's procedure by name, or read a reference file inside its "
+                "bundle. This tool never creates, edits, publishes, or deletes "
+                "skills — use manage_skills for authoring. Loads are bounded; when "
+                "truncated is true, call again with offset=next_offset."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["search", "load", "reference"], "description": "search = bounded catalogue matches; load = bounded SKILL.md procedure; reference = relative file inside the skill bundle."},
+                    "query": {"type": "string", "description": "Search query (for search). Empty returns the first eligible skills."},
+                    "name": {"type": "string", "description": "Skill name (for load/reference)."},
+                    "path": {"type": "string", "description": "Relative path under the skill directory (for reference), e.g. 'references/example.md'."},
+                    "offset": {"type": "integer", "description": "Character offset for continuation (load/reference)."},
+                    "limit": {"type": "integer", "description": "Maximum characters to return (load/reference), capped by the server."},
+                    "max_items": {"type": "integer", "description": "Maximum search results, capped at 6."}
+                },
+                "required": ["action"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "manage_endpoints",
             "description": "Manage model API endpoints: list configured endpoints, add new ones, delete, enable or disable them.",
             "parameters": {
@@ -1275,7 +1301,7 @@ def function_call_to_tool_block(name: str, arguments: str) -> Optional[ToolBlock
             content = f"switch_model {value or name}"
         else:
             content = action
-    elif tool_type in ("manage_tasks", "manage_skills", "api_call",
+    elif tool_type in ("manage_tasks", "manage_skills", "skill", "api_call",
                         "manage_endpoints", "manage_mcp", "manage_webhooks",
                         "manage_tokens", "manage_documents", "manage_settings"):
         content = json.dumps(args)

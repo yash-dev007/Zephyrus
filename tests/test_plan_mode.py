@@ -102,3 +102,43 @@ def test_active_plan_note_pins_checklist():
     # Empty input → no note (so we never inject a blank pin).
     assert build_active_plan_note("") == ""
     assert build_active_plan_note("   ") == ""
+
+
+def test_plan_mode_without_reader_does_not_advertise_blocked_manage_skills(monkeypatch):
+    """Plan mode blocks manage_skills. When the read-only reader is off there
+    is no replacement, so the legacy catalogue must not tell the model to call
+    the blocked tool."""
+    import services.memory.skills as skills_mod
+    from src import agent_loop as agent
+    from src.tool_security import PLAN_MODE_MARKER, plan_mode_disabled_tools
+
+    monkeypatch.setattr(agent, "get_setting", lambda _key, default=None: default)
+    monkeypatch.setattr(agent, "get_builtin_overrides", lambda: {})
+    monkeypatch.setattr("src.skill_rollout.skill_reader_enabled", lambda: False)
+
+    class _FakeSkills:
+        def __init__(self, _data_dir):
+            pass
+
+        def index_for(self, owner=None, active_toolsets=None):
+            return [{
+                "name": "demo", "description": "demo",
+                "category": "general", "status": "published",
+            }]
+
+        def select_for_turn(self, *args, **kwargs):
+            return []
+
+        def record_match(self, *args, **kwargs):
+            pass
+
+    monkeypatch.setattr(skills_mod, "SkillsManager", _FakeSkills)
+
+    disabled = plan_mode_disabled_tools() | {PLAN_MODE_MARKER}
+    prompt, skill_index = agent._build_base_prompt(
+        disabled_tools=disabled, mcp_mgr=None, needs_admin=False,
+        relevant_tools=None, compact=False,
+    )
+
+    assert skill_index == ""
+    assert "manage_skills" not in prompt

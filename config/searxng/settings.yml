@@ -1,9 +1,48 @@
+# zephyrus-searxng-settings-v2
 use_default_settings: true
 
 server:
   secret_key: "__SEARXNG_SECRET__"
+  # Zephyrus is the only client and talks to SearXNG over the private Docker
+  # network. The limiter needs Valkey and a correct X-Forwarded-For chain, so
+  # keep it off; botdetection still runs for the self_info plugin.
+  limiter: false
 
 search:
   formats:
     - html
     - json
+  # Upstream engines are routinely rate-limited / CAPTCHA-blocked from
+  # datacenter IPs. Once an engine reports one of these, park it for a day
+  # instead of retrying it on every search (the retries are what fill the logs).
+  suspended_times:
+    SearxEngineAccessDenied: 86400
+    SearxEngineCaptcha: 86400
+    SearxEngineTooManyRequests: 86400
+
+outgoing:
+  # The upstream default is 3s, which is too tight for a cold TLS handshake to
+  # a search engine. The logs were full of "engine timeout" at exactly 3-4s.
+  request_timeout: 10.0
+  max_request_timeout: 20.0
+
+engines:
+  # Tor-only engines. No Tor proxy is configured, so they fail to load and log
+  # "loading engine ... failed: set engine to inactive!" on every boot.
+  - name: ahmia
+    inactive: true
+  - name: torch
+    inactive: true
+  # Radio Browser fetches its server list during engine init. On a fresh
+  # container that races the engine-cache SQLite schema creation and logs
+  # `sqlite3.OperationalError: no such table: properties`. Zephyrus does not
+  # use the music/radio category.
+  - name: radio browser
+    inactive: true
+  # Wikidata's SPARQL endpoint returns 403 from this host, which fails engine
+  # init and logs a traceback on every boot.
+  - name: wikidata
+    inactive: true
+  # Reuters' content API now returns 401 Unauthorized.
+  - name: reuters
+    inactive: true

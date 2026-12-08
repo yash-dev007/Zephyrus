@@ -6,6 +6,8 @@ import markdownModule from '../markdown.js';
 import spinnerModule from '../spinner.js';
 import uiModule from '../ui.js';
 import presetsModule from '../presets.js';
+import sessionModule from '../sessions.js';
+import { planModeOn } from '../planState.js';
 
 var escapeHtml = uiModule.esc;
 
@@ -147,6 +149,12 @@ async function streamToPane(paneIdx, sessionId, message, aiMsgEl, opts) {
   const aiBody = aiMsgEl ? aiMsgEl.querySelector('.body') : null;
   const hist = aiMsgEl ? aiMsgEl.parentElement : null;
   if (!aiBody) return;
+  // Pane retries bypass the main compare form. Planning may have been enabled
+  // in another tab since this comparison opened.
+  if (planModeOn(sessionModule.getChatScope())) {
+    aiBody.textContent = 'Turn off /plan in this chat before running a comparison.';
+    return;
+  }
 
   const ac = new AbortController();
   state._abortControllers[paneIdx] = ac;

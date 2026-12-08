@@ -365,6 +365,33 @@ uv pip sync requirements.lock                          # reproduce it exactly la
 
 `requirements.lock` is gitignored and platform-specific (compile it on the OS you deploy to). Regenerate it deliberately when you want to take upgrades. The plain `uv pip install -r requirements.txt` keeps following the unpinned requirements like pip does.
 
+### Faster Docker rebuilds
+
+The Dockerfile uses BuildKit cache mounts for apt and pip, so package downloads
+survive rebuilds instead of being fetched again. Two things keep that cache
+warm:
+
+- The base image is pinned by digest. An upstream `python:3.14-slim` rebuild no
+  longer changes the image ID and invalidates every layer. Refresh the pin
+  deliberately with
+  `docker buildx imagetools inspect python:3.14-slim --format '{{json .Manifest.Digest}}'`.
+- If the matching `requirements.docker-linux-<arch>-py314.lock` exists, the image installs from it instead of the
+  unpinned `requirements.txt`, so pip does no resolver backtracking and
+  downloads exactly one version of each wheel. Generate it for the image's
+  platform (not your host's):
+
+  ```bash
+  scripts/lock-requirements.sh            # linux/amd64
+  scripts/lock-requirements.sh linux/arm64
+  ```
+
+  The lock is gitignored; regenerate it deliberately when you want upgrades.
+  Without it the build still works, just with more index traffic.
+
+BuildKit is required for the cache mounts (default in Docker 23+ and Compose
+v2). If a build still feels slow, check raw throughput first — a cold build
+downloads roughly 600 MB–1 GB, so a slow link dominates everything else.
+
 ### Outlook / Office 365 email
 Zephyrus email accounts currently use IMAP/SMTP username-password auth. Outlook
 and Microsoft 365 generally require OAuth instead, so normal Microsoft mailbox
@@ -421,6 +448,9 @@ Key settings:
 | `OPENAI_API_KEY` | -- | Optional OpenAI key. Prefer adding providers in the app unless pre-seeding. |
 | `SEARXNG_INSTANCE` | `http://localhost:8080` | SearXNG URL. Docker overrides this to `http://searxng:8080`. |
 | `SEARXNG_SECRET` | generated on first Docker boot | Optional SearXNG cookie/CSRF secret. Leave blank unless you need to pin it. |
+| `SEARXNG_GENERAL_ENGINES` | `bing` | Comma-separated SearXNG engines for general searches. The default engine set is often CAPTCHA-blocked from datacenter IPs. |
+| `SEARXNG_NEWS_ENGINES` | `bing news` | Comma-separated SearXNG engines for news/fresh queries. |
+| `SEARXNG_FALLBACK_ENGINES` | `bing,google` | Secondary engine set used when the primary pin returns nothing. |
 | `APP_BIND` | `127.0.0.1` | Docker Compose host bind address for the web UI. Use `0.0.0.0` only for intentional LAN/reverse-proxy access. |
 | `APP_PORT` | `7000` | Docker Compose host port for the web UI. |
 | `APP_DATA_DIR` | `./data` | Docker Compose host directory for application data volumes. |

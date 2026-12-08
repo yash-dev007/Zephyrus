@@ -124,6 +124,33 @@ async def test_update_skill_route_passes_owner_to_manager(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_local_context_route_reads_and_updates_owned_skill(tmp_path, monkeypatch):
+    """Single-user mode may act on skills stamped by an earlier auth setup.
+
+    load(owner=None) already returns them in local context; the read/update
+    routes used to pass owner=None to the manager, which only matches
+    ownerless skills, so the UI listed a skill it could not open or edit.
+    """
+    monkeypatch.setenv("AUTH_ENABLED", "false")
+    skills_root = tmp_path / "skills"
+    path = _write_skill_md(skills_root, "general", "local-skill", "alice", "before")
+
+    sm = SkillsManager(str(tmp_path))
+    router = setup_skills_routes(sm)
+
+    get_md = _route_handler(router, "/api/skills/{skill_id}/markdown", "GET")
+    result = await get_md(_request(None), "local-skill")
+    assert "before" in result["markdown"]
+
+    update = _route_handler(router, "/api/skills/{skill_id}", "PUT")
+    res = await update(
+        _request(None), "local-skill", SkillUpdateRequest(description="after")
+    )
+    assert res == {"ok": True}
+    assert "after" in path.read_text(encoding="utf-8")
+
+
+@pytest.mark.asyncio
 async def test_save_skill_markdown_route_passes_owner_to_manager(tmp_path):
     skills_root = tmp_path / "skills"
     skill_path = _write_skill_md(skills_root, "general", "caveman-mode", "alice", "before")

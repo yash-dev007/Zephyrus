@@ -1,7 +1,10 @@
 ﻿// static/js/slashCommands.js
 // Slash command handlers and dispatcher, extracted from chat.js
 
+let _closeModalTour = null;
+
 window.cancelActiveTour = function cancelActiveTour() {
+  _closeModalTour?.();
   document.querySelectorAll('.zephyrus-highlight, .zephyrus-highlight-click')
     .forEach(e => e.classList.remove('zephyrus-highlight', 'zephyrus-highlight-click'));
   document.querySelectorAll('.tour-halo').forEach(e => e.remove());
@@ -10,6 +13,7 @@ window.cancelActiveTour = function cancelActiveTour() {
 };
 
 import Storage from './storage.js';
+import { planModeOn, setPlanMode, storedPlan, clearPlan } from './planState.js';
 import { createSkillPicker } from './skillPicker.js';
 import uiModule from './ui.js';
 import sessionModule from './sessions.js';
@@ -343,26 +347,12 @@ export async function loadSkillSlashCatalog(force = false) {
     if (!res.ok) throw new Error(`Skill catalog unavailable (HTTP ${res.status}).`);
     const data = await res.json();
     if (!Array.isArray(data.skills)) throw new Error('Invalid skill catalog response.');
-    const items = data.skills;
+    const items = data.skills.filter(skill => typeof skill?.name === 'string' && skill.name.length > 0);
     _skillCatalogCache = { at: now, items };
     document.dispatchEvent(new CustomEvent('zephyrus:skill-catalog', { detail: items }));
     return items;
   })().finally(() => { _skillCatalogPending = null; });
   return _skillCatalogPending;
-}
-
-function _submitComposedMessage(text) {
-  const msgInput = document.getElementById('message');
-  const form = document.getElementById('chat-form');
-  if (!msgInput || !form) return false;
-  // The slash handler and app-level form debounce must both release before
-  // sending the pinned prompt, otherwise the follow-up submit is dropped.
-  setTimeout(() => {
-    msgInput.value = text;
-    msgInput.dispatchEvent(new Event('input', { bubbles: true }));
-    form.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
-  }, 350);
-  return true;
 }
 
 async function _invokeSkillByName(name, requestText, ctx) {
@@ -373,14 +363,15 @@ async function _invokeSkillByName(name, requestText, ctx) {
     body: JSON.stringify({ request: requestText || '' })
   });
   if (!res.ok) {
+    ctx.echoLocalCommand?.();
     const err = await res.json().catch(() => null);
-    slashReply(ctx?.esc ? ctx.esc(err?.detail || 'Skill is not available') : 'Skill is not available');
+    slashReply(ctx.esc(err?.detail || 'Skill is not available'));
     return true;
   }
   const data = await res.json();
-  if (!data.message || !_submitComposedMessage(data.message)) {
-    slashReply('Could not start skill invocation.');
-  }
+  if (data.message) return _composeAgentPrompt(data.message);
+  ctx.echoLocalCommand?.();
+  slashReply('Could not start skill invocation.');
   return true;
 }
 
@@ -443,7 +434,7 @@ function typewriterReply(text, options = {}) {
       uiModule.scrollHistory();
       if (i >= text.length) {
         clearInterval(iv);
-        if (options.renderMarkdown) {
+        if (options.renderMarkdown && typeof markdownModule !== 'undefined') {
           requestAnimationFrame(() => {
             body.style.whiteSpace = '';
             body.innerHTML = markdownModule.processWithThinking(markdownModule.squashOutsideCode(text));
@@ -681,8 +672,9 @@ async function connectDetectedSetupEndpoint(detected) {
     if (!isLocal) fd.append('skip_probe', 'true');
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 30000);
-    const res = await fetch(`${API_BASE}/api/model-endpoints`, { method: 'POST', body: fd, credentials: 'same-origin', signal: controller.signal });
-    clearTimeout(timer);
+    const res = await fetch(`${API_BASE}/api/model-endpoints`, {
+      method: 'POST', body: fd, credentials: 'same-origin', signal: controller.signal,
+    }).finally(() => clearTimeout(timer));
     const data = await res.json();
 
     if (!res.ok) {
@@ -1165,7 +1157,7 @@ Created: ${s.created_at || '?'}</pre>`);
 
 async function _cmdSessionClear(args, ctx) {
   document.getElementById('chat-history').innerHTML = '';
-  slashReply('Chat display cleared');
+  slashReply('Transcript cleared. The conversation context is unchanged — use <code>/new</code> for a fresh context or <code>/compact</code> to shrink this one.');
   return true;
 }
 
@@ -1491,8 +1483,9 @@ async function _cmdHarness(args, ctx) {
   if (catalog.status === 'fulfilled') {
     lines.push(`Skills: ${catalog.value.length} available (/skill)`);
     for (const skill of catalog.value) {
-      if (_resolveCommand(skill.name) || Object.hasOwn(LEGACY_ALIASES, skill.name)) {
-        lines.push(`  /${skill.name} is a built-in command. Run this skill with ${skillCommandToken(skill.name)}`);
+      const token = skillCommandToken(skill.name);
+      if (token !== `/${skill.name}`) {
+        lines.push(`  /${skill.name} is a built-in command. Run this skill with ${token}`);
       }
     }
   } else {
@@ -1593,11 +1586,12 @@ async function _cmdMemorySearch(args, ctx) {
 async function _cmdSkills(args, ctx) {
   const sub = (args[0] || 'list').toLowerCase();
   const rest = args.slice(1);
+  if (!['use', 'run'].includes(sub) || !rest[0]) ctx.echoLocalCommand?.();
 
   if (sub === 'list' || sub === 'ls') {
     const skills = await loadSkillSlashCatalog(true);
     if (!skills.length) {
-      slashReply('No published skills available for slash commands.');
+      slashReply('Your skill picker is empty. Create a skill in Brain → Add, then publish it in Skills. Then run /skill again.');
       return true;
     }
     const picker = createSkillPicker(skills, skill => {
@@ -1625,7 +1619,7 @@ async function _cmdSkills(args, ctx) {
     const skills = Array.isArray(data.skills) ? data.skills : [];
     if (!skills.length) { slashReply(`No skills found for "${ctx.esc(query)}".`); return true; }
     const lines = skills.map(s =>
-      ctx.esc(`/${s.name || s.id || ''}`.padEnd(24)) + ctx.esc(s.description || '')
+      ctx.esc(skillCommandToken(s.name || s.id || '').padEnd(24)) + ctx.esc(s.description || '')
     );
     slashReply(`<pre>${lines.join('\n')}</pre>`);
     return true;
@@ -1810,22 +1804,31 @@ async function _cmdEvent(args, ctx) {
 async function _cmdShell(args, ctx) {
   const cmd = args.join(' ');
   if (!cmd) { slashReply('Usage: /sh command'); return true; }
-  slashReply(`<pre>$ ${ctx.esc(cmd)}\nRunning...</pre>`);
+  const workspace = workspaceModule.getWorkspace();
+  const where = workspace ? ` (${workspace})` : '';
+  slashReply(`<pre>$ ${ctx.esc(cmd)}${ctx.esc(where)}\nRunning...</pre>`);
   try {
+    const payload = { command: cmd };
+    if (workspace) payload.cwd = workspace;
     const res = await fetch(`${API_BASE}/api/shell/exec`, {
       method: 'POST', credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ command: cmd })
+      body: JSON.stringify(payload)
     });
+    if (!res.ok) {
+      const detail = await _responseDetail(res, `HTTP ${res.status}`);
+      slashReply(`<pre>$ ${ctx.esc(cmd)}${ctx.esc(where)}\n${ctx.esc(detail)}</pre>`);
+      return true;
+    }
     const data = await res.json();
     let out = '';
     if (data.stdout) out += data.stdout;
     if (data.stderr) out += (out ? '\n' : '') + data.stderr;
     if (!out) out = '(no output)';
     const code = data.exit_code != null ? data.exit_code : '?';
-    slashReply(`<pre>$ ${ctx.esc(cmd)}\n${ctx.esc(out)}\n[exit ${code}]</pre>`);
+    slashReply(`<pre>$ ${ctx.esc(cmd)}${ctx.esc(where)}\n${ctx.esc(out)}\n[exit ${code}]</pre>`);
   } catch (e) {
-    slashReply(`<pre>$ ${ctx.esc(cmd)}\nError: ${ctx.esc(e.message)}</pre>`);
+    slashReply(`<pre>$ ${ctx.esc(cmd)}${ctx.esc(where)}\nError: ${ctx.esc(e.message)}</pre>`);
   }
   return true;
 }
@@ -2056,6 +2059,184 @@ async function _cmdTts(args, ctx) {
 
 // ── Demo ──
 
+function _clearTourInput() {
+  const input = document.getElementById('message');
+  if (input) {
+    input.value = '';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+}
+
+function _ensureTourStyles() {
+  if (!document.getElementById('tour-styles')) {
+    const s = document.createElement('style');
+    s.id = 'tour-styles';
+    s.textContent = `
+      #tour-tooltip{position:fixed;z-index:10001;background:var(--bg);color:var(--fg);
+        border:1px solid var(--border);border-radius:8px;padding:12px 14px;max-width:280px;
+        font-family:inherit;font-size:0.8rem;line-height:1.5;
+        box-shadow:0 2px 12px rgba(0,0,0,0.3);pointer-events:auto;
+        opacity:0;transform:translateY(4px);transition:opacity 0.3s ease-out,transform 0.3s ease-out}
+      #tour-tooltip.tour-fade-in{opacity:1;transform:translateY(0)}
+      #tour-tooltip .tour-text{margin-bottom:8px;opacity:0.8}
+      .tour-arrow{position:absolute;width:10px;height:10px;background:var(--bg);
+        border:1px solid var(--border);transform:rotate(45deg);pointer-events:none}
+      .tour-nav{display:flex;align-items:center;justify-content:space-between}
+      .tour-nav button{background:none;border:1px solid var(--border);color:var(--fg);
+        cursor:pointer;font-family:inherit;border-radius:4px;transition:all .1s}
+      .tour-nav button:hover{background:color-mix(in srgb,var(--fg) 8%,transparent)}
+      .tour-nav button:active{background:color-mix(in srgb,var(--fg) 16%,transparent);transform:scale(0.95)}
+      .tour-btn-arrow{font-size:1rem;padding:4px 12px;opacity:0.6}
+      .tour-btn-arrow:hover{opacity:1}
+      .tour-btn-arrow.disabled{opacity:0.15;pointer-events:none}
+      .tour-btn-skip{font-size:0.72rem;padding:3px 10px;opacity:0.35;border-color:transparent!important}
+      .tour-btn-skip:hover{opacity:0.6}
+      .tour-btn-arrow-pulse{opacity:1;border-color:var(--accent,var(--red));color:var(--accent,var(--red));
+        animation:tour-arrow-pulse 1.2s ease-in-out infinite}
+      @keyframes tour-arrow-pulse{
+        0%,100%{box-shadow:0 0 0 0 color-mix(in srgb,var(--accent,var(--red)) 50%,transparent)}
+        50%    {box-shadow:0 0 0 6px color-mix(in srgb,var(--accent,var(--red)) 0%,transparent)}
+      }
+    `;
+    document.head.appendChild(s);
+  }
+}
+
+function _positionTourTooltip(tooltip, target, placement) {
+  tooltip.style.visibility = 'hidden';
+  tooltip.style.display = '';
+  const tw = tooltip.offsetWidth || 260;
+  const th = tooltip.offsetHeight || 100;
+  if (placement === 'center-above') {
+    // Centered horizontally, sitting in the upper third of the viewport.
+    const top = Math.max(10, window.innerHeight * 0.32 - th / 2);
+    const left = Math.max(10, window.innerWidth / 2 - tw / 2);
+    tooltip.style.top = top + 'px';
+    tooltip.style.left = left + 'px';
+    tooltip.style.visibility = '';
+    return;
+  }
+  const r = target.getBoundingClientRect();
+  const gap = 12;
+  let top, left;
+  if (r.bottom + gap + th < window.innerHeight - 10) {
+    top = r.bottom + gap;
+    left = r.left + r.width / 2 - tw / 2;
+  } else if (r.top - gap - th > 10) {
+    top = r.top - gap - th;
+    left = r.left + r.width / 2 - tw / 2;
+  } else {
+    top = r.top + r.height / 2 - th / 2;
+    left = r.right + gap;
+    if (left + tw > window.innerWidth - 10) left = r.left - tw - gap;
+  }
+  if (left + tw > window.innerWidth - 10) left = window.innerWidth - tw - 10;
+  if (left < 10) left = 10;
+  if (top < 10) top = 10;
+  tooltip.style.top = top + 'px';
+  tooltip.style.left = left + 'px';
+  tooltip.style.visibility = '';
+}
+
+function _createModalTour(tabDelay) {
+  _closeModalTour?.();
+  const lifetime = new AbortController();
+  const { signal } = lifetime;
+  const tooltip = document.createElement('div');
+  tooltip.id = 'tour-tooltip';
+  document.body.appendChild(tooltip);
+  document.body.classList.add('tour-active');
+  let removeHighlight;
+
+  function highlight(target) {
+    removeHighlight?.();
+    const halo = document.createElement('div');
+    halo.className = 'tour-halo';
+    document.body.appendChild(halo);
+    const update = () => {
+      const r = target.getBoundingClientRect();
+      halo.style.top = (r.top - 4) + 'px';
+      halo.style.left = (r.left - 4) + 'px';
+      halo.style.width = (r.width + 8) + 'px';
+      halo.style.height = (r.height + 8) + 'px';
+    };
+    update();
+    window.addEventListener('resize', update);
+    window.addEventListener('scroll', update, true);
+    // Follow the opening scale animation in tours that switch modal tabs.
+    const trackUntil = performance.now() + (tabDelay ? 500 : 0);
+    let frame = requestAnimationFrame(function track() {
+      halo.classList.add('tour-fade-in');
+      update();
+      if (performance.now() < trackUntil) frame = requestAnimationFrame(track);
+    });
+    removeHighlight = () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener('resize', update);
+      window.removeEventListener('scroll', update, true);
+      halo.remove();
+      removeHighlight = null;
+    };
+  }
+
+  function close() {
+    if (signal.aborted) return;
+    lifetime.abort();
+    removeHighlight?.();
+    tooltip.remove();
+    document.body.classList.remove('tour-active');
+    _closeModalTour = null;
+  }
+  _closeModalTour = close;
+
+  async function showStep(selector, html, options = {}) {
+    if (signal.aborted) return 'skip';
+    removeHighlight?.();
+    if (options.before) {
+      try { options.before(); } catch {}
+      if (tabDelay) await new Promise(resolve => setTimeout(resolve, tabDelay));
+    }
+    if (signal.aborted) return 'skip';
+    const target = document.querySelector(selector);
+    if (!target) return options.optional ? 'next' : 'skip';
+    highlight(target);
+    target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    tooltip.classList.remove('tour-fade-in');
+    const hint = options.advanceOnClick
+      ? '<div style="font-size:0.72rem;opacity:0.45;margin-bottom:6px;">Click the highlighted element to continue.</div>'
+      : '';
+    tooltip.innerHTML = `<div class="tour-text">${html}</div>${hint}
+      <div class="tour-nav">
+        <button class="tour-btn-arrow${options.isFirst ? ' disabled' : ''}" data-act="back">←</button>
+        <button class="tour-btn-skip" data-act="skip">${options.isLast ? 'done' : 'skip tour'}</button>
+        <button class="tour-btn-arrow" data-act="next">${options.isLast ? '✓' : '→'}</button>
+      </div>`;
+    return new Promise(resolve => {
+      const frame = requestAnimationFrame(() => {
+        _positionTourTooltip(tooltip, target, options.placement);
+        tooltip.classList.add('tour-fade-in');
+      });
+      const listeners = new AbortController();
+      const finish = action => {
+        listeners.abort();
+        cancelAnimationFrame(frame);
+        resolve(action);
+      };
+      const events = { signal: listeners.signal };
+      signal.addEventListener('abort', () => finish('skip'), events);
+      tooltip.addEventListener('click', e => {
+        const action = e.target.closest('[data-act]')?.dataset.act;
+        if (action) finish(action);
+      }, events);
+      if (options.interactive || options.advanceOnClick) {
+        target.addEventListener('click', () => finish('next'), { ...events, capture: true });
+      }
+    });
+  }
+
+  return { tooltip, signal, highlight, showStep, close, clearHighlight: () => removeHighlight?.() };
+}
+
 async function _cmdDemo(args, ctx) {
   const hasModels = await _hasConfiguredModels();
   if (!hasModels) {
@@ -2092,6 +2273,7 @@ async function _cmdDemo(args, ctx) {
   };
   // Body flag lets CSS lift overflow:hidden on parents (e.g. .sidebar) so
   // the highlight halo isn't clipped while the tour is running.
+  _closeModalTour?.();
   document.body.classList.add('tour-active');
 
   // Persist anything the user types during the tour. Several actions inside
@@ -2116,38 +2298,7 @@ async function _cmdDemo(args, ctx) {
   _draftPoll = setInterval(_restoreIfCleared, 200);
 
   // Inject styles once
-  if (!document.getElementById('tour-styles')) {
-    const s = document.createElement('style');
-    s.id = 'tour-styles';
-    s.textContent = `
-      #tour-tooltip{position:fixed;z-index:10001;background:var(--bg);color:var(--fg);
-        border:1px solid var(--border);border-radius:8px;padding:12px 14px;max-width:280px;
-        font-family:inherit;font-size:0.8rem;line-height:1.5;
-        box-shadow:0 2px 12px rgba(0,0,0,0.3);pointer-events:auto;
-        opacity:0;transform:translateY(4px);transition:opacity 0.3s ease-out,transform 0.3s ease-out}
-      #tour-tooltip.tour-fade-in{opacity:1;transform:translateY(0)}
-      #tour-tooltip .tour-text{margin-bottom:8px;opacity:0.8}
-      .tour-arrow{position:absolute;width:10px;height:10px;background:var(--bg);
-        border:1px solid var(--border);transform:rotate(45deg);pointer-events:none}
-      .tour-nav{display:flex;align-items:center;justify-content:space-between}
-      .tour-nav button{background:none;border:1px solid var(--border);color:var(--fg);
-        cursor:pointer;font-family:inherit;border-radius:4px;transition:all .1s}
-      .tour-nav button:hover{background:color-mix(in srgb,var(--fg) 8%,transparent)}
-      .tour-nav button:active{background:color-mix(in srgb,var(--fg) 16%,transparent);transform:scale(0.95)}
-      .tour-btn-arrow{font-size:1rem;padding:4px 12px;opacity:0.6}
-      .tour-btn-arrow:hover{opacity:1}
-      .tour-btn-arrow.disabled{opacity:0.15;pointer-events:none}
-      .tour-btn-skip{font-size:0.72rem;padding:3px 10px;opacity:0.35;border-color:transparent!important}
-      .tour-btn-skip:hover{opacity:0.6}
-      .tour-btn-arrow-pulse{opacity:1;border-color:var(--accent,var(--red));color:var(--accent,var(--red));
-        animation:tour-arrow-pulse 1.2s ease-in-out infinite}
-      @keyframes tour-arrow-pulse{
-        0%,100%{box-shadow:0 0 0 0 color-mix(in srgb,var(--accent,var(--red)) 50%,transparent)}
-        50%    {box-shadow:0 0 0 6px color-mix(in srgb,var(--accent,var(--red)) 0%,transparent)}
-      }
-    `;
-    document.head.appendChild(s);
-  }
+  _ensureTourStyles();
 
   // Create tooltip
   const tooltip = document.createElement('div');
@@ -2500,33 +2651,8 @@ async function _cmdTourCompare(args, ctx) {
   // The slash dispatcher doesn't auto-clear the input, so explicitly
   // wipe it — otherwise "/tour-compare" stays parked in the textarea
   // and visually competes with the tour walkthrough.
-  const _msgEl = document.getElementById('message');
-  if (_msgEl) {
-    _msgEl.value = '';
-    _msgEl.dispatchEvent(new Event('input', { bubbles: true }));
-  }
-  if (!document.getElementById('tour-styles')) {
-    const s = document.createElement('style');
-    s.id = 'tour-styles';
-    s.textContent =
-      '#tour-tooltip{position:fixed;z-index:10001;background:var(--bg);color:var(--fg);' +
-      'border:1px solid var(--border);border-radius:8px;padding:12px 14px;max-width:280px;' +
-      'font-family:inherit;font-size:0.8rem;line-height:1.5;' +
-      'box-shadow:0 2px 12px rgba(0,0,0,0.3);pointer-events:auto;' +
-      'opacity:0;transform:translateY(4px);transition:opacity 0.3s ease-out,transform 0.3s ease-out}' +
-      '#tour-tooltip.tour-fade-in{opacity:1;transform:translateY(0)}' +
-      '#tour-tooltip .tour-text{margin-bottom:8px;opacity:0.8}' +
-      '.tour-nav{display:flex;align-items:center;justify-content:space-between}' +
-      '.tour-nav button{background:none;border:1px solid var(--border);color:var(--fg);' +
-      'cursor:pointer;font-family:inherit;border-radius:4px;transition:all .1s}' +
-      '.tour-nav button:hover{background:color-mix(in srgb,var(--fg) 8%,transparent)}' +
-      '.tour-btn-arrow{font-size:1rem;padding:4px 12px;opacity:0.6}' +
-      '.tour-btn-arrow:hover{opacity:1}' +
-      '.tour-btn-arrow.disabled{opacity:0.15;pointer-events:none}' +
-      '.tour-btn-skip{font-size:0.72rem;padding:3px 10px;opacity:0.35;border-color:transparent!important}' +
-      '.tour-btn-skip:hover{opacity:0.6}';
-    document.head.appendChild(s);
-  }
+  _clearTourInput();
+  _ensureTourStyles();
 
   let overlay = document.getElementById('compare-model-overlay');
   if (!overlay) {
@@ -2543,133 +2669,7 @@ async function _cmdTourCompare(args, ctx) {
     return true;
   }
 
-  document.body.classList.add('tour-active');
-  const tooltip = document.createElement('div');
-  tooltip.id = 'tour-tooltip';
-  document.body.appendChild(tooltip);
-
-  // Track halos so we can destroy them between steps. Halos sit on the
-  // body (above modals) so the outline isn't clipped by modal-content's
-  // overflow:auto — same pattern as _cmdDemo's makeHalo.
-  let _halos = [];
-  function _makeHalo(target) {
-    const halo = document.createElement('div');
-    halo.className = 'tour-halo';
-    document.body.appendChild(halo);
-    const update = () => {
-      const r = target.getBoundingClientRect();
-      halo.style.top    = (r.top - 4) + 'px';
-      halo.style.left   = (r.left - 4) + 'px';
-      halo.style.width  = (r.width + 8) + 'px';
-      halo.style.height = (r.height + 8) + 'px';
-    };
-    update();
-    window.addEventListener('resize', update);
-    window.addEventListener('scroll', update, true);
-    requestAnimationFrame(() => halo.classList.add('tour-fade-in'));
-    return {
-      destroy() {
-        window.removeEventListener('resize', update);
-        window.removeEventListener('scroll', update, true);
-        halo.remove();
-      },
-    };
-  }
-  function _clearHalos() {
-    _halos.forEach(h => h.destroy());
-    _halos = [];
-    document.querySelectorAll('.tour-halo').forEach(e => e.remove());
-  }
-
-  const _clear = () => {
-    document.querySelectorAll('.zephyrus-highlight').forEach(e => e.classList.remove('zephyrus-highlight'));
-    _clearHalos();
-    tooltip.remove();
-    document.body.classList.remove('tour-active');
-  };
-
-  function _positionTooltip(target) {
-    const r = target.getBoundingClientRect();
-    tooltip.style.visibility = 'hidden';
-    tooltip.style.display = '';
-    const tw = tooltip.offsetWidth || 260;
-    const th = tooltip.offsetHeight || 100;
-    const gap = 12;
-    let top, left;
-    if (r.bottom + gap + th < window.innerHeight - 10) {
-      top = r.bottom + gap;
-      left = r.left + r.width / 2 - tw / 2;
-    } else if (r.top - gap - th > 10) {
-      top = r.top - gap - th;
-      left = r.left + r.width / 2 - tw / 2;
-    } else {
-      top = r.top + r.height / 2 - th / 2;
-      left = r.right + gap;
-      if (left + tw > window.innerWidth - 10) left = r.left - tw - gap;
-    }
-    if (left + tw > window.innerWidth - 10) left = window.innerWidth - tw - 10;
-    if (left < 10) left = 10;
-    if (top < 10) top = 10;
-    tooltip.style.top = top + 'px';
-    tooltip.style.left = left + 'px';
-    tooltip.style.visibility = '';
-  }
-
-  function _showStep(sel, text, opts) {
-    opts = opts || {};
-    const isFirst = !!opts.isFirst;
-    const isLast = !!opts.isLast;
-    const advanceOnClick = !!opts.advanceOnClick;
-    return new Promise(resolve => {
-      _clearHalos();
-      const target = document.querySelector(sel);
-      if (!target) return resolve('skip');
-      _halos.push(_makeHalo(target));
-      target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-
-      tooltip.classList.remove('tour-fade-in');
-      const hint = advanceOnClick
-        ? '<div style="font-size:0.72rem;opacity:0.45;margin-bottom:6px;">Click the highlighted element to continue.</div>'
-        : '';
-      tooltip.innerHTML =
-        '<div class="tour-text">' + text + '</div>' + hint +
-        '<div class="tour-nav">' +
-          '<button class="tour-btn-arrow' + (isFirst ? ' disabled' : '') + '" data-act="back">←</button>' +
-          '<button class="tour-btn-skip" data-act="skip">' + (isLast ? 'done' : 'skip tour') + '</button>' +
-          '<button class="tour-btn-arrow" data-act="next">' + (isLast ? '✓' : '→') + '</button>' +
-        '</div>';
-      requestAnimationFrame(() => {
-        _positionTooltip(target);
-        tooltip.classList.add('tour-fade-in');
-      });
-
-      let resolved = false;
-      const onClick = (e) => {
-        const hit = e.target.closest && e.target.closest('[data-act]');
-        const act = hit && hit.dataset.act;
-        if (!act) return;
-        if (resolved) return;
-        resolved = true;
-        tooltip.removeEventListener('click', onClick);
-        if (advanceOnClick) document.removeEventListener('click', onTargetClick, true);
-        resolve(act);
-      };
-      // Capture-phase listener so we hear the target click before any
-      // child handler that might stopPropagation.
-      const onTargetClick = (e) => {
-        if (resolved) return;
-        if (!target.contains(e.target) && e.target !== target) return;
-        resolved = true;
-        tooltip.removeEventListener('click', onClick);
-        document.removeEventListener('click', onTargetClick, true);
-        resolve('next');
-      };
-      tooltip.addEventListener('click', onClick);
-      if (advanceOnClick) {
-        document.addEventListener('click', onTargetClick, true);
-      }
-    });
-  }
+  const tour = _createModalTour(0);
 
   // ── Phase 1: model-selector modal ──
   // Scope every selector to #compare-model-overlay so we don't accidentally
@@ -2694,16 +2694,17 @@ async function _cmdTourCompare(args, ctx) {
 
   for (let i = 0; i < phase1.length; i++) {
     const step = phase1[i];
-    const res = await _showStep(step.sel, step.text, {
+    const res = await tour.showStep(step.sel, step.text, {
       isFirst: i === 0,
       isLast: false,
     });
-    if (res === 'skip') { _clear(); return true; }
+    if (res === 'skip') { tour.close(); return true; }
     if (res === 'back') { if (i > 0) i -= 2; continue; }
   }
 
   // ── Wait for the modal to close and the compare panes to come up ──
-  _clearHalos();
+  const { tooltip } = tour;
+  tour.clearHighlight();
   tooltip.innerHTML =
     '<div class="tour-text">Click <b>Start</b> when ready — it will probe the models before beginning.</div>' +
     '<div class="tour-nav">' +
@@ -2714,36 +2715,36 @@ async function _cmdTourCompare(args, ctx) {
   // glows the same way as the previous steps.
   const startBtn = document.querySelector('#compare-model-overlay .research-start-btn');
   if (startBtn) {
-    _halos.push(_makeHalo(startBtn));
-    requestAnimationFrame(() => _positionTooltip(startBtn));
+    tour.highlight(startBtn);
+    requestAnimationFrame(() => _positionTourTooltip(tooltip, startBtn));
   } else {
     // Fallback: park near the top if the start button isn't around (yet).
     tooltip.style.left = ((window.innerWidth / 2) - 140) + 'px';
     tooltip.style.top  = '20px';
   }
 
-  const skipDuringWait = new Promise(resolve => {
-    const onClick = (e) => {
-      const hit = e.target.closest && e.target.closest('[data-act="skip"]');
-      if (!hit) return;
-      tooltip.removeEventListener('click', onClick);
-      resolve('skip');
+  const waitRes = await new Promise(resolve => {
+    let timer;
+    const listeners = new AbortController();
+    const events = { signal: listeners.signal };
+    const finish = action => {
+      clearTimeout(timer);
+      listeners.abort();
+      resolve(action);
     };
-    tooltip.addEventListener('click', onClick);
-  });
-  const modalClosed = new Promise(resolve => {
+    tooltip.addEventListener('click', e => {
+      if (e.target.closest('[data-act="skip"]')) finish('skip');
+    }, events);
+    tour.signal.addEventListener('abort', () => finish('skip'), events);
     const tick = () => {
-      if (!document.getElementById('compare-model-overlay')
-          && (document.getElementById('compare-check-btn') || document.getElementById('cmp-eval-btn'))) {
-        resolve('ready');
-      } else {
-        setTimeout(tick, 200);
-      }
+      if (tour.signal.aborted) finish('skip');
+      else if (!document.getElementById('compare-model-overlay')
+          && (document.getElementById('compare-check-btn') || document.getElementById('cmp-eval-btn'))) finish('ready');
+      else timer = setTimeout(tick, 200);
     };
     tick();
   });
-  const waitRes = await Promise.race([skipDuringWait, modalClosed]);
-  if (waitRes === 'skip') { _clear(); return true; }
+  if (waitRes === 'skip') { tour.close(); return true; }
 
   // Small breather so any entry animation finishes before we measure.
   await new Promise(r => setTimeout(r, 300));
@@ -2764,16 +2765,16 @@ async function _cmdTourCompare(args, ctx) {
 
   for (let i = 0; i < phase2.length; i++) {
     const step = phase2[i];
-    const res = await _showStep(step.sel, step.text, {
+    const res = await tour.showStep(step.sel, step.text, {
       isFirst: i === 0,
       isLast: i === phase2.length - 1,
       advanceOnClick: !!step.advanceOnClick,
     });
-    if (res === 'skip') { _clear(); return true; }
+    if (res === 'skip') { tour.close(); return true; }
     if (res === 'back') { if (i > 0) i -= 2; continue; }
   }
 
-  _clear();
+  tour.close();
   await typewriterReply('That’s it, you’ll figure out the rest! Have fun!');
   return true;
 }
@@ -2781,35 +2782,10 @@ async function _cmdTourCompare(args, ctx) {
 // ── Cookbook tour ──
 async function _cmdTourCookbook(args, ctx) {
   // Clear the chat input so "/tour-cookbook" doesn't linger.
-  const _msgEl = document.getElementById('message');
-  if (_msgEl) {
-    _msgEl.value = '';
-    _msgEl.dispatchEvent(new Event('input', { bubbles: true }));
-  }
+  _clearTourInput();
 
   // Idempotent tour-styles injection (shared with /tour and /tour-compare).
-  if (!document.getElementById('tour-styles')) {
-    const s = document.createElement('style');
-    s.id = 'tour-styles';
-    s.textContent =
-      '#tour-tooltip{position:fixed;z-index:10001;background:var(--bg);color:var(--fg);' +
-      'border:1px solid var(--border);border-radius:8px;padding:12px 14px;max-width:280px;' +
-      'font-family:inherit;font-size:0.8rem;line-height:1.5;' +
-      'box-shadow:0 2px 12px rgba(0,0,0,0.3);pointer-events:auto;' +
-      'opacity:0;transform:translateY(4px);transition:opacity 0.3s ease-out,transform 0.3s ease-out}' +
-      '#tour-tooltip.tour-fade-in{opacity:1;transform:translateY(0)}' +
-      '#tour-tooltip .tour-text{margin-bottom:8px;opacity:0.8}' +
-      '.tour-nav{display:flex;align-items:center;justify-content:space-between}' +
-      '.tour-nav button{background:none;border:1px solid var(--border);color:var(--fg);' +
-      'cursor:pointer;font-family:inherit;border-radius:4px;transition:all .1s}' +
-      '.tour-nav button:hover{background:color-mix(in srgb,var(--fg) 8%,transparent)}' +
-      '.tour-btn-arrow{font-size:1rem;padding:4px 12px;opacity:0.6}' +
-      '.tour-btn-arrow:hover{opacity:1}' +
-      '.tour-btn-arrow.disabled{opacity:0.15;pointer-events:none}' +
-      '.tour-btn-skip{font-size:0.72rem;padding:3px 10px;opacity:0.35;border-color:transparent!important}' +
-      '.tour-btn-skip:hover{opacity:0.6}';
-    document.head.appendChild(s);
-  }
+  _ensureTourStyles();
 
   // Open the cookbook modal if it's not already up.
   let modal = document.getElementById('cookbook-modal');
@@ -2827,118 +2803,7 @@ async function _cmdTourCookbook(args, ctx) {
     return true;
   }
 
-  document.body.classList.add('tour-active');
-  const tooltip = document.createElement('div');
-  tooltip.id = 'tour-tooltip';
-  document.body.appendChild(tooltip);
-
-  let _halos = [];
-  function _makeHalo(target) {
-    const halo = document.createElement('div');
-    halo.className = 'tour-halo';
-    document.body.appendChild(halo);
-    const update = () => {
-      const r = target.getBoundingClientRect();
-      halo.style.top    = (r.top - 4) + 'px';
-      halo.style.left   = (r.left - 4) + 'px';
-      halo.style.width  = (r.width + 8) + 'px';
-      halo.style.height = (r.height + 8) + 'px';
-    };
-    update();
-    window.addEventListener('resize', update);
-    window.addEventListener('scroll', update, true);
-    requestAnimationFrame(() => halo.classList.add('tour-fade-in'));
-    return { destroy() {
-      window.removeEventListener('resize', update);
-      window.removeEventListener('scroll', update, true);
-      halo.remove();
-    } };
-  }
-  function _clearHalos() {
-    _halos.forEach(h => h.destroy());
-    _halos = [];
-    document.querySelectorAll('.tour-halo').forEach(e => e.remove());
-  }
-  const _clear = () => {
-    document.querySelectorAll('.zephyrus-highlight').forEach(e => e.classList.remove('zephyrus-highlight'));
-    _clearHalos();
-    tooltip.remove();
-    document.body.classList.remove('tour-active');
-  };
-
-  function _positionTooltip(target, placement) {
-    tooltip.style.visibility = 'hidden';
-    tooltip.style.display = '';
-    const tw = tooltip.offsetWidth || 260;
-    const th = tooltip.offsetHeight || 100;
-    if (placement === 'center-above') {
-      // Centered horizontally, sitting in the upper third of the viewport.
-      const top = Math.max(10, window.innerHeight * 0.32 - th / 2);
-      const left = Math.max(10, window.innerWidth / 2 - tw / 2);
-      tooltip.style.top = top + 'px';
-      tooltip.style.left = left + 'px';
-      tooltip.style.visibility = '';
-      return;
-    }
-    const r = target.getBoundingClientRect();
-    const gap = 12;
-    let top, left;
-    if (r.bottom + gap + th < window.innerHeight - 10) {
-      top = r.bottom + gap;
-      left = r.left + r.width / 2 - tw / 2;
-    } else if (r.top - gap - th > 10) {
-      top = r.top - gap - th;
-      left = r.left + r.width / 2 - tw / 2;
-    } else {
-      top = r.top + r.height / 2 - th / 2;
-      left = r.right + gap;
-      if (left + tw > window.innerWidth - 10) left = r.left - tw - gap;
-    }
-    if (left + tw > window.innerWidth - 10) left = window.innerWidth - tw - 10;
-    if (left < 10) left = 10;
-    if (top < 10) top = 10;
-    tooltip.style.top = top + 'px';
-    tooltip.style.left = left + 'px';
-    tooltip.style.visibility = '';
-  }
-
-  function _showStep(sel, text, opts) {
-    opts = opts || {};
-    const isFirst = !!opts.isFirst;
-    const isLast = !!opts.isLast;
-    const before = opts.before;
-    const placement = opts.placement;
-    return new Promise(resolve => {
-      _clearHalos();
-      if (before) { try { before(); } catch (_) {} }
-      const target = document.querySelector(sel);
-      if (!target) return resolve('skip');
-      _halos.push(_makeHalo(target));
-      target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-
-      tooltip.classList.remove('tour-fade-in');
-      tooltip.innerHTML =
-        '<div class="tour-text">' + text + '</div>' +
-        '<div class="tour-nav">' +
-          '<button class="tour-btn-arrow' + (isFirst ? ' disabled' : '') + '" data-act="back">←</button>' +
-          '<button class="tour-btn-skip" data-act="skip">' + (isLast ? 'done' : 'skip tour') + '</button>' +
-          '<button class="tour-btn-arrow" data-act="next">' + (isLast ? '✓' : '→') + '</button>' +
-        '</div>';
-      requestAnimationFrame(() => {
-        _positionTooltip(target, placement);
-        tooltip.classList.add('tour-fade-in');
-      });
-
-      const onClick = (e) => {
-        const hit = e.target.closest && e.target.closest('[data-act]');
-        const act = hit && hit.dataset.act;
-        if (!act) return;
-        tooltip.removeEventListener('click', onClick);
-        resolve(act);
-      };
-      tooltip.addEventListener('click', onClick);
-    });
-  }
+  const tour = _createModalTour(0);
 
   function _clickTab(name) {
     const tab = modal.querySelector('.cookbook-tab[data-backend="' + name + '"]');
@@ -2987,19 +2852,19 @@ async function _cmdTourCookbook(args, ctx) {
 
   for (let i = 0; i < steps.length; i++) {
     const step = steps[i];
-    const res = await _showStep(step.sel, step.text, {
+    const res = await tour.showStep(step.sel, step.text, {
       isFirst: i === 0,
       isLast: i === steps.length - 1,
       before: step.before,
       placement: step.placement,
     });
-    if (res === 'skip') { _clear(); return true; }
+    if (res === 'skip') { tour.close(); return true; }
     if (res === 'back') { if (i > 0) i -= 2; continue; }
   }
 
   // Leave Cookbook on the Download tab so the user can start downloading immediately.
   _clickTab('Search');
-  _clear();
+  tour.close();
   await typewriterReply('That’s Cookbook. Pick a model that catches your eye and let it cook.');
   return true;
 }
@@ -3007,35 +2872,10 @@ async function _cmdTourCookbook(args, ctx) {
 // ── Settings tour ──
 async function _cmdTourSettings(args, ctx) {
   // Clear the chat input so "/tour-settings" doesn't linger.
-  const _msgEl = document.getElementById('message');
-  if (_msgEl) {
-    _msgEl.value = '';
-    _msgEl.dispatchEvent(new Event('input', { bubbles: true }));
-  }
+  _clearTourInput();
 
   // Idempotent tour-styles injection.
-  if (!document.getElementById('tour-styles')) {
-    const s = document.createElement('style');
-    s.id = 'tour-styles';
-    s.textContent =
-      '#tour-tooltip{position:fixed;z-index:10001;background:var(--bg);color:var(--fg);' +
-      'border:1px solid var(--border);border-radius:8px;padding:12px 14px;max-width:280px;' +
-      'font-family:inherit;font-size:0.8rem;line-height:1.5;' +
-      'box-shadow:0 2px 12px rgba(0,0,0,0.3);pointer-events:auto;' +
-      'opacity:0;transform:translateY(4px);transition:opacity 0.3s ease-out,transform 0.3s ease-out}' +
-      '#tour-tooltip.tour-fade-in{opacity:1;transform:translateY(0)}' +
-      '#tour-tooltip .tour-text{margin-bottom:8px;opacity:0.8}' +
-      '.tour-nav{display:flex;align-items:center;justify-content:space-between}' +
-      '.tour-nav button{background:none;border:1px solid var(--border);color:var(--fg);' +
-      'cursor:pointer;font-family:inherit;border-radius:4px;transition:all .1s}' +
-      '.tour-nav button:hover{background:color-mix(in srgb,var(--fg) 8%,transparent)}' +
-      '.tour-btn-arrow{font-size:1rem;padding:4px 12px;opacity:0.6}' +
-      '.tour-btn-arrow:hover{opacity:1}' +
-      '.tour-btn-arrow.disabled{opacity:0.15;pointer-events:none}' +
-      '.tour-btn-skip{font-size:0.72rem;padding:3px 10px;opacity:0.35;border-color:transparent!important}' +
-      '.tour-btn-skip:hover{opacity:0.6}';
-    document.head.appendChild(s);
-  }
+  _ensureTourStyles();
 
   // Open the settings modal.
   let modal = document.getElementById('settings-modal');
@@ -3054,127 +2894,7 @@ async function _cmdTourSettings(args, ctx) {
     return true;
   }
 
-  document.body.classList.add('tour-active');
-  const tooltip = document.createElement('div');
-  tooltip.id = 'tour-tooltip';
-  document.body.appendChild(tooltip);
-
-  let _halos = [];
-  function _makeHalo(target) {
-    const halo = document.createElement('div');
-    halo.className = 'tour-halo';
-    document.body.appendChild(halo);
-    const update = () => {
-      const r = target.getBoundingClientRect();
-      halo.style.top    = (r.top - 4) + 'px';
-      halo.style.left   = (r.left - 4) + 'px';
-      halo.style.width  = (r.width + 8) + 'px';
-      halo.style.height = (r.height + 8) + 'px';
-    };
-    update();
-    // Track the modal-enter scale animation (see task-tour notes).
-    const _tStart = performance.now();
-    let _rafId = 0;
-    const tick = () => {
-      update();
-      if (performance.now() - _tStart < 500) _rafId = requestAnimationFrame(tick);
-    };
-    _rafId = requestAnimationFrame(tick);
-    window.addEventListener('resize', update);
-    window.addEventListener('scroll', update, true);
-    requestAnimationFrame(() => halo.classList.add('tour-fade-in'));
-    return { destroy() {
-      if (_rafId) cancelAnimationFrame(_rafId);
-      window.removeEventListener('resize', update);
-      window.removeEventListener('scroll', update, true);
-      halo.remove();
-    } };
-  }
-  function _clearHalos() {
-    _halos.forEach(h => h.destroy());
-    _halos = [];
-    document.querySelectorAll('.tour-halo').forEach(e => e.remove());
-  }
-  const _clear = () => {
-    _clearHalos();
-    tooltip.remove();
-    document.body.classList.remove('tour-active');
-  };
-
-  function _positionTooltip(target, placement) {
-    tooltip.style.visibility = 'hidden';
-    tooltip.style.display = '';
-    const tw = tooltip.offsetWidth || 260;
-    const th = tooltip.offsetHeight || 100;
-    if (placement === 'center-above') {
-      const top = Math.max(10, window.innerHeight * 0.32 - th / 2);
-      const left = Math.max(10, window.innerWidth / 2 - tw / 2);
-      tooltip.style.top = top + 'px';
-      tooltip.style.left = left + 'px';
-      tooltip.style.visibility = '';
-      return;
-    }
-    const r = target.getBoundingClientRect();
-    const gap = 12;
-    let top, left;
-    if (r.bottom + gap + th < window.innerHeight - 10) {
-      top = r.bottom + gap;
-      left = r.left + r.width / 2 - tw / 2;
-    } else if (r.top - gap - th > 10) {
-      top = r.top - gap - th;
-      left = r.left + r.width / 2 - tw / 2;
-    } else {
-      top = r.top + r.height / 2 - th / 2;
-      left = r.right + gap;
-      if (left + tw > window.innerWidth - 10) left = r.left - tw - gap;
-    }
-    if (left + tw > window.innerWidth - 10) left = window.innerWidth - tw - 10;
-    if (left < 10) left = 10;
-    if (top < 10) top = 10;
-    tooltip.style.top = top + 'px';
-    tooltip.style.left = left + 'px';
-    tooltip.style.visibility = '';
-  }
-
-  function _showStep(sel, text, opts) {
-    opts = opts || {};
-    const isFirst = !!opts.isFirst;
-    const isLast = !!opts.isLast;
-    const before = opts.before;
-    const placement = opts.placement;
-    return new Promise(resolve => {
-      _clearHalos();
-      if (before) { try { before(); } catch (_) {} }
-      setTimeout(() => {
-        const target = document.querySelector(sel);
-        if (!target) return resolve('skip');
-        _halos.push(_makeHalo(target));
-        target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-
-        tooltip.classList.remove('tour-fade-in');
-        tooltip.innerHTML =
-          '<div class="tour-text">' + text + '</div>' +
-          '<div class="tour-nav">' +
-            '<button class="tour-btn-arrow' + (isFirst ? ' disabled' : '') + '" data-act="back">←</button>' +
-            '<button class="tour-btn-skip" data-act="skip">' + (isLast ? 'done' : 'skip tour') + '</button>' +
-            '<button class="tour-btn-arrow" data-act="next">' + (isLast ? '✓' : '→') + '</button>' +
-          '</div>';
-        requestAnimationFrame(() => {
-          _positionTooltip(target, placement);
-          tooltip.classList.add('tour-fade-in');
-        });
-
-        const onClick = (e) => {
-          const hit = e.target.closest && e.target.closest('[data-act]');
-          const act = hit && hit.dataset.act;
-          if (!act) return;
-          tooltip.removeEventListener('click', onClick);
-          resolve(act);
-        };
-        tooltip.addEventListener('click', onClick);
-      }, before ? 160 : 0);
-    });
-  }
+  const tour = _createModalTour(160);
 
   function _clickNav(tab) {
     const btn = modal.querySelector('.settings-nav-item[data-settings-tab="' + tab + '"]');
@@ -3216,19 +2936,19 @@ async function _cmdTourSettings(args, ctx) {
 
   for (let i = 0; i < steps.length; i++) {
     const step = steps[i];
-    const res = await _showStep(step.sel, step.text, {
+    const res = await tour.showStep(step.sel, step.text, {
       isFirst: i === 0,
       isLast: i === steps.length - 1,
       before: step.before,
       placement: step.placement,
     });
-    if (res === 'skip') { _clear(); return true; }
+    if (res === 'skip') { tour.close(); return true; }
     if (res === 'back') { if (i > 0) i -= 2; continue; }
   }
 
   // Land on the first tab so the user has a familiar starting point.
   _clickNav('services');
-  _clear();
+  tour.close();
   await typewriterReply('See? Not so bad. Tweak away.');
   return true;
 }
@@ -3236,36 +2956,11 @@ async function _cmdTourSettings(args, ctx) {
 // ── Gallery tour ──
 async function _cmdTourGallery(args, ctx) {
   // Clear the chat input so "/tour-gallery" doesn't linger.
-  const _msgEl = document.getElementById('message');
-  if (_msgEl) {
-    _msgEl.value = '';
-    _msgEl.dispatchEvent(new Event('input', { bubbles: true }));
-  }
+  _clearTourInput();
   try { localStorage.setItem('zephyrus-notes-first-open-hint-v1', '1'); } catch (_) {}
   document.getElementById('notes-first-open-hint')?.remove();
 
-  if (!document.getElementById('tour-styles')) {
-    const s = document.createElement('style');
-    s.id = 'tour-styles';
-    s.textContent =
-      '#tour-tooltip{position:fixed;z-index:10001;background:var(--bg);color:var(--fg);' +
-      'border:1px solid var(--border);border-radius:8px;padding:12px 14px;max-width:280px;' +
-      'font-family:inherit;font-size:0.8rem;line-height:1.5;' +
-      'box-shadow:0 2px 12px rgba(0,0,0,0.3);pointer-events:auto;' +
-      'opacity:0;transform:translateY(4px);transition:opacity 0.3s ease-out,transform 0.3s ease-out}' +
-      '#tour-tooltip.tour-fade-in{opacity:1;transform:translateY(0)}' +
-      '#tour-tooltip .tour-text{margin-bottom:8px;opacity:0.8}' +
-      '.tour-nav{display:flex;align-items:center;justify-content:space-between}' +
-      '.tour-nav button{background:none;border:1px solid var(--border);color:var(--fg);' +
-      'cursor:pointer;font-family:inherit;border-radius:4px;transition:all .1s}' +
-      '.tour-nav button:hover{background:color-mix(in srgb,var(--fg) 8%,transparent)}' +
-      '.tour-btn-arrow{font-size:1rem;padding:4px 12px;opacity:0.6}' +
-      '.tour-btn-arrow:hover{opacity:1}' +
-      '.tour-btn-arrow.disabled{opacity:0.15;pointer-events:none}' +
-      '.tour-btn-skip{font-size:0.72rem;padding:3px 10px;opacity:0.35;border-color:transparent!important}' +
-      '.tour-btn-skip:hover{opacity:0.6}';
-    document.head.appendChild(s);
-  }
+  _ensureTourStyles();
 
   // Open the gallery modal.
   let modal = document.getElementById('gallery-modal');
@@ -3284,126 +2979,7 @@ async function _cmdTourGallery(args, ctx) {
     return true;
   }
 
-  document.body.classList.add('tour-active');
-  const tooltip = document.createElement('div');
-  tooltip.id = 'tour-tooltip';
-  document.body.appendChild(tooltip);
-
-  let _halos = [];
-  function _makeHalo(target) {
-    const halo = document.createElement('div');
-    halo.className = 'tour-halo';
-    document.body.appendChild(halo);
-    const update = () => {
-      const r = target.getBoundingClientRect();
-      halo.style.top    = (r.top - 4) + 'px';
-      halo.style.left   = (r.left - 4) + 'px';
-      halo.style.width  = (r.width + 8) + 'px';
-      halo.style.height = (r.height + 8) + 'px';
-    };
-    update();
-    const _tStart = performance.now();
-    let _rafId = 0;
-    const tick = () => {
-      update();
-      if (performance.now() - _tStart < 500) _rafId = requestAnimationFrame(tick);
-    };
-    _rafId = requestAnimationFrame(tick);
-    window.addEventListener('resize', update);
-    window.addEventListener('scroll', update, true);
-    requestAnimationFrame(() => halo.classList.add('tour-fade-in'));
-    return { destroy() {
-      if (_rafId) cancelAnimationFrame(_rafId);
-      window.removeEventListener('resize', update);
-      window.removeEventListener('scroll', update, true);
-      halo.remove();
-    } };
-  }
-  function _clearHalos() {
-    _halos.forEach(h => h.destroy());
-    _halos = [];
-    document.querySelectorAll('.tour-halo').forEach(e => e.remove());
-  }
-  const _clear = () => {
-    _clearHalos();
-    tooltip.remove();
-    document.body.classList.remove('tour-active');
-  };
-
-  function _positionTooltip(target, placement) {
-    tooltip.style.visibility = 'hidden';
-    tooltip.style.display = '';
-    const tw = tooltip.offsetWidth || 260;
-    const th = tooltip.offsetHeight || 100;
-    if (placement === 'center-above') {
-      const top = Math.max(10, window.innerHeight * 0.32 - th / 2);
-      const left = Math.max(10, window.innerWidth / 2 - tw / 2);
-      tooltip.style.top = top + 'px';
-      tooltip.style.left = left + 'px';
-      tooltip.style.visibility = '';
-      return;
-    }
-    const r = target.getBoundingClientRect();
-    const gap = 12;
-    let top, left;
-    if (r.bottom + gap + th < window.innerHeight - 10) {
-      top = r.bottom + gap;
-      left = r.left + r.width / 2 - tw / 2;
-    } else if (r.top - gap - th > 10) {
-      top = r.top - gap - th;
-      left = r.left + r.width / 2 - tw / 2;
-    } else {
-      top = r.top + r.height / 2 - th / 2;
-      left = r.right + gap;
-      if (left + tw > window.innerWidth - 10) left = r.left - tw - gap;
-    }
-    if (left + tw > window.innerWidth - 10) left = window.innerWidth - tw - 10;
-    if (left < 10) left = 10;
-    if (top < 10) top = 10;
-    tooltip.style.top = top + 'px';
-    tooltip.style.left = left + 'px';
-    tooltip.style.visibility = '';
-  }
-
-  function _showStep(sel, text, opts) {
-    opts = opts || {};
-    const isFirst = !!opts.isFirst;
-    const isLast = !!opts.isLast;
-    const before = opts.before;
-    const placement = opts.placement;
-    return new Promise(resolve => {
-      _clearHalos();
-      if (before) { try { before(); } catch (_) {} }
-      setTimeout(() => {
-        const target = document.querySelector(sel);
-        if (!target) return resolve('skip');
-        _halos.push(_makeHalo(target));
-        target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-
-        tooltip.classList.remove('tour-fade-in');
-        tooltip.innerHTML =
-          '<div class="tour-text">' + text + '</div>' +
-          '<div class="tour-nav">' +
-            '<button class="tour-btn-arrow' + (isFirst ? ' disabled' : '') + '" data-act="back">←</button>' +
-            '<button class="tour-btn-skip" data-act="skip">' + (isLast ? 'done' : 'skip tour') + '</button>' +
-            '<button class="tour-btn-arrow" data-act="next">' + (isLast ? '✓' : '→') + '</button>' +
-          '</div>';
-        requestAnimationFrame(() => {
-          _positionTooltip(target, placement);
-          tooltip.classList.add('tour-fade-in');
-        });
-
-        const onClick = (e) => {
-          const hit = e.target.closest && e.target.closest('[data-act]');
-          const act = hit && hit.dataset.act;
-          if (!act) return;
-          tooltip.removeEventListener('click', onClick);
-          resolve(act);
-        };
-        tooltip.addEventListener('click', onClick);
-      }, before ? 160 : 0);
-    });
-  }
+  const tour = _createModalTour(160);
 
   function _clickTab(tab) {
     const btn = modal.querySelector('.gallery-tab[data-tab="' + tab + '"]');
@@ -3431,19 +3007,19 @@ async function _cmdTourGallery(args, ctx) {
 
   for (let i = 0; i < steps.length; i++) {
     const step = steps[i];
-    const res = await _showStep(step.sel, step.text, {
+    const res = await tour.showStep(step.sel, step.text, {
       isFirst: i === 0,
       isLast: i === steps.length - 1,
       before: step.before,
       placement: step.placement,
     });
-    if (res === 'skip') { _clear(); return true; }
+    if (res === 'skip') { tour.close(); return true; }
     if (res === 'back') { if (i > 0) i -= 2; continue; }
   }
 
   // Land on Photos so the user has a familiar starting point.
   _clickTab('images');
-  _clear();
+  tour.close();
   await typewriterReply('That\'s Gallery. Editor is rough — feedback welcome.');
   return true;
 }
@@ -3451,34 +3027,9 @@ async function _cmdTourGallery(args, ctx) {
 // ── Notes tour ──
 async function _cmdTourNotes(args, ctx) {
   // Clear the chat input so "/tour-notes" doesn't linger.
-  const _msgEl = document.getElementById('message');
-  if (_msgEl) {
-    _msgEl.value = '';
-    _msgEl.dispatchEvent(new Event('input', { bubbles: true }));
-  }
+  _clearTourInput();
 
-  if (!document.getElementById('tour-styles')) {
-    const s = document.createElement('style');
-    s.id = 'tour-styles';
-    s.textContent =
-      '#tour-tooltip{position:fixed;z-index:10001;background:var(--bg);color:var(--fg);' +
-      'border:1px solid var(--border);border-radius:8px;padding:12px 14px;max-width:280px;' +
-      'font-family:inherit;font-size:0.8rem;line-height:1.5;' +
-      'box-shadow:0 2px 12px rgba(0,0,0,0.3);pointer-events:auto;' +
-      'opacity:0;transform:translateY(4px);transition:opacity 0.3s ease-out,transform 0.3s ease-out}' +
-      '#tour-tooltip.tour-fade-in{opacity:1;transform:translateY(0)}' +
-      '#tour-tooltip .tour-text{margin-bottom:8px;opacity:0.8}' +
-      '.tour-nav{display:flex;align-items:center;justify-content:space-between}' +
-      '.tour-nav button{background:none;border:1px solid var(--border);color:var(--fg);' +
-      'cursor:pointer;font-family:inherit;border-radius:4px;transition:all .1s}' +
-      '.tour-nav button:hover{background:color-mix(in srgb,var(--fg) 8%,transparent)}' +
-      '.tour-btn-arrow{font-size:1rem;padding:4px 12px;opacity:0.6}' +
-      '.tour-btn-arrow:hover{opacity:1}' +
-      '.tour-btn-arrow.disabled{opacity:0.15;pointer-events:none}' +
-      '.tour-btn-skip{font-size:0.72rem;padding:3px 10px;opacity:0.35;border-color:transparent!important}' +
-      '.tour-btn-skip:hover{opacity:0.6}';
-    document.head.appendChild(s);
-  }
+  _ensureTourStyles();
 
   // Open the notes pane (it's a side sheet, not a .modal).
   let pane = document.getElementById('notes-pane');
@@ -3497,126 +3048,7 @@ async function _cmdTourNotes(args, ctx) {
     return true;
   }
 
-  document.body.classList.add('tour-active');
-  const tooltip = document.createElement('div');
-  tooltip.id = 'tour-tooltip';
-  document.body.appendChild(tooltip);
-
-  let _halos = [];
-  function _makeHalo(target) {
-    const halo = document.createElement('div');
-    halo.className = 'tour-halo';
-    document.body.appendChild(halo);
-    const update = () => {
-      const r = target.getBoundingClientRect();
-      halo.style.top    = (r.top - 4) + 'px';
-      halo.style.left   = (r.left - 4) + 'px';
-      halo.style.width  = (r.width + 8) + 'px';
-      halo.style.height = (r.height + 8) + 'px';
-    };
-    update();
-    const _tStart = performance.now();
-    let _rafId = 0;
-    const tick = () => {
-      update();
-      if (performance.now() - _tStart < 500) _rafId = requestAnimationFrame(tick);
-    };
-    _rafId = requestAnimationFrame(tick);
-    window.addEventListener('resize', update);
-    window.addEventListener('scroll', update, true);
-    requestAnimationFrame(() => halo.classList.add('tour-fade-in'));
-    return { destroy() {
-      if (_rafId) cancelAnimationFrame(_rafId);
-      window.removeEventListener('resize', update);
-      window.removeEventListener('scroll', update, true);
-      halo.remove();
-    } };
-  }
-  function _clearHalos() {
-    _halos.forEach(h => h.destroy());
-    _halos = [];
-    document.querySelectorAll('.tour-halo').forEach(e => e.remove());
-  }
-  const _clear = () => {
-    _clearHalos();
-    tooltip.remove();
-    document.body.classList.remove('tour-active');
-  };
-
-  function _positionTooltip(target, placement) {
-    tooltip.style.visibility = 'hidden';
-    tooltip.style.display = '';
-    const tw = tooltip.offsetWidth || 260;
-    const th = tooltip.offsetHeight || 100;
-    if (placement === 'center-above') {
-      const top = Math.max(10, window.innerHeight * 0.32 - th / 2);
-      const left = Math.max(10, window.innerWidth / 2 - tw / 2);
-      tooltip.style.top = top + 'px';
-      tooltip.style.left = left + 'px';
-      tooltip.style.visibility = '';
-      return;
-    }
-    const r = target.getBoundingClientRect();
-    const gap = 12;
-    let top, left;
-    if (r.bottom + gap + th < window.innerHeight - 10) {
-      top = r.bottom + gap;
-      left = r.left + r.width / 2 - tw / 2;
-    } else if (r.top - gap - th > 10) {
-      top = r.top - gap - th;
-      left = r.left + r.width / 2 - tw / 2;
-    } else {
-      top = r.top + r.height / 2 - th / 2;
-      left = r.right + gap;
-      if (left + tw > window.innerWidth - 10) left = r.left - tw - gap;
-    }
-    if (left + tw > window.innerWidth - 10) left = window.innerWidth - tw - 10;
-    if (left < 10) left = 10;
-    if (top < 10) top = 10;
-    tooltip.style.top = top + 'px';
-    tooltip.style.left = left + 'px';
-    tooltip.style.visibility = '';
-  }
-
-  function _showStep(sel, text, opts) {
-    opts = opts || {};
-    const isFirst = !!opts.isFirst;
-    const isLast = !!opts.isLast;
-    const before = opts.before;
-    const placement = opts.placement;
-    return new Promise(resolve => {
-      _clearHalos();
-      if (before) { try { before(); } catch (_) {} }
-      setTimeout(() => {
-        const target = document.querySelector(sel);
-        if (!target) return resolve('skip');
-        _halos.push(_makeHalo(target));
-        target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-
-        tooltip.classList.remove('tour-fade-in');
-        tooltip.innerHTML =
-          '<div class="tour-text">' + text + '</div>' +
-          '<div class="tour-nav">' +
-            '<button class="tour-btn-arrow' + (isFirst ? ' disabled' : '') + '" data-act="back">←</button>' +
-            '<button class="tour-btn-skip" data-act="skip">' + (isLast ? 'done' : 'skip tour') + '</button>' +
-            '<button class="tour-btn-arrow" data-act="next">' + (isLast ? '✓' : '→') + '</button>' +
-          '</div>';
-        requestAnimationFrame(() => {
-          _positionTooltip(target, placement);
-          tooltip.classList.add('tour-fade-in');
-        });
-
-        const onClick = (e) => {
-          const hit = e.target.closest && e.target.closest('[data-act]');
-          const act = hit && hit.dataset.act;
-          if (!act) return;
-          tooltip.removeEventListener('click', onClick);
-          resolve(act);
-        };
-        tooltip.addEventListener('click', onClick);
-      }, before ? 160 : 0);
-    });
-  }
+  const tour = _createModalTour(160);
 
   const steps = [
     { sel: '#notes-pane',
@@ -3636,51 +3068,26 @@ async function _cmdTourNotes(args, ctx) {
 
   for (let i = 0; i < steps.length; i++) {
     const step = steps[i];
-    const res = await _showStep(step.sel, step.text, {
+    const res = await tour.showStep(step.sel, step.text, {
       isFirst: i === 0,
       isLast: i === steps.length - 1,
       before: step.before,
       placement: step.placement,
     });
-    if (res === 'skip') { _clear(); return true; }
+    if (res === 'skip') { tour.close(); return true; }
     if (res === 'back') { if (i > 0) i -= 2; continue; }
   }
 
-  _clear();
+  tour.close();
   await typewriterReply('That\'s Notes. Write down whatever you want to remember.');
   return true;
 }
 
 // ── Tour: Brain ──
 async function _cmdTourBrain(args, ctx) {
-  const _msgEl = document.getElementById('message');
-  if (_msgEl) {
-    _msgEl.value = '';
-    _msgEl.dispatchEvent(new Event('input', { bubbles: true }));
-  }
+  _clearTourInput();
 
-  if (!document.getElementById('tour-styles')) {
-    const s = document.createElement('style');
-    s.id = 'tour-styles';
-    s.textContent =
-      '#tour-tooltip{position:fixed;z-index:10001;background:var(--bg);color:var(--fg);' +
-      'border:1px solid var(--border);border-radius:8px;padding:12px 14px;max-width:280px;' +
-      'font-family:inherit;font-size:0.8rem;line-height:1.5;' +
-      'box-shadow:0 2px 12px rgba(0,0,0,0.3);pointer-events:auto;' +
-      'opacity:0;transform:translateY(4px);transition:opacity 0.3s ease-out,transform 0.3s ease-out}' +
-      '#tour-tooltip.tour-fade-in{opacity:1;transform:translateY(0)}' +
-      '#tour-tooltip .tour-text{margin-bottom:8px;opacity:0.8}' +
-      '.tour-nav{display:flex;align-items:center;justify-content:space-between}' +
-      '.tour-nav button{background:none;border:1px solid var(--border);color:var(--fg);' +
-      'cursor:pointer;font-family:inherit;border-radius:4px;transition:all .1s}' +
-      '.tour-nav button:hover{background:color-mix(in srgb,var(--fg) 8%,transparent)}' +
-      '.tour-btn-arrow{font-size:1rem;padding:4px 12px;opacity:0.6}' +
-      '.tour-btn-arrow:hover{opacity:1}' +
-      '.tour-btn-arrow.disabled{opacity:0.15;pointer-events:none}' +
-      '.tour-btn-skip{font-size:0.72rem;padding:3px 10px;opacity:0.35;border-color:transparent!important}' +
-      '.tour-btn-skip:hover{opacity:0.6}';
-    document.head.appendChild(s);
-  }
+  _ensureTourStyles();
 
   let modal = document.getElementById('memory-modal');
   if (!modal || modal.classList.contains('hidden')) {
@@ -3697,126 +3104,7 @@ async function _cmdTourBrain(args, ctx) {
     return true;
   }
 
-  document.body.classList.add('tour-active');
-  const tooltip = document.createElement('div');
-  tooltip.id = 'tour-tooltip';
-  document.body.appendChild(tooltip);
-
-  let _halos = [];
-  function _makeHalo(target) {
-    const halo = document.createElement('div');
-    halo.className = 'tour-halo';
-    document.body.appendChild(halo);
-    const update = () => {
-      const r = target.getBoundingClientRect();
-      halo.style.top    = (r.top - 4) + 'px';
-      halo.style.left   = (r.left - 4) + 'px';
-      halo.style.width  = (r.width + 8) + 'px';
-      halo.style.height = (r.height + 8) + 'px';
-    };
-    update();
-    const _tStart = performance.now();
-    let _rafId = 0;
-    const tick = () => {
-      update();
-      if (performance.now() - _tStart < 500) _rafId = requestAnimationFrame(tick);
-    };
-    _rafId = requestAnimationFrame(tick);
-    window.addEventListener('resize', update);
-    window.addEventListener('scroll', update, true);
-    requestAnimationFrame(() => halo.classList.add('tour-fade-in'));
-    return { destroy() {
-      if (_rafId) cancelAnimationFrame(_rafId);
-      window.removeEventListener('resize', update);
-      window.removeEventListener('scroll', update, true);
-      halo.remove();
-    } };
-  }
-  function _clearHalos() {
-    _halos.forEach(h => h.destroy());
-    _halos = [];
-    document.querySelectorAll('.tour-halo').forEach(e => e.remove());
-  }
-  const _clear = () => {
-    _clearHalos();
-    tooltip.remove();
-    document.body.classList.remove('tour-active');
-  };
-
-  function _positionTooltip(target, placement) {
-    tooltip.style.visibility = 'hidden';
-    tooltip.style.display = '';
-    const tw = tooltip.offsetWidth || 260;
-    const th = tooltip.offsetHeight || 100;
-    if (placement === 'center-above') {
-      const top = Math.max(10, window.innerHeight * 0.32 - th / 2);
-      const left = Math.max(10, window.innerWidth / 2 - tw / 2);
-      tooltip.style.top = top + 'px';
-      tooltip.style.left = left + 'px';
-      tooltip.style.visibility = '';
-      return;
-    }
-    const r = target.getBoundingClientRect();
-    const gap = 12;
-    let top, left;
-    if (r.bottom + gap + th < window.innerHeight - 10) {
-      top = r.bottom + gap;
-      left = r.left + r.width / 2 - tw / 2;
-    } else if (r.top - gap - th > 10) {
-      top = r.top - gap - th;
-      left = r.left + r.width / 2 - tw / 2;
-    } else {
-      top = r.top + r.height / 2 - th / 2;
-      left = r.right + gap;
-      if (left + tw > window.innerWidth - 10) left = r.left - tw - gap;
-    }
-    if (left + tw > window.innerWidth - 10) left = window.innerWidth - tw - 10;
-    if (left < 10) left = 10;
-    if (top < 10) top = 10;
-    tooltip.style.top = top + 'px';
-    tooltip.style.left = left + 'px';
-    tooltip.style.visibility = '';
-  }
-
-  function _showStep(sel, text, opts) {
-    opts = opts || {};
-    const isFirst = !!opts.isFirst;
-    const isLast = !!opts.isLast;
-    const before = opts.before;
-    const placement = opts.placement;
-    return new Promise(resolve => {
-      _clearHalos();
-      if (before) { try { before(); } catch (_) {} }
-      setTimeout(() => {
-        const target = document.querySelector(sel);
-        if (!target) return resolve('skip');
-        _halos.push(_makeHalo(target));
-        target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-
-        tooltip.classList.remove('tour-fade-in');
-        tooltip.innerHTML =
-          '<div class="tour-text">' + text + '</div>' +
-          '<div class="tour-nav">' +
-            '<button class="tour-btn-arrow' + (isFirst ? ' disabled' : '') + '" data-act="back">←</button>' +
-            '<button class="tour-btn-skip" data-act="skip">' + (isLast ? 'done' : 'skip tour') + '</button>' +
-            '<button class="tour-btn-arrow" data-act="next">' + (isLast ? '✓' : '→') + '</button>' +
-          '</div>';
-        requestAnimationFrame(() => {
-          _positionTooltip(target, placement);
-          tooltip.classList.add('tour-fade-in');
-        });
-
-        const onClick = (e) => {
-          const hit = e.target.closest && e.target.closest('[data-act]');
-          const act = hit && hit.dataset.act;
-          if (!act) return;
-          tooltip.removeEventListener('click', onClick);
-          resolve(act);
-        };
-        tooltip.addEventListener('click', onClick);
-      }, before ? 180 : 0);
-    });
-  }
+  const tour = _createModalTour(180);
 
   const _tab = (name) => document.querySelector(`.memory-tab[data-memory-tab="${name}"]`)?.click();
   const steps = [
@@ -3837,17 +3125,17 @@ async function _cmdTourBrain(args, ctx) {
 
   for (let i = 0; i < steps.length; i++) {
     const step = steps[i];
-    const res = await _showStep(step.sel, step.text, {
+    const res = await tour.showStep(step.sel, step.text, {
       isFirst: i === 0,
       isLast: i === steps.length - 1,
       before: step.before,
       placement: step.placement,
     });
-    if (res === 'skip') { _clear(); return true; }
+    if (res === 'skip') { tour.close(); return true; }
     if (res === 'back') { if (i > 0) i -= 2; continue; }
   }
 
-  _clear();
+  tour.close();
   await typewriterReply('That’s Brain — memories, skills, tidy, and settings in one place.');
   return true;
 }
@@ -3872,33 +3160,8 @@ async function _runTaskTour(steps, doneText, opts) {
   // When `continueLabel` is set, the tour ends with a centered "continue?"
   // tooltip instead of going straight to doneText. The user can pick to
   // keep going (returns 'continue') or stop here.
-  const _msgEl = document.getElementById('message');
-  if (_msgEl) {
-    _msgEl.value = '';
-    _msgEl.dispatchEvent(new Event('input', { bubbles: true }));
-  }
-  if (!document.getElementById('tour-styles')) {
-    const s = document.createElement('style');
-    s.id = 'tour-styles';
-    s.textContent =
-      '#tour-tooltip{position:fixed;z-index:10001;background:var(--bg);color:var(--fg);' +
-      'border:1px solid var(--border);border-radius:8px;padding:12px 14px;max-width:280px;' +
-      'font-family:inherit;font-size:0.8rem;line-height:1.5;' +
-      'box-shadow:0 2px 12px rgba(0,0,0,0.3);pointer-events:auto;' +
-      'opacity:0;transform:translateY(4px);transition:opacity 0.3s ease-out,transform 0.3s ease-out}' +
-      '#tour-tooltip.tour-fade-in{opacity:1;transform:translateY(0)}' +
-      '#tour-tooltip .tour-text{margin-bottom:8px;opacity:0.8}' +
-      '.tour-nav{display:flex;align-items:center;justify-content:space-between}' +
-      '.tour-nav button{background:none;border:1px solid var(--border);color:var(--fg);' +
-      'cursor:pointer;font-family:inherit;border-radius:4px;transition:all .1s}' +
-      '.tour-nav button:hover{background:color-mix(in srgb,var(--fg) 8%,transparent)}' +
-      '.tour-btn-arrow{font-size:1rem;padding:4px 12px;opacity:0.6}' +
-      '.tour-btn-arrow:hover{opacity:1}' +
-      '.tour-btn-arrow.disabled{opacity:0.15;pointer-events:none}' +
-      '.tour-btn-skip{font-size:0.72rem;padding:3px 10px;opacity:0.35;border-color:transparent!important}' +
-      '.tour-btn-skip:hover{opacity:0.6}';
-    document.head.appendChild(s);
-  }
+  _clearTourInput();
+  _ensureTourStyles();
 
   const modal = await _openTasksForTour();
   if (!modal) {
@@ -3906,6 +3169,7 @@ async function _runTaskTour(steps, doneText, opts) {
     return true;
   }
 
+  _closeModalTour?.();
   document.body.classList.add('tour-active');
   const tooltip = document.createElement('div');
   tooltip.id = 'tour-tooltip';
@@ -4096,35 +3360,10 @@ async function _cmdTourTask2(args, ctx) {
 
 async function _cmdTourResearch(args, ctx) {
   // Clear the chat input so "/tour-research" doesn't linger.
-  const _msgEl = document.getElementById('message');
-  if (_msgEl) {
-    _msgEl.value = '';
-    _msgEl.dispatchEvent(new Event('input', { bubbles: true }));
-  }
+  _clearTourInput();
 
   // Shared tour-styles injection (same block as /tour, /tour-compare, /tour-cookbook).
-  if (!document.getElementById('tour-styles')) {
-    const s = document.createElement('style');
-    s.id = 'tour-styles';
-    s.textContent =
-      '#tour-tooltip{position:fixed;z-index:10001;background:var(--bg);color:var(--fg);' +
-      'border:1px solid var(--border);border-radius:8px;padding:12px 14px;max-width:280px;' +
-      'font-family:inherit;font-size:0.8rem;line-height:1.5;' +
-      'box-shadow:0 2px 12px rgba(0,0,0,0.3);pointer-events:auto;' +
-      'opacity:0;transform:translateY(4px);transition:opacity 0.3s ease-out,transform 0.3s ease-out}' +
-      '#tour-tooltip.tour-fade-in{opacity:1;transform:translateY(0)}' +
-      '#tour-tooltip .tour-text{margin-bottom:8px;opacity:0.8}' +
-      '.tour-nav{display:flex;align-items:center;justify-content:space-between}' +
-      '.tour-nav button{background:none;border:1px solid var(--border);color:var(--fg);' +
-      'cursor:pointer;font-family:inherit;border-radius:4px;transition:all .1s}' +
-      '.tour-nav button:hover{background:color-mix(in srgb,var(--fg) 8%,transparent)}' +
-      '.tour-btn-arrow{font-size:1rem;padding:4px 12px;opacity:0.6}' +
-      '.tour-btn-arrow:hover{opacity:1}' +
-      '.tour-btn-arrow.disabled{opacity:0.15;pointer-events:none}' +
-      '.tour-btn-skip{font-size:0.72rem;padding:3px 10px;opacity:0.35;border-color:transparent!important}' +
-      '.tour-btn-skip:hover{opacity:0.6}';
-    document.head.appendChild(s);
-  }
+  _ensureTourStyles();
 
   // Open the research overlay if it's not already up.
   let overlay = document.getElementById('research-overlay');
@@ -4142,117 +3381,7 @@ async function _cmdTourResearch(args, ctx) {
     return true;
   }
 
-  document.body.classList.add('tour-active');
-  const tooltip = document.createElement('div');
-  tooltip.id = 'tour-tooltip';
-  document.body.appendChild(tooltip);
-
-  let _halos = [];
-  function _makeHalo(target) {
-    const halo = document.createElement('div');
-    halo.className = 'tour-halo';
-    document.body.appendChild(halo);
-    const update = () => {
-      const r = target.getBoundingClientRect();
-      halo.style.top    = (r.top - 4) + 'px';
-      halo.style.left   = (r.left - 4) + 'px';
-      halo.style.width  = (r.width + 8) + 'px';
-      halo.style.height = (r.height + 8) + 'px';
-    };
-    update();
-    window.addEventListener('resize', update);
-    window.addEventListener('scroll', update, true);
-    requestAnimationFrame(() => halo.classList.add('tour-fade-in'));
-    return { destroy() {
-      window.removeEventListener('resize', update);
-      window.removeEventListener('scroll', update, true);
-      halo.remove();
-    } };
-  }
-  function _clearHalos() {
-    _halos.forEach(h => h.destroy());
-    _halos = [];
-    document.querySelectorAll('.tour-halo').forEach(e => e.remove());
-  }
-  const _clear = () => {
-    document.querySelectorAll('.zephyrus-highlight').forEach(e => e.classList.remove('zephyrus-highlight'));
-    _clearHalos();
-    tooltip.remove();
-    document.body.classList.remove('tour-active');
-  };
-
-  function _positionTooltip(target, placement) {
-    tooltip.style.visibility = 'hidden';
-    tooltip.style.display = '';
-    const tw = tooltip.offsetWidth || 260;
-    const th = tooltip.offsetHeight || 100;
-    if (placement === 'center-above') {
-      const top = Math.max(10, window.innerHeight * 0.32 - th / 2);
-      const left = Math.max(10, window.innerWidth / 2 - tw / 2);
-      tooltip.style.top = top + 'px';
-      tooltip.style.left = left + 'px';
-      tooltip.style.visibility = '';
-      return;
-    }
-    const r = target.getBoundingClientRect();
-    const gap = 12;
-    let top, left;
-    if (r.bottom + gap + th < window.innerHeight - 10) {
-      top = r.bottom + gap;
-      left = r.left + r.width / 2 - tw / 2;
-    } else if (r.top - gap - th > 10) {
-      top = r.top - gap - th;
-      left = r.left + r.width / 2 - tw / 2;
-    } else {
-      top = r.top + r.height / 2 - th / 2;
-      left = r.right + gap;
-      if (left + tw > window.innerWidth - 10) left = r.left - tw - gap;
-    }
-    if (left + tw > window.innerWidth - 10) left = window.innerWidth - tw - 10;
-    if (left < 10) left = 10;
-    if (top < 10) top = 10;
-    tooltip.style.top = top + 'px';
-    tooltip.style.left = left + 'px';
-    tooltip.style.visibility = '';
-  }
-
-  function _showStep(sel, text, opts) {
-    opts = opts || {};
-    const isFirst = !!opts.isFirst;
-    const isLast = !!opts.isLast;
-    const before = opts.before;
-    const placement = opts.placement;
-    return new Promise(resolve => {
-      _clearHalos();
-      if (before) { try { before(); } catch (_) {} }
-      const target = document.querySelector(sel);
-      if (!target) return resolve('skip');
-      _halos.push(_makeHalo(target));
-      target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-
-      tooltip.classList.remove('tour-fade-in');
-      tooltip.innerHTML =
-        '<div class="tour-text">' + text + '</div>' +
-        '<div class="tour-nav">' +
-          '<button class="tour-btn-arrow' + (isFirst ? ' disabled' : '') + '" data-act="back">←</button>' +
-          '<button class="tour-btn-skip" data-act="skip">' + (isLast ? 'done' : 'skip tour') + '</button>' +
-          '<button class="tour-btn-arrow" data-act="next">' + (isLast ? '✓' : '→') + '</button>' +
-        '</div>';
-      requestAnimationFrame(() => {
-        _positionTooltip(target, placement);
-        tooltip.classList.add('tour-fade-in');
-      });
-
-      const onClick = (e) => {
-        const hit = e.target.closest && e.target.closest('[data-act]');
-        const act = hit && hit.dataset.act;
-        if (!act) return;
-        tooltip.removeEventListener('click', onClick);
-        resolve(act);
-      };
-      tooltip.addEventListener('click', onClick);
-    });
-  }
+  const tour = _createModalTour(0);
 
   function _ensureSettingsOpen() {
     const body = document.getElementById('research-settings-body');
@@ -4276,17 +3405,17 @@ async function _cmdTourResearch(args, ctx) {
 
   for (let i = 0; i < steps.length; i++) {
     const step = steps[i];
-    const res = await _showStep(step.sel, step.text, {
+    const res = await tour.showStep(step.sel, step.text, {
       isFirst: i === 0,
       isLast: i === steps.length - 1,
       before: step.before,
       placement: step.placement,
     });
-    if (res === 'skip') { _clear(); return true; }
+    if (res === 'skip') { tour.close(); return true; }
     if (res === 'back') { if (i > 0) i -= 2; continue; }
   }
 
-  _clear();
+  tour.close();
   {
     const _body = await typewriterReply('That’s Deep Research — hit Start or queue up many. You can also view past research in your ');
     const libLink = document.createElement('button');
@@ -4310,35 +3439,10 @@ async function _cmdTourResearch(args, ctx) {
 
 async function _cmdTourLibrary(args, ctx) {
   // Clear the chat input so "/tour-library" doesn't linger.
-  const _msgEl = document.getElementById('message');
-  if (_msgEl) {
-    _msgEl.value = '';
-    _msgEl.dispatchEvent(new Event('input', { bubbles: true }));
-  }
+  _clearTourInput();
 
   // Shared tour-styles injection.
-  if (!document.getElementById('tour-styles')) {
-    const s = document.createElement('style');
-    s.id = 'tour-styles';
-    s.textContent =
-      '#tour-tooltip{position:fixed;z-index:10001;background:var(--bg);color:var(--fg);' +
-      'border:1px solid var(--border);border-radius:8px;padding:12px 14px;max-width:280px;' +
-      'font-family:inherit;font-size:0.8rem;line-height:1.5;' +
-      'box-shadow:0 2px 12px rgba(0,0,0,0.3);pointer-events:auto;' +
-      'opacity:0;transform:translateY(4px);transition:opacity 0.3s ease-out,transform 0.3s ease-out}' +
-      '#tour-tooltip.tour-fade-in{opacity:1;transform:translateY(0)}' +
-      '#tour-tooltip .tour-text{margin-bottom:8px;opacity:0.8}' +
-      '.tour-nav{display:flex;align-items:center;justify-content:space-between}' +
-      '.tour-nav button{background:none;border:1px solid var(--border);color:var(--fg);' +
-      'cursor:pointer;font-family:inherit;border-radius:4px;transition:all .1s}' +
-      '.tour-nav button:hover{background:color-mix(in srgb,var(--fg) 8%,transparent)}' +
-      '.tour-btn-arrow{font-size:1rem;padding:4px 12px;opacity:0.6}' +
-      '.tour-btn-arrow:hover{opacity:1}' +
-      '.tour-btn-arrow.disabled{opacity:0.15;pointer-events:none}' +
-      '.tour-btn-skip{font-size:0.72rem;padding:3px 10px;opacity:0.35;border-color:transparent!important}' +
-      '.tour-btn-skip:hover{opacity:0.6}';
-    document.head.appendChild(s);
-  }
+  _ensureTourStyles();
 
   // Open the library modal if it's not already up.
   let libModal = document.getElementById('doclib-modal');
@@ -4356,131 +3460,7 @@ async function _cmdTourLibrary(args, ctx) {
     return true;
   }
 
-  document.body.classList.add('tour-active');
-  const tooltip = document.createElement('div');
-  tooltip.id = 'tour-tooltip';
-  document.body.appendChild(tooltip);
-
-  let _halos = [];
-  function _makeHalo(target) {
-    const halo = document.createElement('div');
-    halo.className = 'tour-halo';
-    document.body.appendChild(halo);
-    const update = () => {
-      const r = target.getBoundingClientRect();
-      halo.style.top    = (r.top - 4) + 'px';
-      halo.style.left   = (r.left - 4) + 'px';
-      halo.style.width  = (r.width + 8) + 'px';
-      halo.style.height = (r.height + 8) + 'px';
-    };
-    update();
-    window.addEventListener('resize', update);
-    window.addEventListener('scroll', update, true);
-    requestAnimationFrame(() => halo.classList.add('tour-fade-in'));
-    return { destroy() {
-      window.removeEventListener('resize', update);
-      window.removeEventListener('scroll', update, true);
-      halo.remove();
-    } };
-  }
-  function _clearHalos() {
-    _halos.forEach(h => h.destroy());
-    _halos = [];
-    document.querySelectorAll('.tour-halo').forEach(e => e.remove());
-  }
-  const _clear = () => {
-    document.querySelectorAll('.zephyrus-highlight').forEach(e => e.classList.remove('zephyrus-highlight'));
-    _clearHalos();
-    tooltip.remove();
-    document.body.classList.remove('tour-active');
-  };
-
-  function _positionTooltip(target, placement) {
-    tooltip.style.visibility = 'hidden';
-    tooltip.style.display = '';
-    const tw = tooltip.offsetWidth || 260;
-    const th = tooltip.offsetHeight || 100;
-    if (placement === 'center-above') {
-      const top = Math.max(10, window.innerHeight * 0.32 - th / 2);
-      const left = Math.max(10, window.innerWidth / 2 - tw / 2);
-      tooltip.style.top = top + 'px';
-      tooltip.style.left = left + 'px';
-      tooltip.style.visibility = '';
-      return;
-    }
-    const r = target.getBoundingClientRect();
-    const gap = 12;
-    let top, left;
-    if (r.bottom + gap + th < window.innerHeight - 10) {
-      top = r.bottom + gap;
-      left = r.left + r.width / 2 - tw / 2;
-    } else if (r.top - gap - th > 10) {
-      top = r.top - gap - th;
-      left = r.left + r.width / 2 - tw / 2;
-    } else {
-      top = r.top + r.height / 2 - th / 2;
-      left = r.right + gap;
-      if (left + tw > window.innerWidth - 10) left = r.left - tw - gap;
-    }
-    if (left + tw > window.innerWidth - 10) left = window.innerWidth - tw - 10;
-    if (left < 10) left = 10;
-    if (top < 10) top = 10;
-    tooltip.style.top = top + 'px';
-    tooltip.style.left = left + 'px';
-    tooltip.style.visibility = '';
-  }
-
-  function _showStep(sel, text, opts) {
-    opts = opts || {};
-    const isFirst = !!opts.isFirst;
-    const isLast = !!opts.isLast;
-    const before = opts.before;
-    const placement = opts.placement;
-    const interactive = !!opts.interactive;
-    const optional = !!opts.optional;
-    return new Promise(resolve => {
-      _clearHalos();
-      if (before) { try { before(); } catch (_) {} }
-      const target = document.querySelector(sel);
-      if (!target) return resolve(optional ? 'next' : 'skip');
-      _halos.push(_makeHalo(target));
-      target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-
-      tooltip.classList.remove('tour-fade-in');
-      tooltip.innerHTML =
-        '<div class="tour-text">' + text + '</div>' +
-        '<div class="tour-nav">' +
-          '<button class="tour-btn-arrow' + (isFirst ? ' disabled' : '') + '" data-act="back">←</button>' +
-          '<button class="tour-btn-skip" data-act="skip">' + (isLast ? 'done' : 'skip tour') + '</button>' +
-          '<button class="tour-btn-arrow" data-act="next">' + (isLast ? '✓' : '→') + '</button>' +
-        '</div>';
-      requestAnimationFrame(() => {
-        _positionTooltip(target, placement);
-        tooltip.classList.add('tour-fade-in');
-      });
-
-      let _onTarget;
-      const cleanup = () => {
-        tooltip.removeEventListener('click', onClick);
-        if (_onTarget) target.removeEventListener('click', _onTarget, true);
-      };
-      const onClick = (e) => {
-        const hit = e.target.closest && e.target.closest('[data-act]');
-        const act = hit && hit.dataset.act;
-        if (!act) return;
-        cleanup();
-        resolve(act);
-      };
-      tooltip.addEventListener('click', onClick);
-      // Interactive steps advance when the user clicks the highlighted
-      // element — letting the original click through so the real action
-      // (open the Create modal, in the Library case) actually fires.
-      if (interactive) {
-        _onTarget = () => { cleanup(); resolve('next'); };
-        target.addEventListener('click', _onTarget, true);
-      }
-    });
-  }
+  const tour = _createModalTour(0);
 
   // ── Phase 1: Library overview ──
   const libSteps = [
@@ -4506,7 +3486,7 @@ async function _cmdTourLibrary(args, ctx) {
 
   for (let i = 0; i < libSteps.length; i++) {
     const step = libSteps[i];
-    const res = await _showStep(step.sel, step.text, {
+    const res = await tour.showStep(step.sel, step.text, {
       isFirst: i === 0,
       isLast: false,
       before: step.before,
@@ -4514,7 +3494,7 @@ async function _cmdTourLibrary(args, ctx) {
       interactive: step.interactive,
       optional: step.optional,
     });
-    if (res === 'skip') { _clear(); return true; }
+    if (res === 'skip') { tour.close(); return true; }
     if (res === 'back') { if (i > 0) i -= 2; continue; }
   }
 
@@ -4529,8 +3509,9 @@ async function _cmdTourLibrary(args, ctx) {
     }
   } catch (_) {}
 
+  if (tour.signal.aborted) return true;
   if (!firstDocId || !window.documentModule || !window.documentModule.loadDocument) {
-    _clear();
+    tour.close();
     await typewriterReply('All yours — create or import a doc, then run /tour-library again to see the editor.');
     return true;
   }
@@ -4538,13 +3519,15 @@ async function _cmdTourLibrary(args, ctx) {
   // Close library, open the doc in the editor, wait for the pane to mount.
   document.getElementById('doclib-close')?.click();
   await new Promise(r => setTimeout(r, 200));
+  if (tour.signal.aborted) return true;
   try { await window.documentModule.loadDocument(firstDocId); } catch (_) {}
   for (let i = 0; i < 25; i++) {
     if (document.getElementById('doc-editor-pane')) break;
     await new Promise(r => setTimeout(r, 80));
   }
+  if (tour.signal.aborted) return true;
   if (!document.getElementById('doc-editor-pane')) {
-    _clear();
+    tour.close();
     await typewriterReply('All yours — open a doc and run /tour-library again for the editor walkthrough.');
     return true;
   }
@@ -4566,17 +3549,17 @@ async function _cmdTourLibrary(args, ctx) {
 
   for (let i = 0; i < editorSteps.length; i++) {
     const step = editorSteps[i];
-    const res = await _showStep(step.sel, step.text, {
+    const res = await tour.showStep(step.sel, step.text, {
       isFirst: false,
       isLast: i === editorSteps.length - 1,
       before: step.before,
       placement: step.placement,
     });
-    if (res === 'skip') { _clear(); return true; }
+    if (res === 'skip') { tour.close(); return true; }
     if (res === 'back') { if (i > 0) i -= 2; continue; }
   }
 
-  _clear();
+  tour.close();
   await typewriterReply('All yours — write away!');
   return true;
 }
@@ -4724,8 +3707,8 @@ function _showSetupEndpointGuide(options = {}) {
 function _clearSetupCommandInput() {
   const input = document.getElementById('message');
   if (!input) return;
-  const value = String(input.value || '').trim().toLowerCase();
-  if (value === '/setup' || value.startsWith('/setup ') || value === '/seutp' || value.startsWith('/seutp ')) {
+  const [token] = input.value.trim().toLowerCase().split(/\s+/, 1);
+  if (_isCmd(token) && _resolveCommand(token.slice(1)) === 'setup') {
     input.value = '';
     input.dispatchEvent(new Event('input', { bubbles: true }));
   }
@@ -4865,7 +3848,7 @@ async function _cmdSetup(args, ctx) {
     }
 
     // Unknown topic — hint
-    await typewriterReply(`I don't have a setup wizard for "${topic}" yet. Try: endpoint, memory, or features.`);
+    await typewriterReply('Unknown setup topic. Try endpoint, memory, or features.');
     return true;
   }
 
@@ -4998,6 +3981,7 @@ function _eggRender(html) {
   div.appendChild(body);
   chatBox.appendChild(div);
   uiModule.scrollHistory();
+  return body;
 }
 
 async function _cmdFlip(args, ctx) {
@@ -5353,12 +4337,22 @@ async function _cmdProbe(args, ctx) {
 async function _cmdColor(args, ctx) {
   const hex = args[0] || '#' + Math.floor(Math.random()*16777215).toString(16).padStart(6,'0');
   const c = hex.startsWith('#') ? hex : '#' + hex;
-  _eggRender(`<div style="display:flex;align-items:center;gap:12px;animation:egg-fade 0.3s ease-out">
-    <div style="width:48px;height:48px;border-radius:4px;border:1px solid var(--border);background:${ctx.esc(c)};cursor:pointer" title="Click to copy" onclick="navigator.clipboard.writeText('${ctx.esc(c)}');this.style.transform='scale(0.9)';setTimeout(()=>this.style.transform='',150)"></div>
+  if (!/^#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i.test(c)) {
+    slashReply('Usage: /color [hex], for example /color #4ade80');
+    return true;
+  }
+  const body = _eggRender(`<div style="display:flex;align-items:center;gap:12px;animation:egg-fade 0.3s ease-out">
+    <button type="button" aria-label="Copy color" style="width:48px;height:48px;border-radius:4px;border:1px solid var(--border);background:${c};cursor:pointer" title="Click to copy"></button>
     <div style="display:flex;flex-direction:column;gap:2px"><code style="font-size:1.1em">${ctx.esc(c)}</code>
       <span style="font-size:0.75em;opacity:0.4">click swatch to copy</span>
     </div>
   </div>`);
+  const swatch = body.querySelector('button');
+  swatch.addEventListener('click', () => {
+    uiModule.copyToClipboard(c);
+    swatch.style.transform = 'scale(0.9)';
+    setTimeout(() => { swatch.style.transform = ''; }, 150);
+  });
   if (!document.getElementById('egg-styles')) { const s=document.createElement('style');s.id='egg-styles';s.textContent='@keyframes egg-spin{0%{transform:rotateY(0) scale(0.5);opacity:0}50%{transform:rotateY(540deg) scale(1.2)}100%{transform:rotateY(720deg) scale(1)}} @keyframes egg-shake{0%,100%{transform:rotate(0)}25%{transform:rotate(-8deg)}75%{transform:rotate(8deg)}} @keyframes egg-fade{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}';document.head.appendChild(s); }
   return true;
 }
@@ -5384,7 +4378,7 @@ async function _cmdHelp(args, ctx) {
       categories[cat].push(`  ${usage.padEnd(21)}${desc}`);
     }
   }
-  const order = ['Getting started', 'Tours', 'Chats', 'Settings', 'Memory', 'Productivity', 'AI Tools'];
+  const order = ['Getting started', 'Tours', 'Chats', 'Agent', 'Settings', 'Memory', 'Productivity', 'Tools', 'Utility', 'Account'];
   let lines = [];
   for (const cat of order) {
     if (categories[cat] && categories[cat].length) {
@@ -5406,7 +4400,7 @@ async function _cmdHelp(args, ctx) {
     lines.push('Skills:');
     for (const skill of skillCommands.slice(0, 20)) {
       const token = skillCommandToken(skill.name).padEnd(21);
-      lines.push(`  ${ctx.esc(token)}${ctx.esc(skill.help || '')}`);
+      lines.push(`  ${token}${skill.help || ''}`);
     }
     if (skillCommands.length > 20) {
       lines.push(`  ... ${skillCommands.length - 20} more. Open /skill to browse`);
@@ -5414,8 +4408,452 @@ async function _cmdHelp(args, ctx) {
     lines.push('');
   }
   lines.push('Tip: /<command> --help for details');
-  lines.push('Shortcuts: /new /rename /fork /web /bash /memories /skill');
-  slashReply(`<pre style="line-height:1.7">${lines.join('\n')}</pre>`);
+  lines.push('Shortcuts: /new /plan /context /tools /doctor /init /review /diff /status');
+  lines.push('Shell: /sh <command> in the active workspace. !<command> uses the shell when no chat command or skill matches.');
+  slashReply(`<pre style="line-height:1.7">${ctx.esc(lines.join('\n'))}</pre>`);
+  return true;
+}
+
+// ── Harness: context, tools, health, repo workflows ───────────────
+// These are the 2026 "agent harness" commands. Everything here is backed by
+// an existing endpoint or by a composed agent prompt — no command pretends to
+// have a capability the backend does not provide.
+
+async function _responseDetail(res, fallback) {
+  try {
+    const data = await res.json();
+    return (data && (data.detail || data.error)) || fallback;
+  } catch (_) {
+    return fallback;
+  }
+}
+
+/** Ensure the next composed prompt runs in Agent mode (tools enabled). */
+function _ensureAgentMode() {
+  const research = document.getElementById('research-toggle');
+  if (research?.checked) {
+    research.checked = false;
+    _syncToggleUI('research', false);
+    Storage.setToggle('research', false);
+  }
+  const chatBtn = document.getElementById('mode-chat-btn');
+  if (!chatBtn || !chatBtn.classList.contains('active')) return true;
+  if (typeof window.__zephyrusSetChatMode === 'function') {
+    try { window.__zephyrusSetChatMode('agent'); return true; } catch (_) {}
+  }
+  const agentBtn = document.getElementById('mode-agent-btn');
+  if (agentBtn) { agentBtn.click(); return true; }
+  return false;
+}
+
+async function _cmdContext(args, ctx) {
+  if (!ctx.sid) { slashReply('No active chat. Start one with <code>/new</code>.'); return true; }
+  const sessions = sessionModule.getSessions ? (sessionModule.getSessions() || []) : [];
+  const sess = sessions.find(s => s.id === ctx.sid) || null;
+  const model = sess?.model
+    || (sessionModule.getCurrentModel ? sessionModule.getCurrentModel() : '')
+    || 'not selected';
+  const messages = Number(sess?.message_count || 0);
+  const tokens = Number(sess?.total_tokens || 0);
+
+  let contextLength = null;
+  let lastPromptPercent = null;
+  try {
+    const res = await fetch(`${API_BASE}/api/session/${encodeURIComponent(ctx.sid)}/context_info`, { credentials: 'same-origin' });
+    if (res.ok) {
+      const data = await res.json();
+      contextLength = Number(data.context_length) || null;
+      if (Number.isFinite(data.last_prompt_percent)) lastPromptPercent = data.last_prompt_percent;
+    }
+  } catch (_) {}
+
+  const lines = [];
+  lines.push(`Model:            ${model}`);
+  lines.push(`Messages:         ${messages.toLocaleString()}`);
+  lines.push(`Lifetime tokens:  ${tokens.toLocaleString()}`);
+  if (contextLength) {
+    lines.push(`Context window:   ${contextLength.toLocaleString()} tokens`);
+    lines.push(lastPromptPercent === null
+      ? 'Current usage:    unknown'
+      : `Last prompt:      ${lastPromptPercent}% of context window`);
+  } else {
+    lines.push('Context window:   not reported by the endpoint.');
+  }
+  const ws = workspaceModule.getWorkspace();
+  if (ws) lines.push(`Workspace:        ${ws}`);
+  slashReply(`<pre>${lines.map(ctx.esc).join('\n')}</pre>`);
+  return true;
+}
+
+async function _cmdTools(args, ctx) {
+  const action = (args[0] || '').toLowerCase();
+  let res;
+  try {
+    res = await fetch(`${API_BASE}/api/tools`, { credentials: 'same-origin' });
+  } catch (_) {
+    slashReply('Tool registry is unreachable.');
+    return true;
+  }
+  if (!res.ok) {
+    slashReply(`Tool registry unavailable (HTTP ${res.status}).`);
+    return true;
+  }
+  const data = await res.json().catch(() => ({}));
+  const tools = Array.isArray(data.tools) ? data.tools : [];
+  if (!tools.length) { slashReply('No agent tools registered.'); return true; }
+
+  const saveDisabled = async (disabled) => {
+    const save = await fetch(`${API_BASE}/api/tools`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ disabled: [...disabled].sort() }),
+    });
+    if (!save.ok) {
+      const detail = await _responseDetail(save, `HTTP ${save.status}`);
+      slashReply(`Could not update tools: ${ctx.esc(detail)}`);
+      return false;
+    }
+    return true;
+  };
+
+  if (action === 'enable' || action === 'disable' || action === 'toggle') {
+    const query = args.slice(1).join(' ').trim().toLowerCase();
+    if (!query) {
+      slashReply('Usage: <code>/tools enable &lt;tool&gt;</code> · <code>/tools disable &lt;tool&gt;</code> · <code>/tools</code>');
+      return true;
+    }
+    const exact = tools.filter(t => String(t.id).toLowerCase() === query);
+    const matches = exact.length
+      ? exact
+      : tools.filter(t => String(t.id).toLowerCase().startsWith(query));
+    if (!matches.length) {
+      const near = tools.map(t => t.id).filter(id => String(id).toLowerCase().includes(query)).slice(0, 6);
+      slashReply(`Unknown tool "${ctx.esc(query)}".${near.length ? ` Close matches: ${near.map(n => '<code>' + ctx.esc(n) + '</code>').join(', ')}.` : ''}`);
+      return true;
+    }
+    if (matches.length > 1) {
+      slashReply(`"${ctx.esc(query)}" matches ${matches.length} tools: ${matches.map(t => '<code>' + ctx.esc(t.id) + '</code>').join(', ')}`);
+      return true;
+    }
+    const tool = matches[0];
+    const disabled = new Set(tools.filter(t => !t.enabled).map(t => t.id));
+    if (action === 'enable' || (action === 'toggle' && disabled.has(tool.id))) disabled.delete(tool.id);
+    else disabled.add(tool.id);
+    if (!(await saveDisabled(disabled))) return true;
+    await typewriterReply(`${tool.id}: ${disabled.has(tool.id) ? 'disabled' : 'enabled'}`);
+    return true;
+  }
+
+  if (action === 'reset' || action === 'all') {
+    if (!(await saveDisabled(new Set()))) return true;
+    await typewriterReply(`All ${tools.length} agent tools enabled.`);
+    return true;
+  }
+
+  const enabled = tools.filter(t => t.enabled).map(t => t.id);
+  const disabled = tools.filter(t => !t.enabled).map(t => t.id);
+  const lines = [`Enabled (${enabled.length}/${tools.length}):`];
+  enabled.forEach(id => lines.push(`  ${id}`));
+  if (disabled.length) {
+    lines.push('', `Disabled (${disabled.length}):`);
+    disabled.forEach(id => lines.push(`  ${id}`));
+  }
+  lines.push('', 'Toggle with /tools enable <name> · /tools disable <name> · /tools reset');
+  slashReply(`<pre>${lines.map(ctx.esc).join('\n')}</pre>`);
+  return true;
+}
+
+async function _cmdDoctor(args, ctx) {
+  const reply = slashReply('');
+  const spin = spinnerModule.create('Running health checks', 'inline', 'wave');
+  if (reply?.body) {
+    const el = spin.createElement();
+    el.style.position = 'relative';
+    el.style.top = '2px';
+    reply.body.appendChild(el);
+    spin.start(120);
+  }
+
+  const lines = ['Doctor', '', 'Environment'];
+  const ws = workspaceModule.getWorkspace();
+  const model = sessionModule.getCurrentModel ? sessionModule.getCurrentModel() : '';
+  lines.push(`  workspace   ${ws || 'not set'}`);
+  lines.push(`  model       ${model || 'not selected'}`);
+
+  const mark = (status) => (
+    status === 'ok' ? 'ok  '
+      : status === 'disabled' ? 'off '
+        : status === 'degraded' ? 'warn' : 'fail'
+  );
+
+  try {
+    const res = await fetch(`${API_BASE}/api/diagnostics/services`, { credentials: 'same-origin' });
+    if (res.ok) {
+      const data = await res.json();
+      lines.push('', `Services (overall: ${data.overall || 'unknown'})`);
+      for (const svc of (data.services || [])) {
+        lines.push(`  ${mark(svc.status)} ${String(svc.name || '?').padEnd(11)} ${svc.detail || ''}`.trimEnd());
+      }
+    } else {
+      const why = res.status === 403 ? 'admin required' : `HTTP ${res.status}`;
+      lines.push('', `Services: unavailable (${why})`);
+    }
+  } catch (_) {
+    lines.push('', 'Services: probe failed');
+  }
+
+  try {
+    const res = await fetch(`${API_BASE}/api/harness/runtime`, { credentials: 'same-origin' });
+    if (res.ok) {
+      const data = await res.json();
+      const servers = data.servers || [];
+      const connected = servers.filter(s => s.status === 'connected').length;
+      lines.push('', 'Harness');
+      lines.push(`  verifier    ${data.verifier_enabled ? 'enabled' : 'off'}`);
+      lines.push(`  MCP         ${connected}/${servers.length} connected`);
+    } else if (res.status === 403) {
+      lines.push('', 'Harness runtime: admin required');
+    }
+  } catch (_) {}
+
+  try {
+    const res = await fetch(`${API_BASE}/api/tools`, { credentials: 'same-origin' });
+    if (res.ok) {
+      const data = await res.json();
+      const tools = Array.isArray(data.tools) ? data.tools : [];
+      const enabled = tools.filter(t => t.enabled).length;
+      lines.push(`  tools       ${enabled}/${tools.length} enabled`);
+    }
+  } catch (_) {}
+
+  lines.push('', 'Read-only check. Details: /harness · /mcp · /context');
+  spin.destroy();
+  const text = lines.join('\n');
+  if (reply?.body) reply.body.innerHTML = `<pre>${ctx.esc(text)}</pre>`;
+  if (reply?.el) reply.el.dataset.raw = text;
+  _persistMsg('assistant', text, { source: 'slash' });
+  uiModule.scrollHistory();
+  return true;
+}
+
+function _composeAgentPrompt(text, approval = null) {
+  _ensureAgentMode();
+  return { agentPrompt: text, approval };
+}
+
+async function _cmdInit(args, ctx) {
+  const ws = workspaceModule.getWorkspace();
+  if (!ws) {
+    ctx.echoLocalCommand?.();
+    slashReply('Set a workspace first: <code>/workspace pick</code>, then run <code>/init</code>.');
+    return true;
+  }
+  const prompt = [
+    `Initialize project instructions for this workspace: ${ws}`,
+    '',
+    'Inspect the repository read-only first: manifest files (package.json, pyproject.toml, Cargo.toml, go.mod, Makefile), README, CI config, and the top-level layout. Then write ONE file, AGENTS.md, at the workspace root. If AGENTS.md already exists, update it in place and preserve accurate content.',
+    '',
+    'AGENTS.md must contain:',
+    '1. What the project is and how it is structured (short).',
+    '2. Exact commands for install, dev/run, test, lint, format, typecheck, and build — copied from the manifests or CI, never invented. Mark anything you could not verify as "unknown".',
+    '3. Where new code, tests, and docs belong.',
+    '4. Conventions actually observed in the code (naming, error handling, imports).',
+    '5. Safety rules: files or directories not to edit, generated artifacts, secrets, destructive commands.',
+    '6. A short pre-completion checklist (tests, lint, typecheck).',
+    '',
+    'Do not modify any file other than AGENTS.md. When finished, reply with the path and a one-paragraph summary of what you recorded.'
+  ].join('\n');
+  return _composeAgentPrompt(prompt);
+}
+
+async function _cmdReview(args, ctx) {
+  const ws = workspaceModule.getWorkspace();
+  if (!ws) {
+    ctx.echoLocalCommand?.();
+    slashReply('Set a workspace first: <code>/workspace pick</code>, then run <code>/review</code>.');
+    return true;
+  }
+  const focus = args.join(' ').trim();
+  const prompt = [
+    `Review the current changes in this workspace: ${ws}`,
+    focus ? `Focus: ${focus}` : '',
+    '',
+    '1. Run `git status --short` and `git diff` (also `git diff --cached` when staged changes exist). If there are no changes, review the last commit instead.',
+    '2. Read the changed code in context before judging it.',
+    '3. Report findings ordered by severity (P0 critical, P1 high, P2 medium, P3 low). Each finding must include file:line, the concrete failure mode, and a minimal fix.',
+    '4. Flag missing tests, security issues, data loss, and unintended behavior changes.',
+    '5. Do not edit files — this is a review only.'
+  ].filter(Boolean).join('\n');
+  return _composeAgentPrompt(prompt);
+}
+
+async function _cmdDiff(args, ctx) {
+  const ws = workspaceModule.getWorkspace();
+  if (!ws) { slashReply('Set a workspace first: <code>/workspace pick</code>.'); return true; }
+  const words = args.map(a => String(a).toLowerCase());
+  const staged = words.includes('staged') || words.includes('--staged') || words.includes('cached');
+  const statOnly = words.includes('stat') || words.includes('--stat');
+  const command = staged
+    ? (statOnly ? 'git diff --cached --stat' : 'git status --short && git diff --cached')
+    : (statOnly ? 'git diff --stat' : 'git status --short && git diff');
+
+  let res;
+  try {
+    res = await fetch(`${API_BASE}/api/shell/exec`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ command, cwd: ws, timeout: 30 }),
+    });
+  } catch (_) {
+    slashReply('Shell service is unreachable.');
+    return true;
+  }
+  if (!res.ok) {
+    const detail = await _responseDetail(res, `HTTP ${res.status}`);
+    slashReply(`/diff needs shell access: ${ctx.esc(detail)}`);
+    return true;
+  }
+  const data = await res.json().catch(() => ({}));
+  let out = [data.stdout, data.stderr].filter(Boolean).join('\n').trim();
+  if (!out) out = '(no changes)';
+  const cap = 60000;
+  const truncated = out.length > cap;
+  if (truncated) out = out.slice(0, cap);
+  const header = staged ? `git diff --cached — ${ws}` : `git diff — ${ws}`;
+  slashReply(`<pre>$ ${ctx.esc(header)}\n${ctx.esc(out)}${truncated ? '\n… [truncated]' : ''}</pre>`);
+  return true;
+}
+
+async function _cmdStatus(args, ctx) {
+  const sid = ctx.sid;
+  const sessions = sessionModule.getSessions ? (sessionModule.getSessions() || []) : [];
+  const sess = sessions.find(s => s.id === sid) || null;
+  const model = sess?.model
+    || (sessionModule.getCurrentModel ? sessionModule.getCurrentModel() : '')
+    || 'none selected';
+  const ws = workspaceModule.getWorkspace();
+  const toggleIds = { web: 'web-toggle', bash: 'bash-toggle', research: 'research-toggle' };
+  const toggles = Object.entries(toggleIds).map(([name, id]) => {
+    const chk = document.getElementById(id);
+    return `${name} ${chk && chk.checked ? 'on' : 'off'}`;
+  }).join(' · ');
+  const lines = [
+    `Session     ${sess?.name || 'none'}`,
+    `ID          ${sid ? sid.slice(0, 8) : '—'}`,
+    `Model       ${model}`,
+    `Workspace   ${ws || 'not set'}`,
+    `Plan mode   ${planModeOn(sessionModule.getChatScope()) ? 'on' : 'off'}`,
+    `Messages    ${Number(sess?.message_count || 0).toLocaleString()}`,
+    `Toggles     ${toggles}`,
+  ];
+  slashReply(`<pre>${lines.map(ctx.esc).join('\n')}</pre>`);
+  return true;
+}
+
+async function _cmdLogout(args, ctx) {
+  try {
+    const res = await fetch(`${API_BASE}/api/auth/logout`, { method: 'POST', credentials: 'same-origin' });
+    if (res.ok) {
+      slashReply('Signed out. Reloading…');
+      setTimeout(() => { try { window.location.reload(); } catch (_) {} }, 600);
+    } else {
+      slashReply('Sign-out is unavailable in this mode.');
+    }
+  } catch (_) {
+    slashReply('Sign-out failed: the server is unreachable.');
+  }
+  return true;
+}
+
+async function _cmdExit(args, ctx) {
+  // Desktop wrappers may expose a quit bridge; a normal browser tab cannot
+  // shut down the local server. Never pretend otherwise.
+  try {
+    if (window.zephyrusDesktop && typeof window.zephyrusDesktop.quit === 'function') {
+      window.zephyrusDesktop.quit();
+      return true;
+    }
+    if (window.__TAURI__ && window.__TAURI__.process && typeof window.__TAURI__.process.exit === 'function') {
+      window.__TAURI__.process.exit(0);
+      return true;
+    }
+    window.close();
+  } catch (_) {}
+  await new Promise(resolve => setTimeout(resolve, 150));
+  slashReply('Zephyrus runs in this browser tab, so the page cannot shut down the local server. Close the tab to leave; in the desktop launcher, quit from the tray menu. To end your account session use <code>/logout</code>.');
+  return true;
+}
+
+// ── Plan mode ─────────────────────────────────────────────────────
+async function _cmdPlan(args, ctx) {
+  const sub = (args[0] || '').toLowerCase();
+  const scope = sessionModule.getChatScope();
+  const proposal = storedPlan(ctx.sid);
+  const plan = proposal?.plan;
+  const approving = ['approve', 'go', 'execute', 'run'].includes(sub);
+  if (!approving || !plan || plan.length > 8192) ctx.echoLocalCommand?.();
+
+  if (sub === 'on' || sub === 'enable' || sub === 'start') {
+    _ensureAgentMode();
+    setPlanMode(scope, true);
+    await typewriterReply('Plan mode ON. The agent can inspect the workspace but every mutating tool is blocked. Ask for the change, then review the checklist and run /plan approve.');
+    return true;
+  }
+
+  if (sub === 'off' || sub === 'disable' || sub === 'stop') {
+    setPlanMode(scope, false);
+    await typewriterReply('Plan mode OFF. Normal agent tool access is restored.');
+    return true;
+  }
+
+  if (sub === 'status' || sub === 'show') {
+    const lines = [
+      `Plan mode   ${planModeOn(scope) ? 'on' : 'off'}`,
+      `Stored plan ${plan ? `${plan.split(/\r?\n/).length} line(s)` : 'none'}`,
+    ];
+    if (plan) {
+      lines.push(`Workspace   ${proposal.workspace === '' ? 'none selected' : (proposal.workspace ?? 'unrecorded')}`, '', plan);
+    } else {
+      lines.push('', 'Ask the agent for a checklist in plan mode.');
+    }
+    slashReply(`<pre>${lines.map(ctx.esc).join('\n')}</pre>`);
+    return true;
+  }
+
+  if (approving) {
+    if (!plan) {
+      slashReply('No stored plan to approve. Turn on <code>/plan on</code> and ask the agent to plan the change first.');
+      return true;
+    }
+    if (plan.length > 8192) {
+      slashReply('Ask for a shorter checklist before approving. The execution request accepts up to 8192 characters.');
+      return true;
+    }
+    return _composeAgentPrompt(
+      'Execute the approved plan above. Work through it step by step, keep the plan updated with update_plan as steps complete, and report anything you could not verify.',
+      proposal
+    );
+  }
+
+  if (sub === 'clear' || sub === 'reset') {
+    clearPlan(scope);
+    await typewriterReply('Plan cleared and plan mode disabled.');
+    return true;
+  }
+
+  if (!sub || sub === 'toggle') {
+    const next = !planModeOn(scope);
+    if (next) _ensureAgentMode();
+    setPlanMode(scope, next);
+    await typewriterReply(next
+      ? 'Plan mode ON. The agent investigates and proposes a checklist; it cannot write, run, or send anything until you run /plan approve.'
+      : 'Plan mode OFF. Normal agent tool access is restored.');
+    return true;
+  }
+
+  slashReply('Usage: <code>/plan</code> (toggle) · <code>/plan on|off</code> · <code>/plan status</code> · <code>/plan approve</code> · <code>/plan clear</code>');
   return true;
 }
 
@@ -5442,7 +4880,7 @@ const COMMANDS = {
       'switch':      { handler: _cmdSessionSwitch,      alias: ['goto','cd'],      help: 'Switch to chat by name/id',    usage: '/chats switch name' },
       'sort':        { handler: _cmdSessionSort,        alias: [],                 help: 'Auto-sort into folders',      usage: '/chats sort' },
       'info':        { handler: _cmdSessionInfo,        alias: ['stat'],           help: 'Show chat details',           usage: '/chats info' },
-      'clear':       { handler: _cmdSessionClear,       alias: [],                 help: 'Clear chat display',          usage: '/chats clear' },
+      'clear':       { handler: _cmdSessionClear,       alias: [],                 help: 'Clear visible transcript (context kept)', usage: '/chats clear' },
       'export':      { handler: _cmdSessionExport,      alias: ['cat'],            help: 'Download as markdown',        usage: '/chats export' }
     }
   },
@@ -5462,7 +4900,7 @@ const COMMANDS = {
     }
   },
   workspace: {
-    alias: ['ws'],
+    alias: [],
     category: 'Agent',
     help: 'Set the folder the agent works in',
     handler: _cmdWorkspace,
@@ -5485,6 +4923,7 @@ const COMMANDS = {
     alias: ['skills'],
     category: 'Memory',
     help: 'Browse and choose a skill',
+    composesAgentTurn: true,
     handler: _cmdSkills,
     usage: '/skill',
   },
@@ -5716,6 +5155,79 @@ const COMMANDS = {
     handler: _cmdHarness,
     usage: '/harness'
   },
+  context: {
+    alias: ['ctx'],
+    category: 'Agent',
+    help: 'Show context window usage for this chat',
+    handler: _cmdContext,
+    usage: '/context'
+  },
+  tools: {
+    alias: ['permissions', 'perms'],
+    category: 'Agent',
+    help: 'List, enable, or disable agent tools',
+    handler: _cmdTools,
+    usage: '/tools  ·  /tools disable web_search  ·  /tools reset'
+  },
+  doctor: {
+    alias: ['health'],
+    category: 'Agent',
+    help: 'Run a read-only health check',
+    handler: _cmdDoctor,
+    usage: '/doctor'
+  },
+  init: {
+    alias: [],
+    category: 'Agent',
+    help: 'Write AGENTS.md for this workspace',
+    composesAgentTurn: true,
+    handler: _cmdInit,
+    usage: '/init'
+  },
+  review: {
+    alias: [],
+    category: 'Agent',
+    help: 'Review workspace changes for bugs and risks',
+    composesAgentTurn: true,
+    handler: _cmdReview,
+    usage: '/review [focus]'
+  },
+  diff: {
+    alias: [],
+    category: 'Agent',
+    help: 'Show the working-tree diff (read-only)',
+    handler: _cmdDiff,
+    usage: '/diff  ·  /diff staged  ·  /diff stat'
+  },
+  plan: {
+    alias: ['planmode'],
+    category: 'Agent',
+    help: 'Investigate and propose a plan before changing anything',
+    composesAgentTurn: true,
+    handler: _cmdPlan,
+    usage: '/plan on  ·  /plan status  ·  /plan approve  ·  /plan off'
+  },
+  status: {
+    alias: ['state'],
+    category: 'Utility',
+    help: 'Show session, model, and toggle status',
+    handler: _cmdStatus,
+    usage: '/status'
+  },
+  logout: {
+    alias: ['signout', 'sign-out'],
+    category: 'Account',
+    help: 'Sign out of Zephyrus',
+    handler: _cmdLogout,
+    usage: '/logout'
+  },
+  exit: {
+    alias: ['quit', 'q'],
+    category: 'Account',
+    help: 'Leave the app (desktop) or explain how to close',
+    handler: _cmdExit,
+    usage: '/exit'
+  },
   model: {
     alias: [],
     category: 'Settings',
@@ -5773,9 +5285,9 @@ const COMMANDS = {
     alias: ['exec', 'run', 'shell'],
     category: 'Utility',
     hidden: true,
-    help: 'Run a shell command',
+    help: 'Run a shell command in the active workspace',
     handler: _cmdShell,
-    usage: '/sh command'
+    usage: '/sh command  ·  !command'
   },
   shortcuts: {
     alias: ['keys', 'keybinds', 'bind'],
@@ -5787,9 +5299,8 @@ const COMMANDS = {
   },
   help: {
     alias: ['?', 'man', 'commands'],
-    category: 'Utility',
-    hidden: true,
-    help: 'This help',
+    category: 'Getting started',
+    help: 'List commands and skills',
     handler: _cmdHelp,
     usage: '/help'
   },
@@ -5856,8 +5367,7 @@ export const LEGACY_ALIASES = {
   'cat':         { parent: 'chats', sub: 'export' },
   'stat':        { parent: 'chats', sub: 'info' },
   'tar':         { parent: 'chats', sub: 'archive' },
-  'mkdir':       { parent: 'chats', sub: 'new' },
-  'status':      { parent: 'toggle', sub: '_show' }
+  'mkdir':       { parent: 'chats', sub: 'new' }
 };
 
 // ── Dispatch helpers ──────────────────────────────────────────────
@@ -5887,7 +5397,8 @@ function _resolveCommand(cmd) {
 }
 
 export function skillCommandToken(name) {
-  return _resolveCommand(name) || Object.hasOwn(LEGACY_ALIASES, name) ? `/skill use ${name}` : `/${name}`;
+  const key = String(name).toLowerCase();
+  return _resolveCommand(key) || Object.hasOwn(LEGACY_ALIASES, key) ? `/skill use ${name}` : `/${name}`;
 }
 
 /** Resolve a subcommand within a command definition, checking sub aliases */
@@ -5938,53 +5449,35 @@ function _isCmd(str) { return str.startsWith('/') || str.startsWith('!'); }
 // ── Main dispatcher ───────────────────────────────────────────────
 
 async function handleSlashCommand(input) {
-  const parts = input.slice(1).split(/\s+/);
+  const parts = input.slice(1).trimStart().split(/\s+/);
   const rawCmd = parts[0].toLowerCase();
   let args = parts.slice(1);
   const ctx = _makeCtx();
+  const isSetup = _resolveCommand(rawCmd) === 'setup';
   let _userShown = false;
   // Tag the echoed command with source:'slash' so it renders in the transcript
   // but is excluded from LLM context (get_context_messages), like the replies.
-  function _showUser() { if (!_userShown) { _userShown = true; _addMessage('user', input); _persistMsg('user', input, { source: 'slash' }); } }
+  function _showUser() {
+    // Setup accepts credentials, including keys without a recognizable prefix.
+    if (_userShown || isSetup) return;
+    _userShown = true;
+    _addMessage('user', input);
+    _persistMsg('user', input, { source: 'slash' });
+  }
 
   try {
     // --- Check for --help / -h on any command ---
     const wantsHelp = args.includes('--help') || args.includes('-h');
 
-    // --- 1. Try direct command resolution ---
-    let cmdKey = _resolveCommand(rawCmd);
-    let cmdDef = cmdKey ? COMMANDS[cmdKey] : null;
+    const direct = _resolveCommand(rawCmd);
+    const legacy = !direct && Object.hasOwn(LEGACY_ALIASES, rawCmd) ? LEGACY_ALIASES[rawCmd] : null;
+    const cmdKey = direct || legacy?.parent;
+    const cmdDef = cmdKey && COMMANDS[cmdKey];
+    if (legacy) args = [legacy.sub, ...args];
 
-    // --- 2. Try legacy alias ---
-    if (!cmdDef && Object.hasOwn(LEGACY_ALIASES, rawCmd)) {
-      const leg = LEGACY_ALIASES[rawCmd];
-      cmdDef = COMMANDS[leg.parent];
-      cmdKey = leg.parent;
-      if (cmdDef && cmdDef.subs) {
-        const subDef = cmdDef.subs[leg.sub];
-        if (subDef) {
-          _showUser();
-          if (wantsHelp) {
-            const usage = subDef.usage || `/${leg.parent} ${leg.sub}`;
-            slashReply(`<pre>${usage}\n${subDef.help || 'No help available.'}</pre>`);
-            return true;
-          }
-          return await subDef.handler(args, ctx);
-        }
-      } else if (cmdDef && cmdDef.handler) {
-        _showUser();
-        if (wantsHelp) {
-          const usage = cmdDef.usage || `/${cmdKey}`;
-          slashReply(`<pre>${usage}\n${cmdDef.help || 'No help available.'}</pre>`);
-          return true;
-        }
-        return await cmdDef.handler(args, ctx);
-      }
-    }
-
-    // --- 3. Resolved to a known command ---
     if (cmdDef) {
-      if (!cmdDef.noUserBubble) _showUser();
+      if (cmdDef.composesAgentTurn && !wantsHelp) ctx.echoLocalCommand = _showUser;
+      else if (!cmdDef.noUserBubble) _showUser();
       // Command with subcommands
       if (cmdDef.subs) {
         // Show help for the whole group
@@ -5997,7 +5490,7 @@ async function handleSlashCommand(input) {
             const usage = sDef.usage || `/${cmdKey} ${sub}`;
             lines.push(`  ${usage.padEnd(25)}${sDef.help || ''}`);
           }
-          slashReply(`<pre>${lines.join('\n')}</pre>`);
+          slashReply(`<pre>${ctx.esc(lines.join('\n'))}</pre>`);
           return true;
         }
 
@@ -6009,9 +5502,9 @@ async function handleSlashCommand(input) {
           const subDef = cmdDef.subs[subKey];
           const subArgs = args.slice(1);
           // Help for specific subcommand
-          if (wantsHelp || subArgs.includes('--help') || subArgs.includes('-h')) {
+          if (wantsHelp) {
             const usage = subDef.usage || `/${cmdKey} ${subKey}`;
-            slashReply(`<pre>${usage}\n${subDef.help || 'No help available.'}</pre>`);
+            slashReply(`<pre>${ctx.esc(usage)}\n${ctx.esc(subDef.help || 'No help available.')}</pre>`);
             return true;
           }
           return await subDef.handler(subArgs, ctx);
@@ -6027,6 +5520,9 @@ async function handleSlashCommand(input) {
           }
         }
 
+        // Some groups also handle bare commands and free-form topics.
+        if (cmdDef.handler) return await cmdDef.handler(args, ctx);
+
         // Unknown sub — show usage
         slashReply(`Unknown subcommand. Try /${cmdKey} --help`);
         return true;
@@ -6035,7 +5531,7 @@ async function handleSlashCommand(input) {
       // Flat command (no subs)
       if (wantsHelp) {
         const usage = cmdDef.usage || `/${cmdKey}`;
-        slashReply(`<pre>${usage}\n${cmdDef.help || 'No help available.'}</pre>`);
+        slashReply(`<pre>${ctx.esc(usage)}\n${ctx.esc(cmdDef.help || 'No help available.')}</pre>`);
         return true;
       }
       return await cmdDef.handler(args, ctx);
@@ -6045,9 +5541,17 @@ async function handleSlashCommand(input) {
     // If `rawCmd` matches a published skill, the backend records usage and
     // returns a skill-pinned message to submit as the next agent turn.
     const catalog = await loadSkillSlashCatalog();
-    if (catalog.some(s => s.name === rawCmd)) {
+    const skill = catalog.find(item => item.name.toLowerCase() === rawCmd);
+    if (skill) {
+      ctx.echoLocalCommand = _showUser;
+      return await _invokeSkillByName(skill.name, args.join(' ').trim(), ctx);
+    }
+
+    if (input.startsWith('!')) {
+      const shellCmd = input.slice(1).trim();
       _showUser();
-      return await _invokeSkillByName(rawCmd, args.join(' ').trim(), ctx);
+      if (!shellCmd) { slashReply('Usage: !&lt;shell command&gt;'); return true; }
+      return await _cmdShell([shellCmd], ctx);
     }
 
     // --- 5. Fuzzy match for typos ---
@@ -6060,7 +5564,7 @@ async function handleSlashCommand(input) {
 
   } catch (err) {
     _showUser();
-    slashReply(`Error: ${ctx.esc(err.message)}`);
+    slashReply(isSetup ? 'Endpoint setup failed.' : `Error: ${ctx.esc(err.message)}`);
     return true;
   }
 
@@ -6080,62 +5584,63 @@ export function initSlashCommands(deps) {
   API_BASE = deps.apiBase || '';
   if (deps.isStreaming) _isStreamingFn = deps.isStreaming;
 
-  // Global delegation for onboarding and setup clicks
-  document.addEventListener('click', (e) => {
-    // 1. Check for clicking the "/setup" trigger link on the welcome screen
-    const trigger = e.target.closest('.setup-trigger-link');
-    if (trigger) {
-      e.preventDefault();
-      const messageInput = document.getElementById('message');
-      if (messageInput) {
-        messageInput.value = '/setup';
-        messageInput.dispatchEvent(new Event('input', { bubbles: true }));
-        messageInput.focus();
-        const chatForm = document.getElementById('chat-form');
-        if (chatForm) {
-          chatForm.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
-        }
-      }
-      return;
-    }
+  document.addEventListener('click', _handleSetupClick);
+}
 
-    // 2. Check for clicking a clickable provider inside the setup guide
-    const providerEl = e.target.closest('.setup-clickable-provider');
-    if (providerEl) {
-      e.preventDefault();
-      const providerKey = providerEl.dataset.setupProvider || providerEl.textContent.trim();
-      const providerName = providerEl.textContent.trim();
-      const messageInput = document.getElementById('message');
-      if (messageInput) {
-        const text = providerEl.dataset.setupKind === 'device-auth'
-          ? '/setup ' + providerKey
-          : providerName + ' sk-';
-        messageInput.value = text;
-        messageInput.dispatchEvent(new Event('input', { bubbles: true }));
-        messageInput.focus();
-        messageInput.setSelectionRange(text.length, text.length);
+function _handleSetupClick(e) {
+  // 1. Check for clicking the "/setup" trigger link on the welcome screen
+  const trigger = e.target.closest('.setup-trigger-link');
+  if (trigger) {
+    e.preventDefault();
+    const messageInput = document.getElementById('message');
+    if (messageInput) {
+      messageInput.value = '/setup';
+      messageInput.dispatchEvent(new Event('input', { bubbles: true }));
+      messageInput.focus();
+      const chatForm = document.getElementById('chat-form');
+      if (chatForm) {
+        chatForm.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
       }
-      return;
     }
+    return;
+  }
 
-    // 3. Check for clicking a clickable code block inside the setup guide
-    const codeEl = e.target.closest('.setup-clickable-code');
-    if (codeEl) {
-      e.preventDefault();
-      let text = codeEl.textContent.trim();
-      if (text.includes('sk-...')) {
-        text = text.replace('sk-...', 'sk-');
-      }
-      const messageInput = document.getElementById('message');
-      if (messageInput) {
-        messageInput.value = text;
-        messageInput.dispatchEvent(new Event('input', { bubbles: true }));
-        messageInput.focus();
-        messageInput.setSelectionRange(text.length, text.length);
-      }
-      return;
+  // 2. Check for clicking a clickable provider inside the setup guide
+  const providerEl = e.target.closest('.setup-clickable-provider');
+  if (providerEl) {
+    e.preventDefault();
+    const providerKey = providerEl.dataset.setupProvider || providerEl.textContent.trim();
+    const providerName = providerEl.textContent.trim();
+    const messageInput = document.getElementById('message');
+    if (messageInput) {
+      const text = providerEl.dataset.setupKind === 'device-auth'
+        ? '/setup ' + providerKey
+        : providerName + ' sk-';
+      messageInput.value = text;
+      messageInput.dispatchEvent(new Event('input', { bubbles: true }));
+      messageInput.focus();
+      messageInput.setSelectionRange(text.length, text.length);
     }
-  });
+    return;
+  }
+
+  // 3. Check for clicking a clickable code block inside the setup guide
+  const codeEl = e.target.closest('.setup-clickable-code');
+  if (codeEl) {
+    e.preventDefault();
+    let text = codeEl.textContent.trim();
+    if (text.includes('sk-...')) {
+      text = text.replace('sk-...', 'sk-');
+    }
+    const messageInput = document.getElementById('message');
+    if (messageInput) {
+      messageInput.value = text;
+      messageInput.dispatchEvent(new Event('input', { bubbles: true }));
+      messageInput.focus();
+      messageInput.setSelectionRange(text.length, text.length);
+    }
+    return;
+  }
 }
 
 /**

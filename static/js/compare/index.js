@@ -33,6 +33,7 @@ import { showScoreboard } from './scoreboard.js';
 
 // ── External dependency imports ──
 import Storage from '../storage.js';
+import { planModeOn } from '../planState.js';
 import uiModule from '../ui.js';
 import sessionModule from '../sessions.js';
 import spinnerModule from '../spinner.js';
@@ -72,6 +73,12 @@ function init(apiBase) {
 
 function isCompareActive() {
   return state.isActive;
+}
+
+function planningBlocksCompare() {
+  if (!planModeOn(sessionModule.getChatScope())) return false;
+  uiModule.showError('Turn off /plan in this chat before starting a comparison.');
+  return true;
 }
 
 function _compareModeLabel() {
@@ -132,12 +139,12 @@ async function toggleMode() {
     deactivate(true);
     return false;
   }
-  if (state._openingSelector) return false;
+  if (state._openingSelector || planningBlocksCompare()) return false;
 
   state._openingSelector = true;
   try {
     const confirmed = await showModelSelector();
-    if (!confirmed) return false;
+    if (!confirmed || planningBlocksCompare()) return false;
 
     state.isActive = true;
     _syncToolbarIndicator(true);
@@ -582,7 +589,7 @@ function handleCompareSubmit(e) {
   }
   const input = document.getElementById('message');
   const message = input ? input.value.trim() : '';
-  if (!message) return;
+  if (!message || planningBlocksCompare()) return;
   input.value = '';
   // Reset textarea height
   input.style.height = '';

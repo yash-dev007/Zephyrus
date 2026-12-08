@@ -405,6 +405,7 @@ class ShellExecRequest(BaseModel):
     timeout: int | None = (
         None  # optional override; 0 = no timeout (run until client disconnects)
     )
+    cwd: str | None = None  # optional working directory (defaults to home)
     use_pty: bool = False  # use pseudo-TTY (for progress bars)
     use_tmux: bool = False  # run in tmux session (survives browser disconnect)
 
@@ -472,15 +473,16 @@ async def _create_shell(command: str, **kwargs):
     return await asyncio.create_subprocess_shell(command, **kwargs)
 
 
-async def _exec_shell(command: str, timeout: int = EXEC_TIMEOUT) -> Dict[str, Any]:
+async def _exec_shell(command: str, timeout: int = EXEC_TIMEOUT, cwd: str | None = None) -> Dict[str, Any]:
     """Run a shell command and return stdout/stderr/exit_code."""
     proc = None
+    workdir = cwd or str(Path.home())
     try:
         proc = await _create_shell(
             command,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            cwd=str(Path.home()),
+            cwd=workdir,
         )
         stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout)
         stdout = stdout_b.decode(errors="replace")[:MAX_OUTPUT]
@@ -871,8 +873,14 @@ def setup_shell_routes() -> APIRouter:
             logger.info("Rewrote legacy remote tmux exec command with Homebrew PATH")
             cmd = fixed_cmd
         logger.info("User shell exec requested: length=%d", len(cmd))
+        cwd = (req.cwd or "").strip() or None
+        if cwd is not None:
+            if not os.path.isdir(cwd):
+                raise HTTPException(400, "Working directory does not exist")
         result = await _exec_shell(
-            cmd, timeout=req.timeout if req.timeout is not None else EXEC_TIMEOUT
+            cmd,
+            timeout=req.timeout if req.timeout is not None else EXEC_TIMEOUT,
+            cwd=cwd,
         )
         return result
 

@@ -61,8 +61,9 @@ class EmbeddingLane:
 def reset_embedding_lane_state() -> None:
     """Reset process-local embedding lane state after endpoint config changes."""
     try:
-        from src.embeddings import reset_http_embed_state
+        from src.embeddings import reset_fastembed_state, reset_http_embed_state
         reset_http_embed_state()
+        reset_fastembed_state()
     except Exception:
         pass
 
@@ -267,7 +268,14 @@ def build_embedding_lanes(base_name: str) -> List[EmbeddingLane]:
         fastembed = _build_fastembed_client()
         lanes.append(_create_lane(chroma_client, base_name, LANE_FASTEMBED, fastembed))
     except Exception as e:
-        logger.warning("FastEmbed lane unavailable for %s: %s", base_name, e)
+        from src.embeddings import FastEmbedBackoff
+
+        if isinstance(e, FastEmbedBackoff):
+            # Expected after a transient download failure; the client is
+            # waiting out its backoff, so don't log this as a fresh error.
+            logger.debug("FastEmbed lane backing off for %s: %s", base_name, e)
+        else:
+            logger.warning("FastEmbed lane unavailable for %s: %s", base_name, e)
 
     return lanes
 

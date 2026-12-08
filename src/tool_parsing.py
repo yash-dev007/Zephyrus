@@ -287,7 +287,7 @@ _TOOL_NAME_MAP = {
     "teacher": "ask_teacher",
     "manage_skills": "manage_skills",
     "skills": "manage_skills",
-    "skill": "manage_skills",
+    "skill": "skill",
     "suggest_document": "suggest_document",
     "suggest": "suggest_document",
     "review_document": "suggest_document",

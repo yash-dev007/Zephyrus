@@ -12,7 +12,6 @@ import { topPortalZ } from './toolWindowZOrder.js';
 
 const API = window.location.origin;
 let skills = [];
-let builtinSkills = [];   // read-only agent tool capabilities (TOOL_SECTIONS)
 let loaded = false;
 let _loadPromise = null;
 
@@ -30,103 +29,80 @@ function _playSkillsCascade(container = document.getElementById('skills-list')) 
   return true;
 }
 
-// Cache of SKILL.md text by skill name, so expanding is instant (no async
-// fetch + content-settle jump). Populated lazily on expand AND eagerly in
-// the background for all visible cards right after render.
+// Cache the request itself so opening and editing a card can share a read.
+// A refreshed list starts a new snapshot, including markdown changed by audits.
 const _mdCache = new Map();
-async function _fetchSkillMarkdown(name) {
-  if (_mdCache.has(name)) return _mdCache.get(name);
-  const res = await fetch(`${API}/api/skills/${encodeURIComponent(name)}/markdown`);
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const data = await res.json();
-  const md = data.markdown || '';
-  _mdCache.set(name, md);
-  return md;
-}
-// Background-load the markdown for every currently-rendered skill card so it
-// is ready (in the card's <pre> + _mdLoaded) before the user expands it.
-function _preloadVisibleMarkdown() {
-  document.querySelectorAll('#skills-list .skill-card[data-skill-name]').forEach(card => {
-    const name = card.dataset.skillName;
-    if (!name || card._mdLoaded) return;
-    const pre = card.querySelector('.skill-md-pre');
-    const apply = (md) => { if (pre) pre.textContent = md || '(empty)'; card._mdLoaded = true; card._md = md || ''; };
-    if (_mdCache.has(name)) { apply(_mdCache.get(name)); return; }
-    _fetchSkillMarkdown(name).then(apply).catch(() => {});
-  });
-}
 
-// Collapsed skills sections ("user" / "builtin"), persisted so the
-// choice survives reloads. Built-in defaults to collapsed (it's
-// reference info, not the user's own skills).
-const _collapsedSections = (() => {
-  try {
-    const raw = localStorage.getItem('skillsSectionsCollapsed');
-    if (raw) return new Set(JSON.parse(raw));
-  } catch (_) {}
-  return new Set(['builtin']);
-})();
-function _saveCollapsedSections() {
-  try { localStorage.setItem('skillsSectionsCollapsed', JSON.stringify([..._collapsedSections])); } catch (_) {}
-}
-function _applySectionCollapse(container) {
-  if (!container) return;
-  container.querySelectorAll('.skills-section-header').forEach(h => {
-    h.classList.toggle('collapsed', _collapsedSections.has(h.dataset.section));
+function _fetchSkillMarkdown(name) {
+  if (_mdCache.has(name)) return _mdCache.get(name);
+  const request = (async () => {
+    const res = await fetch(`${API}/api/skills/${encodeURIComponent(name)}/markdown`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    if (typeof data.markdown !== 'string') throw new Error('Invalid skill markdown response');
+    return data.markdown;
+  })().catch(error => {
+    if (_mdCache.get(name) === request) _mdCache.delete(name);
+    throw error;
   });
-  container.querySelectorAll('.doclib-card[data-skill-section]').forEach(c => {
-    c.classList.toggle('skill-card-section-hidden', _collapsedSections.has(c.dataset.skillSection));
-  });
+  _mdCache.set(name, request);
+  return request;
 }
 
 export async function loadSkills(cascade = false) {
   // Play the domino-in entrance on this load (set when the tab is opened,
   // not for the silent re-loads after an edit/delete).
   if (cascade) _cascadeNext = true;
-  if (cascade && loaded && !_loadPromise && _playSkillsCascade()) {
+  if (cascade && loaded && !_pendingFocusSkill && !_loadPromise && _playSkillsCascade()) {
     _cascadeNext = false;
     updateCount();
     return;
   }
   if (_loadPromise) return _loadPromise;
   _loadPromise = (async () => {
-  try {
-    const res = await fetch(`${API}/api/skills`);
-    const data = await res.json();
-    // Dedupe by name (case-insensitive) — the API has occasionally
-    // returned the same skill twice (built-in shadow + user copy, or
-    // a write-then-read race), and rendering both made the duplicate
-    // detector mark BOTH entries as the "recommended" keeper.
-    const _seen = new Set();
-    skills = (data.skills || []).filter(sk => {
-      const k = String(sk?.name || sk?.id || '').toLowerCase();
-      if (!k) return true;
-      if (_seen.has(k)) return false;
-      _seen.add(k);
-      return true;
-    });
-    _loadSkillApprovalThreshold();
-    // Built-in capabilities are no longer surfaced in the Skills menu.
-    loaded = true;
-    renderSkillsList();
-    updateCount();
-    if (_pendingFocusSkill) {
-      _focusSkillRow(_pendingFocusSkill);
-      _pendingFocusSkill = null;
+    try {
+      const res = await fetch(`${API}/api/skills`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if (!Array.isArray(data.skills)) throw new Error('Invalid skills list response');
+      // Dedupe by name (case-insensitive) — the API has occasionally
+      // returned the same skill twice (built-in shadow + user copy, or
+      // a write-then-read race), and rendering both made the duplicate
+      // detector mark BOTH entries as the "recommended" keeper.
+      const _seen = new Set();
+      skills = data.skills.filter(sk => {
+        const k = String(sk?.name || sk?.id || '').toLowerCase();
+        if (!k || _seen.has(k)) return false;
+        _seen.add(k);
+        return true;
+      });
+      _loadSkillApprovalThreshold();
+      _mdCache.clear();
+      loaded = true;
+      renderSkillsList();
+      updateCount();
+      if (_pendingFocusSkill) {
+        _focusSkillRow(_pendingFocusSkill);
+        _pendingFocusSkill = null;
+      }
+      // If a background audit is running, re-show its progress panel.
+      if (!_auditPoll && !_auditStarting) {
+        _fetchAuditStatus().then(st => {
+          if (st?.status === 'running' && !_auditStarting && !_auditPoll) _monitorAudit(st);
+        }).catch(() => {});
+      }
+    } catch (e) {
+      console.error('Failed to load skills:', e);
+    } finally {
+      _loadPromise = null;
     }
-    // If a background audit is running, re-show its progress panel.
-    if (!_auditPoll) {
-      _fetchAuditStatus().then(st => {
-        if (st.status === 'running') _auditAllSkills();
-      }).catch(() => {});
-    }
-  } catch (e) {
-    console.error('Failed to load skills:', e);
-  } finally {
-    _loadPromise = null;
-  }
   })();
   return _loadPromise;
+}
+
+async function _refreshSkillsAfterWrite() {
+  if (_loadPromise) await _loadPromise;
+  return loadSkills();
 }
 
 function _focusSkillRow(name) {
@@ -213,10 +189,6 @@ function _sourcePill(sk) {
   return `<span class="memory-cat-badge" title="Created by teacher escalation: ${esc(teacher)}" style="background:color-mix(in srgb, var(--color-warning, #f0ad4e) 22%, transparent);">teacher-created</span>`;
 }
 
-function _modelShortName(model) {
-  return String(model || '').split('/').filter(Boolean).pop() || String(model || '');
-}
-
 function _skillTokens(sk) {
   return new Set(String([
     sk.name || '',
@@ -227,14 +199,6 @@ function _skillTokens(sk) {
     .replace(/-\d+\b/g, '')
     .split(/[^a-z0-9]+/)
     .filter(t => t.length > 2 && !['the', 'and', 'with', 'for', 'from', 'using'].includes(t)));
-}
-
-function _skillSimilarity(a, b) {
-  const A = _skillTokens(a), B = _skillTokens(b);
-  if (!A.size || !B.size) return 0;
-  let inter = 0;
-  for (const t of A) if (B.has(t)) inter++;
-  return inter / (A.size + B.size - inter);
 }
 
 function _baseSkillName(name) {
@@ -253,24 +217,39 @@ function _scoreDuplicateKeeper(sk) {
 
 function _duplicateMeta(list) {
   const parent = new Map();
-  const names = list.map(s => s.name || s.id).filter(Boolean);
-  names.forEach(n => parent.set(n, n));
-  const find = (x) => {
-    let p = parent.get(x) || x;
-    while (p !== parent.get(p)) p = parent.get(p);
-    return p;
-  };
-  const unite = (a, b) => {
-    const pa = find(a), pb = find(b);
-    if (pa !== pb) parent.set(pb, pa);
-  };
-  for (let i = 0; i < list.length; i++) {
-    for (let j = i + 1; j < list.length; j++) {
-      const a = list[i], b = list[j];
-      const an = a.name || a.id, bn = b.name || b.id;
-      if (!an || !bn) continue;
-      if (_baseSkillName(an) === _baseSkillName(bn) || _skillSimilarity(a, b) >= 0.38) {
-        unite(an, bn);
+  const byBase = new Map();
+  const byToken = new Map();
+  const tokenCounts = new Map();
+  function find(name) {
+    while (name !== parent.get(name)) {
+      parent.set(name, parent.get(parent.get(name)));
+      name = parent.get(name);
+    }
+    return name;
+  }
+
+  // Only skills with a common token can meet the Jaccard threshold.
+  // Count shared tokens while indexing, including transitive matches.
+  for (const skill of list) {
+    const name = skill.name || skill.id;
+    if (!name) continue;
+    parent.set(name, name);
+    const base = _baseSkillName(name);
+    if (byBase.has(base)) parent.set(name, find(byBase.get(base)));
+    else byBase.set(base, name);
+
+    const tokens = _skillTokens(skill);
+    tokenCounts.set(name, tokens.size);
+    const overlaps = new Map();
+    for (const token of tokens) {
+      if (!byToken.has(token)) byToken.set(token, []);
+      const previous = byToken.get(token);
+      for (const other of previous) overlaps.set(other, (overlaps.get(other) || 0) + 1);
+      previous.push(name);
+    }
+    for (const [other, shared] of overlaps) {
+      if (shared / (tokens.size + tokenCounts.get(other) - shared) >= 0.38) {
+        parent.set(find(other), find(name));
       }
     }
   }
@@ -363,13 +342,6 @@ function _auditMarks(sk) {
   return html;
 }
 
-// Audit verdict dot — removed at user request. The ✓ check-mark next to the
-// confidence % still indicates a pass. Stub returns empty so the surrounding
-// header HTML still composes without changing other layout.
-function _auditDot(sk) { return ''; }
-
-function _isDraftsFilter() { return !!_showDraftsOnly; }
-
 // Confidence → colour. 90%+ is solidly green, scaling down through
 // yellow/orange to red at 50% and below (hue 120→0 over 90→50).
 function _confColor(conf) {
@@ -392,7 +364,7 @@ function _svg(paths, { fill = 'none', size = 13 } = {}) {
 
 // Kebab dropdown for a collapsed skill card — same actions + icons as the
 // expanded footer (Publish/Unpublish · Edit · Delete).
-function _openSkillMenu(btn, card, sk, name, isPublished) {
+function _openSkillMenu(btn, card, name) {
   document.querySelectorAll('.skill-kebab-menu').forEach(dismissOrRemove);
   const menu = document.createElement('div');
   menu.className = 'skill-kebab-menu';
@@ -403,7 +375,7 @@ function _openSkillMenu(btn, card, sk, name, isPublished) {
     item.addEventListener('click', (e) => { e.stopPropagation(); close(); onClick(); });
     menu.appendChild(item);
   };
-  if (isPublished) mk(_ICON.unpublish, 'Unpublish', {}, () => _setSkillStatus(name, 'draft'));
+  if (card.dataset.skillStatus === 'published') mk(_ICON.unpublish, 'Unpublish', {}, () => _setSkillStatus(name, 'draft'));
   else mk(_ICON.approve, 'Publish', {}, () => _setSkillStatus(name, 'published'));
   // Select — moved up to 2nd so it sits next to Publish/Unpublish
   // (bulk actions cluster at the top of the menu).
@@ -462,151 +434,6 @@ function _openSkillMenu(btn, card, sk, name, isPublished) {
   const close = bindMenuDismiss(menu, () => { menu.remove(); }, (ev) => !menu.contains(ev.target));
 }
 
-// Cards for the agent's built-in tool capabilities (from
-// /api/skills/builtin → TOOL_SECTIONS). Expandable to preview the
-// instruction block; editable with a warning + a revert-to-default
-// button (overrides stored in settings, applied to the prompt).
-function _buildBuiltinCards() {
-  return builtinSkills.map(b => {
-    const card = document.createElement('div');
-    card.className = 'doclib-card skill-card skill-builtin-card';
-    card.dataset.builtinName = b.name;
-
-    const header = document.createElement('div');
-    header.className = 'doclib-card-header skill-card-header';
-    header.innerHTML = `
-      <span class="skill-conf-dot" style="display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--accent, var(--red));flex-shrink:0;margin-right:6px;opacity:0.55;"></span>
-      <div style="flex:1;min-width:0;overflow:hidden;">
-        <div class="doclib-card-title" style="display:flex;align-items:center;gap:6px;min-width:0;">
-          <code style="font-weight:600;font-size:0.9em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex-shrink:1;min-width:0;">${esc(b.name)}</code>
-          <span class="memory-cat-badge" style="background:color-mix(in srgb, var(--fg) 14%, transparent)">built-in</span>
-          ${b.is_overridden ? '<span class="memory-cat-badge" title="You have edited this built-in capability" style="background:color-mix(in srgb, var(--color-warning, #f0ad4e) 30%, transparent);">edited</span>' : ''}
-        </div>
-        ${b.description ? `<div class="doclib-card-session" title="${esc(b.description)}" style="font-size:10px;opacity:0.55;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(b.description)}</div>` : ''}
-      </div>
-      <span class="doclib-card-chevron"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg></span>
-    `;
-    card.appendChild(header);
-
-    const preview = document.createElement('div');
-    preview.className = 'doclib-card-preview skill-card-preview';
-    // Warning banner — editing a built-in changes how the assistant uses a native tool.
-    const warn = document.createElement('div');
-    warn.className = 'skill-builtin-warn';
-    warn.innerHTML = '⚠ This is a built-in capability. Editing changes how the assistant is instructed to use this native tool — it can break or alter core behaviour. Use Revert to restore the shipped default.';
-    preview.appendChild(warn);
-    const pre = document.createElement('pre');
-    pre.className = 'skill-md-pre';
-    pre.textContent = '';  // filled on expand
-    preview.appendChild(pre);
-
-    // Footer: Revert (left, only meaningful when overridden) · Edit/Save (right).
-    const actions = document.createElement('div');
-    actions.className = 'doclib-card-expanded-actions';
-
-    const revertBtn = document.createElement('button');
-    revertBtn.className = 'doclib-card-text-btn doclib-card-action-btn doclib-card-text-btn-danger';
-    revertBtn.innerHTML = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1px;margin-right:3px;"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>Revert';
-    revertBtn.title = 'Restore the original shipped instructions';
-    revertBtn.addEventListener('click', (e) => { e.stopPropagation(); _revertBuiltin(b.name); });
-
-    const editBtn = document.createElement('button');
-    editBtn.className = 'doclib-card-text-btn doclib-card-action-btn';
-    editBtn.innerHTML = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1px;margin-right:3px;"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.12 2.12 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>Edit';
-    editBtn.addEventListener('click', (e) => { e.stopPropagation(); _toggleBuiltinEdit(card, b.name); });
-
-    const rightGroup = document.createElement('div');
-    rightGroup.className = 'doclib-action-group';
-    const btnRow = document.createElement('div');
-    btnRow.className = 'doclib-action-btn-row';
-    btnRow.appendChild(editBtn);
-    rightGroup.appendChild(btnRow);
-
-    actions.appendChild(revertBtn);
-    actions.appendChild(rightGroup);
-    preview.appendChild(actions);
-    card.appendChild(preview);
-
-    card.addEventListener('click', (e) => {
-      if (e.target.closest('button, input, textarea')) return;
-      // Editing in progress → don't collapse on an outside-the-textarea click.
-      if (card.querySelector('.skill-md-editor')) return;
-      _expandBuiltinCard(card, b.name);
-    });
-    return card;
-  });
-}
-
-async function _expandBuiltinCard(card, name) {
-  const grid = card.closest('.doclib-grid');
-  if (card.classList.contains('doclib-card-expanded')) {
-    card.classList.remove('doclib-card-expanded');
-    return;
-  }
-  if (grid) grid.querySelectorAll('.doclib-card-expanded').forEach(c => c.classList.remove('doclib-card-expanded'));
-  card.classList.add('doclib-card-expanded');
-  if (grid) grid.scrollTop = 0;
-  const pre = card.querySelector('.skill-md-pre');
-  if (pre && !card._loaded) {
-    pre.textContent = 'Loading…';
-    try {
-      const res = await fetch(`${API}/api/skills/builtin/${encodeURIComponent(name)}`);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      pre.textContent = data.text || '(empty)';
-      card._loaded = true;
-      card._text = data.text || '';
-      card._default = data.default || '';
-    } catch (e) {
-      pre.textContent = 'Failed to load.';
-    }
-  }
-}
-
-function _toggleBuiltinEdit(card, name) {
-  const preview = card.querySelector('.skill-card-preview');
-  if (!preview) return;
-  if (preview.querySelector('.skill-md-editor')) { _saveBuiltinEdit(card, name); return; }
-  const pre = preview.querySelector('.skill-md-pre');
-  const ta = document.createElement('textarea');
-  ta.className = 'skill-md-editor';
-  ta.spellcheck = false;
-  ta.value = (card._text != null ? card._text : (pre ? pre.textContent : '')) || '';
-  ta.addEventListener('click', (e) => e.stopPropagation());
-  if (pre) pre.style.display = 'none';
-  preview.insertBefore(ta, preview.querySelector('.doclib-card-expanded-actions'));
-  ta.focus();
-  const editBtn = [...preview.querySelectorAll('.doclib-card-action-btn')].find(b => /Edit|Save/.test(b.textContent));
-  if (editBtn) editBtn.innerHTML = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1px;margin-right:3px;"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>Save';
-}
-
-async function _saveBuiltinEdit(card, name) {
-  const ta = card.querySelector('.skill-md-editor');
-  if (!ta) return;
-  try {
-    const res = await fetch(`${API}/api/skills/builtin/${encodeURIComponent(name)}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: ta.value }),
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    uiModule.showToast('Built-in capability updated');
-    builtinSkills = [];  // force reload of built-in list (refreshes "edited" badge)
-    await loadSkills();
-  } catch (e) { uiModule.showError('Save failed: ' + e.message); }
-}
-
-async function _revertBuiltin(name) {
-  if (!(await uiModule.styledConfirm(`Revert "${name}" to its original built-in instructions?`, { confirmText: 'Revert', danger: true }))) return;
-  try {
-    const res = await fetch(`${API}/api/skills/builtin/${encodeURIComponent(name)}`, { method: 'DELETE' });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    uiModule.showToast('Reverted to default');
-    builtinSkills = [];
-    await loadSkills();
-  } catch (e) { uiModule.showError('Revert failed: ' + e.message); }
-}
-
 function _getFilteredSkills() {
   const query = (document.getElementById('skills-search')?.value || '').toLowerCase();
   let filtered = query ? skills.filter(sk => _matches(sk, query)) : skills;
@@ -623,6 +450,203 @@ function _getFilteredSkills() {
   return _sortSkills(filtered);
 }
 
+function _updatePublishButton(button, published) {
+  button.innerHTML = _svg(published ? _ICON.unpublish : _ICON.approve, { size: 11 })
+    + (published ? 'Unpublish' : 'Publish');
+  button.title = published ? 'Move back to draft' : 'Publish — appears in the skills index';
+  button.style.color = published ? '' : 'var(--color-success, #4caf50)';
+}
+
+function _buildSkillCard(sk, dm) {
+  const name = sk.name || sk.id;
+  if (dm) {
+    sk._duplicateGroup = dm.group;
+    sk._duplicateKeep = dm.keep;
+    sk._duplicateKeepName = dm.keepName;
+    sk._duplicateNames = dm.names;
+  } else {
+    delete sk._duplicateGroup;
+    delete sk._duplicateKeep;
+    delete sk._duplicateKeepName;
+    delete sk._duplicateNames;
+  }
+  const conf = Math.round((sk.confidence || 0) * 100);
+  const uses = Number(sk.uses) || 0;
+  const matched = Number(sk.matched) || 0;
+  const isPublished = (sk.status === 'published');
+  const confColor = _confColor(conf);
+
+  const card = document.createElement('div');
+  card.className = 'doclib-card skill-card';
+  card.dataset.skillName = name;
+  card.dataset.skillStatus = sk.status || 'draft';
+
+  const checked = _selectedNames.has(name) ? 'checked' : '';
+  const cbHtml = _selectMode
+    ? `<input type="checkbox" class="memory-select-cb skill-select-cb" data-name="${esc(name)}" ${checked} style="margin-right:6px;flex-shrink:0;cursor:pointer;" />`
+    : '';
+
+  // Collapsed header bar: dot · name (wraps) · [pills (right) · stats · menu].
+  const header = document.createElement('div');
+  header.className = 'doclib-card-header skill-card-header';
+  header.innerHTML = `
+    ${cbHtml}
+    <div class="skill-card-textcol">
+      <code class="skill-card-name">${esc(name)}</code>
+      ${sk.description ? `<div class="skill-card-desc">${esc(sk.description)}</div>` : ''}
+    </div>
+    <div class="skill-card-right">
+      ${_statusPill(sk)}
+      ${_sourcePill(sk)}
+      ${_auditModelPills(sk)}
+      ${_necessityPill(sk)}
+      ${_duplicatePriorityPill(sk)}
+      <span class="skill-stats" title="used ${uses}× (opened/invoked) · matched ${matched}× (offered in prompt)">${_auditMarks(sk)}<span class="skill-conf" style="color:${confColor};">${conf}%</span> · ${uses}u${matched ? ` · ${matched}m` : ''}</span>
+      <span class="skill-chevron-up" title="Collapse"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15"/></svg></span>
+      <button class="skill-kebab-btn" title="Actions" aria-label="Actions"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg></button>
+    </div>
+  `;
+  card.appendChild(header);
+
+  // Kebab dropdown (collapsed-bar quick actions: same set + icons as the
+  // expanded footer). Clicking the kebab opens it; it doesn't expand.
+  header.querySelector('.skill-kebab-btn').addEventListener('click', (e) => {
+    e.stopPropagation();
+    _openSkillMenu(e.currentTarget, card, name);
+  });
+
+  // Preview (hidden until expanded) — SKILL.md goes here + footer.
+  const preview = document.createElement('div');
+  preview.className = 'doclib-card-preview skill-card-preview';
+  const pre = document.createElement('pre');
+  pre.className = 'skill-md-pre';
+  pre.textContent = '';  // filled on expand
+  preview.appendChild(pre);
+
+  // Footer: Approve/Unpublish on the left, destructive delete on the right.
+  const actions = document.createElement('div');
+  actions.className = 'doclib-card-expanded-actions';
+
+  const delBtn = document.createElement('button');
+  delBtn.className = 'doclib-card-text-btn doclib-card-action-btn doclib-card-text-btn-danger';
+  delBtn.innerHTML = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1px;margin-right:3px;"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>Delete';
+  delBtn.addEventListener('click', (e) => { e.stopPropagation(); _deleteSkill(name, card); });
+
+  const editBtn = document.createElement('button');
+  editBtn.className = 'doclib-card-text-btn doclib-card-action-btn';
+  editBtn.innerHTML = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1px;margin-right:3px;"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.12 2.12 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>Edit';
+  editBtn.addEventListener('click', (e) => { e.stopPropagation(); _toggleSkillEdit(card, name); });
+
+  const pubBtn = document.createElement('button');
+  pubBtn.className = 'doclib-card-text-btn doclib-card-action-btn';
+  _updatePublishButton(pubBtn, isPublished);
+  pubBtn.dataset.act = 'publish';
+  pubBtn.addEventListener('click', e => {
+    e.stopPropagation();
+    _setSkillStatus(name, card.dataset.skillStatus === 'published' ? 'draft' : 'published');
+  });
+
+  // Test/audit this one skill — same action that's in the kebab, surfaced in
+  // the footer too so it's not buried under the "⋯" menu.
+  const testBtn = document.createElement('button');
+  testBtn.className = 'doclib-card-text-btn doclib-card-action-btn';
+  testBtn.innerHTML = _svg(_ICON.test, { size: 11 }) + 'Test';
+  testBtn.title = 'Test this skill — run it + AI judge';
+  testBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    // Immediate visual feedback: previously the click looked like nothing
+    // happened because _testSkill awaits a status fetch before overwriting
+    // the preview — so users would tap a second time. Mark the button as
+    // pending right away so the first tap is obviously registered.
+    if (testBtn.dataset.busy === '1') return;  // also dedupe rapid double-tap
+    testBtn.dataset.busy = '1';
+    testBtn.disabled = true;
+    const _origHTML = testBtn.innerHTML;
+    testBtn.innerHTML = _svg(_ICON.test, { size: 11 }) + 'Starting…';
+    Promise.resolve(_testSkill(card, name)).finally(() => {
+      // The preview gets overwritten by _testSkill, which removes the
+      // testBtn from the DOM. The cleanup below only matters if the
+      // button still exists (e.g. _testSkill bailed early).
+      if (document.body.contains(testBtn)) {
+        testBtn.disabled = false;
+        testBtn.dataset.busy = '';
+        testBtn.innerHTML = _origHTML;
+      }
+    });
+  });
+
+  const rightGroup = document.createElement('div');
+  rightGroup.className = 'doclib-action-group';
+  const btnRow = document.createElement('div');
+  btnRow.className = 'doclib-action-btn-row';
+  btnRow.appendChild(testBtn);
+  btnRow.appendChild(editBtn);
+  btnRow.appendChild(delBtn);
+  rightGroup.appendChild(btnRow);
+
+  actions.appendChild(pubBtn);
+  actions.appendChild(rightGroup);
+  preview.appendChild(actions);
+  card.appendChild(preview);
+
+  // Click to expand/collapse (unless in select mode → toggle checkbox).
+  card.addEventListener('click', (e) => {
+    if (card._suppressNextClick) { card._suppressNextClick = false; return; }
+    if (e.target.closest('button, input, textarea')) return;
+    // While editing, a click on the card body (outside the textarea) must
+    // NOT collapse the card — that silently discards unsaved edits. Only
+    // Save/Cancel exit edit mode.
+    if (card.querySelector('.skill-md-editor')) return;
+    if (_selectMode) {
+      const cb = card.querySelector('.skill-select-cb');
+      if (cb) { cb.checked = !cb.checked; cb.dispatchEvent(new Event('change')); }
+      return;
+    }
+    _expandSkillCard(card, name);
+  });
+
+  // Long-press anywhere on the card opens the kebab dropdown — mirrors the
+  // documents library + brain memory pattern. Skip when touch starts on a
+  // button/input so per-control handlers keep working.
+  {
+    const kebab = header.querySelector('.skill-kebab-btn');
+    let hold = null;
+    let start = null;
+    const _lpCancel = () => { if (hold) { clearTimeout(hold); hold = null; } start = null; };
+    card.addEventListener('pointerdown', (e) => {
+      if (e.target.closest('.skill-kebab-btn, .skill-select-cb, button, input, textarea')) return;
+      start = { x: e.clientX, y: e.clientY };
+      hold = setTimeout(() => {
+        hold = null;
+        card._suppressNextClick = true;
+        setTimeout(() => { card._suppressNextClick = false; }, 400);
+        if (navigator.vibrate) try { navigator.vibrate(15); } catch {}
+        if (kebab) kebab.click();
+      }, 500);
+    });
+    card.addEventListener('pointermove', (e) => {
+      if (!start) return;
+      if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 10) _lpCancel();
+    });
+    card.addEventListener('pointerup', _lpCancel);
+    card.addEventListener('pointercancel', _lpCancel);
+  }
+
+  card.dataset.skillSection = 'user';
+  return card;
+}
+
+let _lastDuplicateList = [];
+let _lastDuplicateMeta = new Map();
+
+function _duplicatesForRender(sorted) {
+  if (sorted.length !== _lastDuplicateList.length || sorted.some((sk, i) => sk !== _lastDuplicateList[i])) {
+    _lastDuplicateMeta = _duplicateMeta(sorted);
+    _lastDuplicateList = sorted;
+  }
+  return _lastDuplicateMeta;
+}
+
 function renderSkillsList() {
   const container = document.getElementById('skills-list');
   if (!container) return;
@@ -630,14 +654,11 @@ function renderSkillsList() {
   // on the admin-card or it would keep the toolbar hidden with nothing open.
   container.closest('.admin-card')?.classList.remove('skills-has-expanded');
 
+  container.querySelectorAll('.doclib-card-expanded').forEach(_collapseSkillCardEl);
+  container.querySelectorAll('.skill-test-running').forEach(card => _setCardRunning(card, false));
   const sorted = _getFilteredSkills();
-  // Built-in capabilities show as their own read-only section (skipped when
-  // the user is filtering to drafts, since built-ins aren't drafts).
-  // Skills menu shows the user's own skills only (built-in capabilities
-  // are intentionally not surfaced here).
-  const showBuiltin = false;
-
-  if (!sorted.length && !showBuiltin) {
+  const dupeMeta = _duplicatesForRender(sorted);
+  if (!sorted.length) {
     const selectBtn = document.getElementById('skills-select-btn');
     if (selectBtn) selectBtn.disabled = true;
     if (_selectMode) _exitSelectMode();
@@ -659,263 +680,34 @@ function renderSkillsList() {
   // rule (.admin-card:has(.doclib-card-expanded) > *:not(.doclib-grid))
   // doesn't hide the list container along with everything else.
   container.classList.add('doclib-grid');
-  const cards = [];
-  const dupeMeta = _duplicateMeta(sorted);
-
-  for (const sk of sorted) {
-    const name = sk.name || sk.id;
-    const dm = dupeMeta.get(name);
-    if (dm) {
-      sk._duplicateGroup = dm.group;
-      sk._duplicateKeep = dm.keep;
-      sk._duplicateKeepName = dm.keepName;
-      sk._duplicateNames = dm.names;
-    } else {
-      delete sk._duplicateGroup;
-      delete sk._duplicateKeep;
-      delete sk._duplicateKeepName;
-      delete sk._duplicateNames;
-    }
-    const conf = Math.round((sk.confidence || 0) * 100);
-    const uses = sk.uses || 0;
-    const matched = sk.matched || 0;
-    const isPublished = (sk.status === 'published');
-    const confColor = _confColor(conf);
-
-    const card = document.createElement('div');
-    card.className = 'doclib-card skill-card';
-    card.dataset.skillName = name;
-    card.dataset.skillStatus = sk.status || 'draft';
-
-    const checked = _selectedNames.has(name) ? 'checked' : '';
-    const cbHtml = _selectMode
-      ? `<input type="checkbox" class="memory-select-cb skill-select-cb" data-name="${esc(name)}" ${checked} style="margin-right:6px;flex-shrink:0;cursor:pointer;" />`
-      : '';
-
-    // Collapsed header bar: dot · name (wraps) · [pills (right) · stats · menu].
-    const header = document.createElement('div');
-    header.className = 'doclib-card-header skill-card-header';
-    header.innerHTML = `
-      ${cbHtml}
-      ${_auditDot(sk)}
-      <div class="skill-card-textcol">
-        <code class="skill-card-name">${esc(name)}</code>
-        ${sk.description ? `<div class="skill-card-desc">${esc(sk.description)}</div>` : ''}
-      </div>
-      <div class="skill-card-right">
-        ${_statusPill(sk)}
-        ${_sourcePill(sk)}
-        ${_auditModelPills(sk)}
-        ${_necessityPill(sk)}
-        ${_duplicatePriorityPill(sk)}
-        <span class="skill-stats" title="used ${uses}× (opened/invoked) · matched ${matched}× (offered in prompt)">${_auditMarks(sk)}<span class="skill-conf" style="color:${confColor};">${conf}%</span> · ${uses}u${matched ? ` · ${matched}m` : ''}</span>
-        <span class="skill-chevron-up" title="Collapse"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15"/></svg></span>
-        <button class="skill-kebab-btn" title="Actions" aria-label="Actions"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg></button>
-      </div>
-    `;
-    card.appendChild(header);
-
-    // Kebab dropdown (collapsed-bar quick actions: same set + icons as the
-    // expanded footer). Clicking the kebab opens it; it doesn't expand.
-    header.querySelector('.skill-kebab-btn').addEventListener('click', (e) => {
-      e.stopPropagation();
-      _openSkillMenu(e.currentTarget, card, sk, name, isPublished);
-    });
-
-    // Preview (hidden until expanded) — SKILL.md goes here + footer.
-    const preview = document.createElement('div');
-    preview.className = 'doclib-card-preview skill-card-preview';
-    const pre = document.createElement('pre');
-    pre.className = 'skill-md-pre';
-    pre.textContent = '';  // filled on expand
-    preview.appendChild(pre);
-
-    // Footer: Approve/Unpublish on the left, destructive delete on the right.
-    const actions = document.createElement('div');
-    actions.className = 'doclib-card-expanded-actions';
-
-    const delBtn = document.createElement('button');
-    delBtn.className = 'doclib-card-text-btn doclib-card-action-btn doclib-card-text-btn-danger';
-    delBtn.innerHTML = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1px;margin-right:3px;"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>Delete';
-    delBtn.addEventListener('click', (e) => { e.stopPropagation(); _deleteSkill(name, card); });
-
-    const editBtn = document.createElement('button');
-    editBtn.className = 'doclib-card-text-btn doclib-card-action-btn';
-    editBtn.innerHTML = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1px;margin-right:3px;"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.12 2.12 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>Edit';
-    editBtn.addEventListener('click', (e) => { e.stopPropagation(); _toggleSkillEdit(card, name); });
-
-    const pubBtn = document.createElement('button');
-    pubBtn.className = 'doclib-card-text-btn doclib-card-action-btn';
-    if (isPublished) {
-      pubBtn.innerHTML = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12l5 5L20 7"/></svg>Unpublish';
-      pubBtn.title = 'Move back to draft';
-      pubBtn.addEventListener('click', (e) => { e.stopPropagation(); _setSkillStatus(name, 'draft'); });
-    } else {
-      pubBtn.innerHTML = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="20 6 9 17 4 12"/></svg>Publish';
-      pubBtn.title = 'Publish — appears in the skills index';
-      pubBtn.style.color = 'var(--color-success, #4caf50)';
-      pubBtn.addEventListener('click', (e) => { e.stopPropagation(); _setSkillStatus(name, 'published'); });
-    }
-
-    // Test/audit this one skill — same action that's in the kebab, surfaced in
-    // the footer too so it's not buried under the "⋯" menu.
-    const testBtn = document.createElement('button');
-    testBtn.className = 'doclib-card-text-btn doclib-card-action-btn';
-    testBtn.innerHTML = _svg(_ICON.test, { size: 11 }) + 'Test';
-    testBtn.title = 'Test this skill — run it + AI judge';
-    testBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      // Immediate visual feedback: previously the click looked like nothing
-      // happened because _testSkill awaits a status fetch before overwriting
-      // the preview — so users would tap a second time. Mark the button as
-      // pending right away so the first tap is obviously registered.
-      if (testBtn.dataset.busy === '1') return;  // also dedupe rapid double-tap
-      testBtn.dataset.busy = '1';
-      testBtn.disabled = true;
-      const _origHTML = testBtn.innerHTML;
-      testBtn.innerHTML = _svg(_ICON.test, { size: 11 }) + 'Starting…';
-      Promise.resolve(_testSkill(card, name)).finally(() => {
-        // The preview gets overwritten by _testSkill, which removes the
-        // testBtn from the DOM. The cleanup below only matters if the
-        // button still exists (e.g. _testSkill bailed early).
-        if (document.body.contains(testBtn)) {
-          testBtn.disabled = false;
-          testBtn.dataset.busy = '';
-          testBtn.innerHTML = _origHTML;
-        }
-      });
-    });
-
-    const rightGroup = document.createElement('div');
-    rightGroup.className = 'doclib-action-group';
-    const btnRow = document.createElement('div');
-    btnRow.className = 'doclib-action-btn-row';
-    btnRow.appendChild(testBtn);
-    btnRow.appendChild(editBtn);
-    btnRow.appendChild(delBtn);
-    rightGroup.appendChild(btnRow);
-
-    actions.appendChild(pubBtn);
-    actions.appendChild(rightGroup);
-    preview.appendChild(actions);
-    card.appendChild(preview);
-
-    // Click to expand/collapse (unless in select mode → toggle checkbox).
-    card.addEventListener('click', (e) => {
-      if (card._suppressNextClick) { card._suppressNextClick = false; return; }
-      if (e.target.closest('button, input, textarea')) return;
-      // While editing, a click on the card body (outside the textarea) must
-      // NOT collapse the card — that silently discards unsaved edits. Only
-      // Save/Cancel exit edit mode.
-      if (card.querySelector('.skill-md-editor')) return;
-      if (_selectMode) {
-        const cb = card.querySelector('.skill-select-cb');
-        if (cb) { cb.checked = !cb.checked; cb.dispatchEvent(new Event('change')); }
-        return;
-      }
-      _expandSkillCard(card, name);
-    });
-
-    // Long-press anywhere on the card opens the kebab dropdown — mirrors the
-    // documents library + brain memory pattern. Skip when touch starts on a
-    // button/input so per-control handlers keep working.
-    {
-      const kebab = header.querySelector('.skill-kebab-btn');
-      let hold = null;
-      let start = null;
-      const _lpCancel = () => { if (hold) { clearTimeout(hold); hold = null; } start = null; };
-      card.addEventListener('pointerdown', (e) => {
-        if (e.target.closest('.skill-kebab-btn, .skill-select-cb, button, input, textarea')) return;
-        start = { x: e.clientX, y: e.clientY };
-        hold = setTimeout(() => {
-          hold = null;
-          card._suppressNextClick = true;
-          setTimeout(() => { card._suppressNextClick = false; }, 400);
-          if (navigator.vibrate) try { navigator.vibrate(15); } catch {}
-          if (kebab) kebab.click();
-        }, 500);
-      });
-      card.addEventListener('pointermove', (e) => {
-        if (!start) return;
-        if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 10) _lpCancel();
-      });
-      card.addEventListener('pointerup', _lpCancel);
-      card.addEventListener('pointercancel', _lpCancel);
-    }
-
-    cards.push(card);
-  }
-  container.innerHTML = '';
-
-  // Two collapsible sections — "Your skills" and "Built-in". Headers and
-  // cards are all DIRECT children of the grid (cards tagged with
-  // data-skill-section) so the global expand rule — which hides sibling
-  // .doclib-card elements by direct-child selector — keeps working.
-  // Collapse just toggles display on the tagged cards.
-  const _mkSectionHeader = (sectionId, title, count) => {
-    const collapsed = _collapsedSections.has(sectionId);
-    const hdr = document.createElement('div');
-    hdr.className = 'skills-section-label skills-section-header' + (collapsed ? ' collapsed' : '');
-    hdr.dataset.section = sectionId;
-    hdr.innerHTML =
-      `<svg class="skills-section-chevron" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>` +
-      `<span>${esc(title)}</span>` +
-      `<span class="skills-section-count">${count}</span>`;
-    hdr.addEventListener('click', () => {
-      if (_collapsedSections.has(sectionId)) _collapsedSections.delete(sectionId);
-      else _collapsedSections.add(sectionId);
-      _saveCollapsedSections();
-      _applySectionCollapse(container);
-    });
-    return hdr;
-  };
-
-  // "Your skills" section — show the header only when there's also a
-  // built-in section to distinguish from (otherwise it's just the list).
-  if (cards.length) {
-    if (showBuiltin) container.appendChild(_mkSectionHeader('user', 'Your skills', cards.length));
-    cards.forEach(c => { c.dataset.skillSection = 'user'; container.appendChild(c); });
-  }
-
-  // Built-in capabilities — read-only cards (the agent's native tools).
-  if (showBuiltin) {
-    const builtinCards = _buildBuiltinCards();
-    container.appendChild(_mkSectionHeader('builtin', 'Built-in capabilities', builtinCards.length));
-    builtinCards.forEach(c => { c.dataset.skillSection = 'builtin'; container.appendChild(c); });
-  }
-
-  _applySectionCollapse(container);
+  const fragment = document.createDocumentFragment();
+  for (const sk of sorted) fragment.appendChild(_buildSkillCard(sk, dupeMeta.get(sk.name || sk.id)));
+  container.replaceChildren(fragment);
 
   // Domino-in cascade when the Skills tab is (re)opened — same sleek
   // staggered entrance the document/chat library uses (.doclib-just-opened
   // → section-domino-in on each .doclib-card child). Only consumes the flag
   // set on tab-open, so search/sort/edit re-renders stay instant.
-  if (_cascadeNext && cards.length) {
+  if (_cascadeNext) {
     _cascadeNext = false;
     _playSkillsCascade(container);
   }
 
-  // Select-mode checkbox wiring (card-body click is handled in the card's
-  // own click listener above).
   if (_selectMode) {
+    const updateSelection = () => {
+      const all = document.getElementById('skills-select-all');
+      if (all) all.checked = sorted.every(sk => _selectedNames.has(sk.name || sk.id));
+      _updateBulkBar();
+    };
     container.querySelectorAll('.skill-select-cb').forEach(cb => {
       cb.addEventListener('change', () => {
-        const name = cb.dataset.name;
-        if (cb.checked) _selectedNames.add(name); else _selectedNames.delete(name);
-        const all = document.getElementById('skills-select-all');
-        if (all) {
-          const visible = _getFilteredSkills().map(s => s.name || s.id);
-          all.checked = visible.length > 0 && visible.every(n => _selectedNames.has(n));
-        }
-        _updateBulkBar();
+        if (cb.checked) _selectedNames.add(cb.dataset.name);
+        else _selectedNames.delete(cb.dataset.name);
+        updateSelection();
       });
     });
+    updateSelection();
   }
-
-  // Do not eager-load every visible SKILL.md. On large skill libraries this
-  // creates dozens of simultaneous /api/skills/<name>/markdown requests during
-  // app startup and can peg uvicorn. Markdown is fetched lazily when a card is
-  // expanded.
 }
 
 // ---- Card expand / edit / actions ----
@@ -1011,46 +803,43 @@ async function _expandSkillCard(card, name) {
 
   const pre = card.querySelector('.skill-md-pre');
   if (pre && !card._mdLoaded) {
-    // Use the cache when available (the bg preload usually has it already),
-    // so the content is in place synchronously — no async settle/jump.
-    if (_mdCache.has(name)) {
-      const md = _mdCache.get(name);
-      pre.textContent = md || '(empty)';
+    pre.textContent = 'Loading…';
+    try {
+      const markdown = await _fetchSkillMarkdown(name);
+      pre.textContent = markdown || '(empty)';
       card._mdLoaded = true;
-      card._md = md || '';
-    } else {
-      pre.textContent = 'Loading…';
-      try {
-        const md = await _fetchSkillMarkdown(name);
-        pre.textContent = md || '(empty)';
-        card._mdLoaded = true;
-        card._md = md;
-      } catch (e) {
-        pre.textContent = 'Failed to load SKILL.md';
-      }
+    } catch {
+      pre.textContent = 'Failed to load SKILL.md';
     }
   }
 }
 
 // Swap the read-only <pre> for an editable <textarea> (and back). The
 // Edit button toggles; a Save button commits via the markdown endpoint.
-function _toggleSkillEdit(card, name) {
+async function _toggleSkillEdit(card, name) {
   const preview = card.querySelector('.skill-card-preview');
   if (!preview) return;
   const existing = preview.querySelector('.skill-md-editor');
   if (existing) {
     // Already editing — treat Edit as Save.
-    _saveSkillEdit(card, name);
-    return;
+    return _saveSkillEdit(card, name);
   }
   const pre = preview.querySelector('.skill-md-pre');
+  let markdown;
+  try {
+    markdown = await _fetchSkillMarkdown(name);
+  } catch (error) {
+    uiModule.showError('Cannot edit SKILL.md: ' + error.message);
+    return;
+  }
+  if (!card.isConnected || !card.classList.contains('doclib-card-expanded') || preview.querySelector('.skill-md-editor')) return;
   const ta = document.createElement('textarea');
   ta.className = 'skill-md-editor';
   ta.spellcheck = false;
-  ta.value = (card._md != null ? card._md : (pre ? pre.textContent : '')) || '';
+  ta.value = markdown;
   ta.addEventListener('click', (e) => e.stopPropagation());
   if (pre) pre.style.display = 'none';
-  preview.insertBefore(ta, preview.querySelector('.doclib-card-expanded-actions'));
+  preview.prepend(ta);
   ta.focus();
   // Flip the Edit button label to "Save".
   const editBtn = [...preview.querySelectorAll('.doclib-card-action-btn')].find(b => /Edit|Save/.test(b.textContent));
@@ -1060,7 +849,8 @@ function _toggleSkillEdit(card, name) {
 async function _saveSkillEdit(card, name) {
   const preview = card.querySelector('.skill-card-preview');
   const ta = preview?.querySelector('.skill-md-editor');
-  if (!ta) return;
+  if (!ta || ta.readOnly) return;
+  ta.readOnly = true;
   try {
     const res = await fetch(`${API}/api/skills/${encodeURIComponent(name)}/markdown`, {
       method: 'POST',
@@ -1068,47 +858,49 @@ async function _saveSkillEdit(card, name) {
       body: JSON.stringify({ markdown: ta.value }),
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    // Refresh the cached markdown so the preload/expand show the new text.
-    _mdCache.set(name, ta.value);
+    _mdCache.delete(name);
     uiModule.showToast('Saved');
-    await loadSkills();  // re-render (frontmatter changes like name/status may have changed)
+    await _refreshSkillsAfterWrite();  // re-render (frontmatter changes like name/status may have changed)
   } catch (e) {
     uiModule.showError('Save failed: ' + e.message);
+  } finally {
+    ta.readOnly = false;
   }
+}
+
+async function _deleteSkillFile(name) {
+  const res = await fetch(`${API}/api/skills/${encodeURIComponent(name)}`, { method: 'DELETE' });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  _mdCache.delete(name);
 }
 
 async function _deleteSkill(name, card = null) {
   if (!(await uiModule.styledConfirm(`Delete skill "${name}"? This removes the SKILL.md.`, { confirmText: 'Delete', danger: true }))) return;
-  // Locate the card if the caller didn't hand one over, so we can collapse it
-  // away gracefully (same fade+shrink as the document library) instead of
-  // re-rendering the whole list.
-  if (!card) {
-    card = [...document.querySelectorAll('.skill-card')]
-      .find(c => { const n = c.querySelector('.skill-card-name'); return n && n.textContent === name; }) || null;
-  }
+  card ??= _findSkillCard(name);
   try {
-    await fetch(`${API}/api/skills/${encodeURIComponent(name)}`, { method: 'DELETE' });
-    _mdCache.delete(name);
+    await _deleteSkillFile(name);
     if (card) {
-      if (card._testPoll) { clearInterval(card._testPoll); card._testPoll = null; }
+      clearTimeout(card._testPoll);
+      _collapseSkillCardEl(card);
       _setCardRunning(card, false);
       card.classList.add('doclib-card-deleting');
       card.addEventListener('transitionend', () => card.remove(), { once: true });
       setTimeout(() => { if (card.parentElement) card.remove(); }, 400);
     }
-    await loadSkills();
+    await _refreshSkillsAfterWrite();
     uiModule.showToast('Skill deleted');
   } catch (e) { uiModule.showError('Delete failed: ' + e.message); }
 }
 
 async function _setSkillStatus(name, status) {
   try {
-    await fetch(`${API}/api/skills/${encodeURIComponent(name)}`, {
+    const res = await fetch(`${API}/api/skills/${encodeURIComponent(name)}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ status }),
     });
-    await loadSkills();
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    await _refreshSkillsAfterWrite();
     uiModule.showToast(status === 'published' ? 'Skill approved' : 'Skill moved to draft');
   } catch (e) { uiModule.showError('Update failed: ' + e.message); }
 }
@@ -1118,8 +910,9 @@ async function _setSkillStatus(name, status) {
 async function _fetchTestStatus(name) {
   try {
     const r = await fetch(`${API}/api/skills/${encodeURIComponent(name)}/test-status`);
-    return r.ok ? await r.json() : { status: 'none' };
-  } catch { return { status: 'none' }; }
+    if (r.status === 404) return { status: 'none' };
+    return r.ok ? await r.json() : null;
+  } catch { return null; }
 }
 
 function _renderTestLog(logEl, verdictEl, job, card, name) {
@@ -1151,11 +944,16 @@ async function _testSkill(card, name, force = false) {
     '<div class="skill-test-verdict"></div></div>';
   const logEl = preview.querySelector('.skill-test-log');
   const verdictEl = preview.querySelector('.skill-test-verdict');
-  if (card._testPoll) { clearInterval(card._testPoll); card._testPoll = null; }
+  clearTimeout(card._testPoll);
 
   // Attach to an existing job unless forcing a fresh run.
   let job = force ? { status: 'none' } : await _fetchTestStatus(name);
 
+  if (!logEl.isConnected) return;
+  if (!job) {
+    logEl.textContent = 'Could not check the test status. Try Test again.';
+    return;
+  }
   if (job.status === 'none') {
     logEl.innerHTML = '<div class="skill-test-meta">Starting test…</div>';
     let model = '', endpoint_url = '';
@@ -1170,32 +968,29 @@ async function _testSkill(card, name, force = false) {
         body: JSON.stringify({ model, endpoint_url }),
       });
       if (!res.ok) { logEl.innerHTML = '<div class="skill-test-err">Test failed: HTTP ' + res.status + '</div>'; return; }
-    } catch (e) { logEl.innerHTML = '<div class="skill-test-err">Test failed: ' + (e.message || e) + '</div>'; return; }
+    } catch (e) {
+      logEl.textContent = 'Test failed: ' + e.message;
+      return;
+    }
     job = await _fetchTestStatus(name);
   }
 
-  _renderTestLog(logEl, verdictEl, job, card, name);
-  _setCardRunning(card, job.status === 'running');
-
-  if (job.status === 'running') {
-    card._testPoll = setInterval(async () => {
-      // Keep polling even if the card is collapsed (the test runs server-side);
-      // only stop once the card itself is gone from the DOM.
-      if (!document.body.contains(card)) { clearInterval(card._testPoll); card._testPoll = null; _setCardRunning(card, false); return; }
-      const s = await _fetchTestStatus(name);
-      // Update the expanded log only while it's still on screen.
-      if (document.body.contains(logEl)) _renderTestLog(logEl, verdictEl, s, card, name);
-      if (s.status !== 'running') {
-        clearInterval(card._testPoll); card._testPoll = null;
-        _setCardRunning(card, false);
-        // If the log isn't visible (card was collapsed), still update the
-        // header dot/% so the result shows on the folded card.
-        if (!document.body.contains(logEl) && s.verdict && s.verdict.verdict) {
-          _applyVerdictToHeader(card, s.verdict.verdict);
-        }
-      }
-    }, 1300);
+  async function poll() {
+    if (!logEl.isConnected) return;
+    const next = await _fetchTestStatus(name);
+    showStatus(next);
   }
+
+  function showStatus(status) {
+    if (!logEl.isConnected) return;
+    if (status) _renderTestLog(logEl, verdictEl, status, card, name);
+    else logEl.textContent = 'Waiting for test status…';
+    const running = !status || status.status === 'running';
+    _setCardRunning(card, running);
+    if (running) card._testPoll = setTimeout(poll, 1300);
+  }
+
+  showStatus(job);
 }
 
 // Show/hide the app-wide whirlpool spinner next to the skill name while a test
@@ -1230,14 +1025,6 @@ function _setCardRunning(card, on) {
 // you collapse still updates the card.
 function _applyVerdictToHeader(card, verdict) {
   if (!card || !verdict) return;
-  const dotColor = {
-    pass: 'var(--color-success, #4ade80)',
-    needs_work: 'var(--color-warning, #f0ad4e)',
-    inconclusive: 'var(--color-warning, #f0ad4e)',
-    fail: 'var(--color-danger, #e06c75)',
-  }[verdict];
-  // Audit dot removed at user request — strip any pre-existing one so the
-  // post-audit live update doesn't leave a stale dot from an old render.
   const header = card.querySelector('.skill-card-header');
   if (header) {
     header.querySelectorAll('.skill-audit-dot').forEach(n => n.remove());
@@ -1333,15 +1120,6 @@ function _renderTestVerdict(el, v, card, name) {
     const nowPub = card.dataset.skillStatus === 'published';
     await _setSkillStatus(name, nowPub ? 'draft' : 'published');
     // _setSkillStatus reloads the list, but if this card survives, relabel it.
-    card.dataset.skillStatus = nowPub ? 'draft' : 'published';
-    const btn = el.querySelector('[data-act="approve"]');
-    if (btn) {
-      const pub = card.dataset.skillStatus === 'published';
-      btn.textContent = pub ? 'Approved' : 'Approve';
-      btn.title = pub ? 'Already approved — click to unpublish' : 'Publish — appears in the skills index';
-      btn.classList.toggle('is-approved', pub);
-      btn.classList.toggle('suggested', !pub && verdict === 'pass');
-    }
   });
   el.querySelector('[data-act="del"]')?.addEventListener('click', (e) => { e.stopPropagation(); _deleteSkill(name, card); });
   el.querySelector('[data-act="edit"]')?.addEventListener('click', (e) => { e.stopPropagation(); _toggleSkillEdit(card, name); });
@@ -1361,6 +1139,7 @@ function _renderTestVerdict(el, v, card, name) {
 // ---- Audit all skills (autonomous: test → fix → retry → teacher → flag) ----
 
 let _auditPoll = null;
+let _auditStarting = false;
 let _auditSeenResults = 0;
 
 function _confirmAuditSkills(label) {
@@ -1426,10 +1205,21 @@ function _confirmAuditSkills(label) {
 }
 
 async function _auditAllSkills(opts = {}) {
+  if (_auditStarting || _auditPoll) return;
+  _auditStarting = true;
+  try {
+    await _startOrResumeAudit(opts);
+  } finally {
+    _auditStarting = false;
+  }
+}
+
+async function _startOrResumeAudit(opts) {
   const panel = document.getElementById('skills-audit-panel');
   if (!panel) return;
   // If a run is already going, just (re)attach to it.
   let st = await _fetchAuditStatus();
+  if (!st) { uiModule.showError('Could not check audit status. Try again.'); return; }
   if (st.status !== 'running') {
     const explicitNames = Array.isArray(opts.names) ? opts.names.filter(Boolean) : null;
     const visibleNames = _getFilteredSkills()
@@ -1451,35 +1241,38 @@ async function _auditAllSkills(opts = {}) {
         body: JSON.stringify({ scope: explicitNames ? 'selected' : 'all', names, skip_audited: confirmed.skipAudited }),
       });
       if (!r.ok) { uiModule.showError('Audit failed to start (HTTP ' + r.status + ')'); return; }
-      st = await _fetchAuditStatus();
+      st = await _fetchAuditStatus() || { status: 'running' };
     } catch (e) { uiModule.showError('Audit failed: ' + (e.message || e)); return; }
     _auditSeenResults = 0;
   }
+  _monitorAudit(st);
+}
+
+function _monitorAudit(st) {
+  const panel = document.getElementById('skills-audit-panel');
+  if (!panel) return;
   panel.classList.remove('hidden');
   _auditSeenResults = Math.min(_auditSeenResults, (st.results || []).length);
-  _renderAuditPanel(panel, st);
-  _applyAuditResults(st);
-  _highlightAuditCard(st.status === 'running' ? st.current : null);
-  if (_auditPoll) clearInterval(_auditPoll);
-  if (st.status === 'running') {
-    _auditPoll = setInterval(async () => {
-      const s = await _fetchAuditStatus();
-      _renderAuditPanel(panel, s);
-      _applyAuditResults(s);
-      _highlightAuditCard(s.status === 'running' ? s.current : null);
-      if (s.status !== 'running') {
-        clearInterval(_auditPoll); _auditPoll = null;
-        _highlightAuditCard(null);
-        loadSkills();  // refresh statuses (some may have been demoted/edited)
-      }
-    }, 1500);
+
+  function update(status) {
+    if (status) {
+      _renderAuditPanel(panel, status);
+      _applyAuditResults(status);
+      _highlightAuditCard(status.status === 'running' ? status.current : null);
+    }
+    if (!status || status.status === 'running') {
+      _auditPoll = setTimeout(async () => update(await _fetchAuditStatus()), 1500);
+    } else {
+      if (_auditPoll) _refreshSkillsAfterWrite();
+      _auditPoll = null;
+    }
   }
+  update(st);
 }
 
 function _findSkillCard(name) {
   if (!name) return null;
-  return [...document.querySelectorAll('.skill-card[data-skill-name]')]
-    .find(c => c.dataset.skillName === name) || null;
+  return document.querySelector(`.skill-card[data-skill-name="${CSS.escape(name)}"]`);
 }
 
 function _mergeSkillState(state) {
@@ -1499,6 +1292,8 @@ function _applySkillStateToHeader(card, state, fallbackVerdict) {
   }
   if (state?.status) {
     card.dataset.skillStatus = state.status;
+    const publish = card.querySelector('[data-act="publish"]');
+    if (publish) _updatePublishButton(publish, state.status === 'published');
     const oldPill = card.querySelector('.skill-status-pill');
     if (oldPill) {
       const wrap = document.createElement('span');
@@ -1526,6 +1321,7 @@ function _applyAuditResults(st) {
   for (const r of results.slice(_auditSeenResults)) {
     const name = r && r.skill;
     if (!name) continue;
+    _mdCache.delete(name);
     const state = r.skill_state || null;
     _mergeSkillState(state);
     const verdict = state?.audit_verdict || r.verdict?.verdict || (r.result === 'flagged' ? 'fail' : null);
@@ -1537,6 +1333,8 @@ function _applyAuditResults(st) {
 // Make the card currently being audited glow, so it's obvious which one the
 // "Audit now" run is processing. Pass null to clear all highlights.
 function _highlightAuditCard(name) {
+  const active = document.querySelector('.skill-card.skill-audit-active');
+  if (active && active.dataset.skillName === name) return;
   document.querySelectorAll('.skill-card.skill-audit-active')
     .forEach(c => { c.classList.remove('skill-audit-active'); _setCardRunning(c, false); });
   if (!name) return;
@@ -1551,13 +1349,16 @@ function _highlightAuditCard(name) {
 async function _fetchAuditStatus() {
   try {
     const r = await fetch(`${API}/api/skills/audit-all/status`);
-    return r.ok ? await r.json() : { status: 'none' };
-  } catch { return { status: 'none' }; }
+    if (r.status === 404) return { status: 'none' };
+    return r.ok ? await r.json() : null;
+  } catch { return null; }
 }
 
 function _renderAuditPanel(panel, st) {
+  panel._auditSpinner?.destroy();
+  panel._auditSpinner = null;
   if (st.status === 'none') { panel.classList.add('hidden'); panel.innerHTML = ''; return; }
-  const done = st.done || 0, total = st.total || 0;
+  const done = Number(st.done) || 0, total = Number(st.total) || 0;
   const pct = total ? Math.round((done / total) * 100) : 0;
   const counts = {};
   for (const r of (st.results || [])) counts[r.result] = (counts[r.result] || 0) + 1;
@@ -1588,6 +1389,7 @@ function _renderAuditPanel(panel, st) {
       const wp = spinnerModule.createWhirlpool(12);
       wp.element.style.cssText = 'display:inline-flex;width:12px;height:12px;margin:0;vertical-align:middle;flex-shrink:0;';
       titleWrap.appendChild(wp.element);
+      panel._auditSpinner = wp;
     }
   }
   const cancel = panel.querySelector('[data-act="audit-cancel"]');
@@ -1596,11 +1398,11 @@ function _renderAuditPanel(panel, st) {
     cancel.disabled = true;
     cancel.textContent = 'Cancelling...';
     try {
-      await fetch(`${API}/api/skills/audit-all/cancel`, { method: 'POST', credentials: 'same-origin' });
-      const s = await _fetchAuditStatus();
-      _renderAuditPanel(panel, { ...s, status: s.status === 'none' ? 'cancelled' : s.status });
-      _highlightAuditCard(null);
-    } catch {
+      const res = await fetch(`${API}/api/skills/audit-all/cancel`, { method: 'POST', credentials: 'same-origin' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      // The active poll owns the panel and will render the terminal state.
+    } catch (error) {
+      uiModule.showError('Cancel failed: ' + error.message);
       cancel.disabled = false;
       cancel.textContent = 'Cancel';
     }
@@ -1656,10 +1458,7 @@ function _updateBulkBar() {
       : 'No selected non-passing skills';
   }
   // Approve is only meaningful when at least one selected skill is still a draft.
-  const anyDraft = [..._selectedNames].some(n => {
-    const sk = skills.find(s => (s.name || s.id) === n);
-    return sk && (sk.status || 'draft') !== 'published';
-  });
+  const anyDraft = skills.some(sk => _selectedNames.has(sk.name || sk.id) && sk.status !== 'published');
   if (pubBtn) pubBtn.disabled = !anyDraft;
 }
 
@@ -1675,31 +1474,14 @@ function _toggleSelectAll() {
 
 async function _bulkDelete() {
   if (!_selectedNames.size) return;
-  const n = _selectedNames.size;
+  const names = [..._selectedNames];
+  const n = names.length;
   const ok = await uiModule.styledConfirm(
     `Delete ${n} ${n === 1 ? 'skill' : 'skills'}? This removes their SKILL.md files.`,
     { confirmText: 'Delete', danger: true }
   );
   if (!ok) return;
-  let deleted = 0;
-  const deletedNames = [];
-  for (const name of _selectedNames) {
-    try {
-      const res = await fetch(`${API}/api/skills/${encodeURIComponent(name)}`, { method: 'DELETE' });
-      if (res.ok) {
-        deleted++;
-        deletedNames.push(name);
-      }
-    } catch {}
-  }
-  for (const name of deletedNames) {
-    const card = document.querySelector(`.skill-card[data-skill-name="${CSS.escape(name)}"]`);
-    if (card) card.classList.add('doclib-card-deleting');
-  }
-  if (deletedNames.length) await new Promise(resolve => setTimeout(resolve, 320));
-  _exitSelectMode();
-  await loadSkills();
-  uiModule.showToast(`Deleted ${deleted}`);
+  await _deleteSelectedSkills(names);
 }
 
 async function _loadSkillApprovalThreshold() {
@@ -1710,14 +1492,14 @@ async function _loadSkillApprovalThreshold() {
     const raw = prefs.skill_min_confidence ?? prefs.skill_autosave_min_confidence;
     const val = Number(raw);
     if (Number.isFinite(val)) _skillApprovalThreshold = Math.max(0, Math.min(1, val));
+    if (_selectMode) _updateBulkBar();
   } catch {}
 }
 
 function _selectedNonPassingSkills() {
-  const selected = new Set(_selectedNames);
   return skills.filter(sk => {
     const name = sk.name || sk.id;
-    if (!selected.has(name)) return false;
+    if (!_selectedNames.has(name)) return false;
     const conf = Number(sk.confidence || 0);
     const necessity = _necessityKind(sk);
     if (necessity === 'duplicate' || necessity === 'trivial' || necessity === 'irrelevant') return true;
@@ -1739,46 +1521,56 @@ async function _bulkDeleteNonPassing() {
     { confirmText: 'Delete non passing', danger: true }
   );
   if (!ok) return;
+  await _deleteSelectedSkills(names, ' non-passing');
+}
+
+async function _deleteSelectedSkills(names, label = '') {
   let deleted = 0;
-  const deletedNames = [];
   for (const name of names) {
     try {
-      const res = await fetch(`${API}/api/skills/${encodeURIComponent(name)}`, { method: 'DELETE' });
-      if (res.ok) {
-        deleted++;
-        deletedNames.push(name);
-        _mdCache.delete(name);
-      }
-    } catch {}
+      await _deleteSkillFile(name);
+      deleted++;
+      _selectedNames.delete(name);
+      _findSkillCard(name)?.classList.add('doclib-card-deleting');
+    } catch {
+      // Keep failed items selected for retry.
+    }
   }
-  for (const name of deletedNames) {
-    const card = document.querySelector(`.skill-card[data-skill-name="${CSS.escape(name)}"]`);
-    if (card) card.classList.add('doclib-card-deleting');
-  }
-  if (deletedNames.length) await new Promise(resolve => setTimeout(resolve, 320));
-  _exitSelectMode();
-  await loadSkills();
-  uiModule.showToast(`Deleted ${deleted} non-passing`);
+  if (deleted) await new Promise(resolve => setTimeout(resolve, 320));
+  if (!_selectedNames.size) _exitSelectMode();
+  else _updateBulkBar();
+  await _refreshSkillsAfterWrite();
+  const failed = names.length - deleted;
+  const message = `Deleted ${deleted}${label}`;
+  if (failed) uiModule.showError(`${message}. Failed to delete ${failed}.`);
+  else uiModule.showToast(message);
 }
 
 async function _bulkApprove() {
   if (!_selectedNames.size) return;
+  const drafts = skills.filter(sk => _selectedNames.has(sk.name || sk.id) && sk.status !== 'published');
   let published = 0;
-  for (const name of _selectedNames) {
-    const sk = skills.find(s => (s.name || s.id) === name);
-    if (sk && sk.status === 'published') continue;
+  for (const sk of drafts) {
+    const name = sk.name || sk.id;
     try {
       const res = await fetch(`${API}/api/skills/${encodeURIComponent(name)}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ status: 'published' }),
       });
-      if (res.ok) published++;
+      if (res.ok) {
+        published++;
+        _selectedNames.delete(name);
+      }
     } catch {}
   }
-  _exitSelectMode();
-  await loadSkills();
-  uiModule.showToast(`Published ${published}`);
+  const failed = drafts.length - published;
+  if (!failed) _exitSelectMode();
+  await _refreshSkillsAfterWrite();
+  if (failed) {
+    _updateBulkBar();
+    uiModule.showError(`Published ${published}. Failed to publish ${failed}.`);
+  } else uiModule.showToast(`Published ${published}`);
 }
 
 async function _bulkAudit() {
@@ -1789,63 +1581,6 @@ async function _bulkAudit() {
     .filter(n => selected.has(n));
   _exitSelectMode();
   await _auditAllSkills({ names: ordered });
-}
-
-async function _showSkillSource(name) {
-  let md = '';
-  try {
-    const res = await fetch(`${API}/api/skills/${encodeURIComponent(name)}/markdown`);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    md = data.markdown || '';
-  } catch (e) {
-    uiModule.showError('Failed to load SKILL.md');
-    return;
-  }
-
-  // Lightweight modal — reuses the .modal CSS the rest of the app uses.
-  const wrap = document.createElement('div');
-  wrap.className = 'modal';
-  wrap.style.display = 'block';
-  wrap.innerHTML = `
-    <div class="modal-content" style="max-width:760px;display:flex;flex-direction:column">
-      <div class="modal-header">
-        <h4>SKILL.md — <code>${esc(name)}</code></h4>
-        <span style="flex:1"></span>
-        <button class="memory-toolbar-btn" id="skill-save-btn">Save</button>
-        <button class="close-btn" id="skill-md-close">✖</button>
-      </div>
-      <div class="modal-body" style="display:flex;flex-direction:column;gap:8px">
-        <textarea id="skill-md-textarea" spellcheck="false" style="flex:1;min-height:50vh;width:100%;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;padding:10px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--fg);box-sizing:border-box"></textarea>
-        <p class="memory-desc" style="margin:0">Edit the frontmatter and body directly. Save replaces the file via PUT /api/skills/{name}.</p>
-      </div>
-    </div>
-  `;
-  document.body.appendChild(wrap);
-  const ta = wrap.querySelector('#skill-md-textarea');
-  ta.value = md;
-  wrap.querySelector('#skill-md-close').addEventListener('click', () => wrap.remove());
-  wrap.addEventListener('click', (e) => { if (e.target === wrap) wrap.remove(); });
-  wrap.querySelector('#skill-save-btn').addEventListener('click', async () => {
-    try {
-      // We use the manage_skills-style edit by going through PUT with a
-      // single 'content' field. The route doesn't accept that yet — use the
-      // tool call instead. We have a /api/skills/{name} PUT for fields, but
-      // a full SKILL.md replace is simpler via the parsed-then-PUT approach
-      // below: parse client-side by uploading via the tool route.
-      const res = await fetch(`${API}/api/skills/${encodeURIComponent(name)}/markdown`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ markdown: ta.value }),
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      uiModule.showToast('Saved');
-      wrap.remove();
-      await loadSkills();
-    } catch (e) {
-      uiModule.showError('Save failed: ' + e.message);
-    }
-  });
 }
 
 async function importSkillFromUrl() {
@@ -1866,7 +1601,7 @@ async function importSkillFromUrl() {
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.detail || data.error || `HTTP ${res.status}`);
     if (input) input.value = '';
-    await loadSkills();
+    await _refreshSkillsAfterWrite();
     const name = data.skill?.name || 'skill';
     uiModule.showToast(`Imported ${name} (${data.files || 1} file(s))`);
     if (name) openSkill(name);
@@ -1917,8 +1652,8 @@ async function addSkill() {
      'new-skill-problem', 'new-skill-procedure', 'new-skill-solution', 'new-skill-tags',
      'new-skill-category']
       .forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
-    await loadSkills();
-    uiModule.showToast('Skill added (draft)');
+    await _refreshSkillsAfterWrite();
+    uiModule.showToast('Draft saved. Open Skills to review and publish it.');
   } catch (err) {
     uiModule.showError('Failed to add skill: ' + err.message);
   }

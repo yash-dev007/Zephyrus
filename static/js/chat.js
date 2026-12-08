@@ -6,6 +6,7 @@
 // ES6 module — IIFE removed
 
 import Storage from './storage.js';
+import { planModeOn, setPlanMode, approvalMatches, preparePlanRequest, saveChecklist } from './planState.js';
 import uiModule from './ui.js';
 import sessionModule from './sessions.js';
 import chatRenderer from './chatRenderer.js';
@@ -29,17 +30,6 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
   const RESEARCH_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>';
 
   let API_BASE = '';
-
-  // Persist the active plan and notify any plan-window UI. The docked plan
-  // window is not part of this build yet, but keeping the plan in storage and
-  // emitting an event makes the update observable instead of silently dropped.
-  function _setStoredPlan(plan) {
-    const value = String(plan || '');
-    try { Storage.set('active-plan', value); } catch (_) {}
-    try {
-      window.dispatchEvent(new CustomEvent('plan-updated', { detail: { plan: value } }));
-    } catch (_) {}
-  }
 
   let currentAbort = null;
   let isStreaming = false;
@@ -657,6 +647,8 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
     }
     // Get current session
     const sessionId = sessionModule.getCurrentSessionId();
+    const originScope = sessionModule.getChatScope();
+    const startedPlanning = planModeOn(originScope);
     const session = sessionModule.getSessions().find(s => s.id === sessionId);
     
     const submitBtn = document.querySelector('.send-btn');
@@ -853,7 +845,8 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
     }
 
     const el = uiModule.el;
-    const msg = el('message').value;
+    let msg = el('message').value;
+    let submission = null;
     // Allow empty text when a regen carries over the original message's
     // attachment ids — a photo-only message still has something to send.
     if (!msg.trim() && !fileHandlerModule.getPendingCount() && !(_pendingRegenAttachments && _pendingRegenAttachments.length)) { _releaseSendFlag(); return; }
@@ -861,7 +854,11 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
     // --- Slash commands: execute directly without AI (no session needed) ---
     if (isCommand(msg.trim())) {
       const handled = await _guard(() => handleSlashCommand(msg.trim()));
-      if (handled) {
+      if (handled?.agentPrompt) {
+        if (sessionModule.getChatScope() !== originScope) { _releaseSendFlag(); return; }
+        submission = { ...handled, displayCommand: msg.trim() };
+        msg = handled.agentPrompt;
+      } else if (handled) {
         el('message').value = '';
         el('message').dispatchEvent(new Event('input', { bubbles: true }));
         if (window._syncModelPickerAutohide) window._syncModelPickerAutohide();
@@ -910,7 +907,8 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
         }
         if (dc.endpoint_url && dc.model) {
           _sendPerf.mark('direct_chat_create_begin');
-          await sessionModule.createDirectChat(dc.endpoint_url, dc.model, dc.endpoint_id);
+          if (sessionModule.getChatScope() !== originScope) { _releaseSendFlag(); return; }
+          await sessionModule.createDirectChat(dc.endpoint_url, dc.model, dc.endpoint_id, originScope);
           _sendPerf.mark('direct_chat_create_done');
           const ok = await sessionModule.materializePendingSession();
           _sendPerf.mark('direct_chat_materialize_done');
@@ -948,6 +946,12 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
     }
 
 
+    const streamSessionId = sessionModule.getCurrentSessionId();
+    if (streamSessionId !== (sessionId || originScope.sessionId)) {
+      _releaseSendFlag();
+      return;
+    }
+    const approval = submission?.approval;
     const messageInput = el('message');
     const originalBtnText = submitBtn ? submitBtn.innerHTML : '';
 
@@ -960,7 +964,6 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
     _sendInFlight = false;
 
     // Capture session ID for background stream detection
-    const streamSessionId = sessionModule.getCurrentSessionId();
     _streamSessionId = streamSessionId;
     const streamQuery = msg;
       const _isBgNow = () => sessionModule.getCurrentSessionId() !== streamSessionId;
@@ -1042,7 +1045,7 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
         _displayOverride = `[Doc edit: ${lineRefs.join(', ')}] ${msg}`;
       }
 
-      const userDisplay = _displayOverride || msg;
+      const userDisplay = submission?.displayCommand || _displayOverride || msg;
       _displayOverride = null;
       const skipBubble = _hideUserBubble;
       _hideUserBubble = false;
@@ -1242,6 +1245,7 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
 
       const fd = new FormData();
       fd.append('message', _finalMsgWithInject);
+      if (submission?.displayCommand) fd.append('display_command', submission.displayCommand);
       fd.append('session', streamSessionId);
       if (ids.length) fd.append('attachments', JSON.stringify(ids));
       // Auto-save & send active doc ID so the backend sees latest content
@@ -1260,7 +1264,8 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
       // on; explicit web/current-info requests are handled by the backend
       // intent gate.
       const toggleState = Storage.loadToggleState();
-      let isAgentMode = (toggleState.mode || 'chat') === 'agent';
+      const planning = !approval && (startedPlanning || planModeOn(streamSessionId));
+      let isAgentMode = !!submission || planning || (toggleState.mode || 'chat') === 'agent';
       const incognitoChk = el('incognito-toggle');
       const isIncognito = !!(incognitoChk && incognitoChk.checked);
       // Auto-escalate to agent mode when a document is open — the user expects
@@ -1277,7 +1282,9 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
       if (isAgentMode) {
         fd.append('allow_web_search', el('web-toggle').checked ? 'true' : 'false');
       }
-      if (el('research-toggle').checked) {
+      if (submission || planning) {
+        fd.append('use_research', 'false');
+      } else if (el('research-toggle').checked) {
         fd.append('use_research', 'true');
         // Research always runs in chat mode — override agent if set
         fd.set('mode', 'chat');
@@ -1306,8 +1313,7 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
       abortCtrl._reason = '';
       currentAbort = abortCtrl;
 
-      const _tState = Storage.loadToggleState();
-      var _isAgent = (_tState.mode || 'chat') === 'agent';
+      var _isAgent = isAgentMode;
 
       // Timeout: 6 min for research and agent mode, 3 min otherwise
       const timeoutMs = el('research-toggle').checked || _isAgent ? RESEARCH_TIMEOUT_MS : DEFAULT_TIMEOUT_MS;
@@ -1398,6 +1404,7 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
         catch { return ''; }
       })();
       _sendPerf.mark('chat_stream_post_begin');
+      const captureProposal = preparePlanRequest(fd, planning, approval);
       const res = await fetch(`${API_BASE}/api/chat_stream`, {
         method: 'POST',
         body: fd,
@@ -1438,6 +1445,8 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
         enableResearchBtn();
         return;
       }
+
+      if (approval && approvalMatches(streamSessionId, approval, _ws)) setPlanMode(streamSessionId, false);
 
       // Mark the chat log busy while streaming so screen readers wait for the
       // settled response instead of announcing every token. Cleared in finally.
@@ -1544,6 +1553,7 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
         'image_gen': 'Generating',
         'generate_image': 'Generating',
         'manage_memory': 'Remembering',
+        'skill': 'Reading',
         'save_memory': 'Remembering',
         'search_memory': 'Recalling',
         'manage_session': 'Organizing',
@@ -2410,11 +2420,7 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
 
         },
         plan_update(json) {
-                if (_isBgNow()) return;
-                // Agent wrote back to the plan (ticked a step / revised).
-                const _pu = (json.data && json.data.plan) ? json.data.plan : '';
-                if (_pu) _setStoredPlan(_pu);
-
+          if (approval) saveChecklist(streamSessionId, approval.turn, json.data?.plan);
         },
         agent_step(json) {
                 if (_isBgNow()) return;
@@ -2858,6 +2864,7 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
             }
 
             if (data === '[DONE]') {
+              if (!_streamSawError && !abortCtrl.signal.aborted) captureProposal?.('[DONE]');
               _streamSawDone = true;
               // Always update background map if entry exists (even if user switched back)
               var bgDone = _backgroundStreams.get(streamSessionId);
@@ -2938,6 +2945,7 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
             }
             try {
               const json = JSON.parse(data);
+              captureProposal?.(json);
               // Handle SSE error events (e.g. HTTP 404 from provider). Only a
               // bare status (no event type) is a stream error — a tool event
               // may legitimately carry status: 404 in its payload.

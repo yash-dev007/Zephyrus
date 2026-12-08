@@ -15,15 +15,36 @@ break the primary use case. What it *always* rejects:
     there — plus multicast / reserved / unspecified addresses.
 
 For exposed multi-tenant deployments, set ``EMBEDDING_BLOCK_PRIVATE_IPS=true`` to
-additionally reject all private and loopback targets (full SSRF lockdown).
+additionally reject all private and loopback targets (full SSRF lockdown). The
+environment flag is consulted only when the caller does not pass an explicit
+``block_private`` value.
+
+Security note (TOCTOU): this validates the address the host resolves to *now*.
+A hostile DNS server can still rebind between this check and the subsequent
+fetch. Callers that need a hard guarantee should pin the resolved IP for the
+actual connection instead of re-resolving.
 """
 
 import ipaddress
+import os
 import socket
-from typing import Callable, List, Optional, Tuple
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeoutError
+from typing import Callable, List, Optional, Tuple, Union
 from urllib.parse import urlparse
 
+__all__ = ["ALLOWED_SCHEMES", "check_outbound_url"]
+
 ALLOWED_SCHEMES = ("http", "https")
+
+IPAddress = Union[ipaddress.IPv4Address, ipaddress.IPv6Address]
+
+_TRUTHY = frozenset({"1", "true", "yes", "on"})
+
+
+def _env_block_private() -> bool:
+    """Read the strict-mode flag from the environment."""
+    return os.getenv("EMBEDDING_BLOCK_PRIVATE_IPS", "").strip().lower() in _TRUTHY
 
 
 def _default_resolver(host: str) -> List[str]:
@@ -31,7 +52,25 @@ def _default_resolver(host: str) -> List[str]:
     return [info[4][0] for info in socket.getaddrinfo(host, None)]
 
 
-def _classify(ip: ipaddress._BaseAddress, *, block_private: bool) -> Optional[str]:
+def _resolve(
+    host: str,
+    resolver: Callable[[str], List[str]],
+    timeout: Optional[float],
+) -> List[str]:
+    """Run the resolver, optionally bounding it with a timeout."""
+    if timeout is None:
+        return resolver(host)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(resolver, host)
+        try:
+            return future.result(timeout=timeout)
+        except FutureTimeoutError as exc:
+            raise TimeoutError(
+                f"DNS resolution timed out after {timeout}s"
+            ) from exc
+
+
+def _classify(ip: IPAddress, *, block_private: bool) -> Optional[str]:
     """Return a rejection reason for an IP, or None if it is allowed."""
     # IPv4-mapped IPv6 (e.g. ::ffff:169.254.169.254) — judge the embedded v4.
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
@@ -48,13 +87,19 @@ def _classify(ip: ipaddress._BaseAddress, *, block_private: bool) -> Optional[st
 def check_outbound_url(
     url: str,
     *,
-    block_private: bool = False,
+    block_private: Optional[bool] = None,
     resolver: Optional[Callable[[str], List[str]]] = None,
+    resolver_timeout: Optional[float] = None,
 ) -> Tuple[bool, str]:
     """Validate a user-supplied outbound URL.
 
     Returns ``(ok, reason)``. ``ok`` is True only when the URL is safe to fetch.
-    ``resolver`` is injectable so callers/tests can avoid real DNS.
+
+    ``block_private`` defaults to the ``EMBEDDING_BLOCK_PRIVATE_IPS`` environment
+    flag; pass ``True``/``False`` to override it explicitly.
+
+    ``resolver`` and ``resolver_timeout`` are injectable so callers/tests can
+    avoid real DNS and bound a slow lookup.
     """
     if not isinstance(url, str):
         return False, "URL must be a string"
@@ -71,9 +116,11 @@ def check_outbound_url(
     if not host:
         return False, "URL has no host"
 
-    resolve = resolver or _default_resolver
+    if block_private is None:
+        block_private = _env_block_private()
+
     try:
-        raw_ips = resolve(host)
+        raw_ips = _resolve(host, resolver or _default_resolver, resolver_timeout)
     except Exception as e:
         return False, f"host does not resolve: {e}"
     if not raw_ips:

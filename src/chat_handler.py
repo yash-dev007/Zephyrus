@@ -127,6 +127,7 @@ class ChatHandler:
         sess,
         auto_opened_docs: Optional[List[Dict[str, Any]]] = None,
         allow_tool_preprocessing: bool = True,
+        allow_document_creation: bool = True,
     ) -> tuple:
         """
         Common preprocessing for both chat endpoints.
@@ -283,7 +284,7 @@ class ChatHandler:
 
         user_content = build_user_content(
             enhanced_message, effective_att_ids, UPLOAD_DIR, self.upload_handler,
-            session_id=getattr(sess, "id", None),
+            session_id=getattr(sess, "id", None) if allow_document_creation else None,
             auto_opened_docs=auto_opened_docs,
             owner=owner,
             resolved_uploads=files_by_id,

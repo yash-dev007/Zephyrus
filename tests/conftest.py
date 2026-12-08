@@ -64,6 +64,11 @@ if "src.database" not in sys.modules:
 # collection, which breaks session import in subsequent tests).
 import core.models  # noqa: E402
 
+# Pre-import src.agent_tools for the same reason: some test files stub it at
+# module scope during collection, and a later test that parses fenced tool tags
+# would then see a MagicMock TOOL_TAGS and silently parse nothing.
+import src.agent_tools  # noqa: E402,F401
+
 def pytest_configure(config):
     """Register the dynamic taxonomy ``sub_*`` markers before collection.
 

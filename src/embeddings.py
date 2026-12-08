@@ -26,7 +26,11 @@ if os.name == "nt":
     os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS", "1")
     os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 
+import glob
 import logging
+import shutil
+import time
+
 import numpy as np
 import httpx
 from typing import List, Optional
@@ -39,16 +43,34 @@ _DEFAULT_MODEL = "all-minilm:l6-v2"
 _DEFAULT_FASTEMBED_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 
 
+def _normalize_embedding_url(raw: Optional[str]) -> str:
+    """Return a usable http(s) URL, or "" when nothing was configured.
+
+    docker-compose injects ``EMBEDDING_URL=${EMBEDDING_URL:-}``, which sets the
+    variable to an EMPTY string when the host hasn't defined it. Passing that
+    straight to httpx raises "Request URL is missing an 'http://' or 'https://'
+    protocol." and needlessly trips the HTTP lane. Treat empty as unset, and
+    add the scheme when the user typed a bare ``host:port/path``.
+    """
+    url = (raw or "").strip()
+    if not url:
+        return ""
+    if "://" not in url:
+        url = "http://" + url
+    return url
+
+
 class EmbeddingClient:
     """Drop-in replacement for SentenceTransformer.encode() using an HTTP API."""
 
     def __init__(self, url: Optional[str] = None, model: Optional[str] = None, api_key: Optional[str] = None):
-        self.url = url or os.getenv(
-            "EMBEDDING_URL",
-            f"http://{os.getenv('LLM_HOST', 'localhost')}:11434/v1/embeddings",
-        )
-        self.model = model or os.getenv("EMBEDDING_MODEL", _DEFAULT_MODEL)
-        self.api_key = api_key or os.getenv("EMBEDDING_API_KEY")
+        # `or` chaining (not os.getenv's default arg) so a PRESENT-but-EMPTY
+        # env var — which docker-compose injects for unset host values — falls
+        # through to the real default instead of becoming "".
+        default_url = f"http://{os.getenv('LLM_HOST') or 'localhost'}:11434/v1/embeddings"
+        self.url = _normalize_embedding_url(url or os.getenv("EMBEDDING_URL")) or default_url
+        self.model = model or os.getenv("EMBEDDING_MODEL") or _DEFAULT_MODEL
+        self.api_key = api_key or os.getenv("EMBEDDING_API_KEY") or None
         self._dim: Optional[int] = None
         # Short connect timeout so a DOWN embedding endpoint (e.g. Ollama not
         # running on :11434) fast-fails to the local FastEmbed fallback instead
@@ -129,10 +151,113 @@ class EmbeddingClient:
         return [emb["embedding"] for emb in embeddings]
 
 
+# Process-level backoff for FastEmbed initialisation. A corrupt/partial model
+# download used to be retried by every RAG/memory/tool-index probe (the tool
+# index retries every 30s), and each retry re-ran a ~40s HuggingFace download
+# that failed the same way — flooding the log and hammering the network. After
+# a failure we now wait 60s, then 120s, 240s … capped at 30 minutes.
+_FASTEMBED_BASE_BACKOFF = float(os.getenv("FASTEMBED_RETRY_BASE_SECONDS") or "60")
+_FASTEMBED_MAX_BACKOFF = float(os.getenv("FASTEMBED_RETRY_MAX_SECONDS") or "1800")
+_fastembed_failures = 0
+_fastembed_next_attempt = 0.0
+
+
+class FastEmbedBackoff(RuntimeError):
+    """Raised while FastEmbed is inside its post-failure backoff window.
+
+    Callers log this at debug instead of error: it is the expected state after
+    a transient download failure, not a new problem on every probe.
+    """
+
+
+def reset_fastembed_state() -> None:
+    """Clear the FastEmbed failure backoff so the next call retries immediately.
+
+    Called when the embedding endpoint changes or the admin downloads a model,
+    so a transient network failure doesn't keep semantic features disabled for
+    the rest of the process.
+    """
+    global _fastembed_failures, _fastembed_next_attempt
+    _fastembed_failures = 0
+    _fastembed_next_attempt = 0.0
+
+
+def _looks_like_corrupt_model(exc: BaseException) -> bool:
+    """True when the error means the cached ONNX file itself is unusable."""
+    text = str(exc).lower()
+    return any(
+        marker in text
+        for marker in (
+            "invalid_protobuf",
+            "protobuf parsing failed",
+            "corrupted",
+            "failed to load model",
+            # fastembed's own "cache is unusable, and every source failed"
+            # errors (offline, or a cache written by an older fastembed).
+            "could not load model",
+            "could not find model in cache_dir",
+        )
+    )
+
+
+def _hf_source_for_model(model: str) -> str:
+    """Resolve a fastembed model name to its HuggingFace cache source."""
+    try:
+        from fastembed import TextEmbedding
+
+        for entry in TextEmbedding.list_supported_models():
+            if entry.get("model") == model:
+                return (entry.get("sources") or {}).get("hf", "")
+    except Exception:
+        pass
+    return ""
+
+
+def _clear_corrupt_onnx_cache(cache_dir: str, model: str) -> int:
+    """Remove cached HF model dirs that contain ONNX files.
+
+    A partial/interrupted download leaves a truncated ``model.onnx`` that ONNX
+    Runtime rejects with INVALID_PROTOBUF. fastembed's resume logic can keep
+    reusing that file, so the only reliable recovery is to drop the
+    contaminated cache entry and let it download fresh. When the model's HF
+    source is known we clear just that entry; otherwise we clear every cached
+    ONNX model (the cache is disposable and re-downloadable).
+    """
+    removed = 0
+    try:
+        hf_source = _hf_source_for_model(model)
+        if hf_source:
+            target_name = "models--" + hf_source.replace("/", "--")
+            targets = [os.path.join(cache_dir, target_name)]
+            if not os.path.isdir(targets[0]):
+                # Older fastembed versions wrote the same repo with different
+                # casing (models--qdrant--… vs models--Qdrant--…). Match
+                # case-insensitively so a Linux container still heals a cache
+                # copied from a case-insensitive host.
+                targets = [
+                    d
+                    for d in glob.glob(os.path.join(cache_dir, "models--*"))
+                    if os.path.basename(d).lower() == target_name.lower()
+                ]
+        else:
+            targets = glob.glob(os.path.join(cache_dir, "models--*"))
+        for model_dir in targets:
+            if not os.path.isdir(model_dir):
+                continue
+            if hf_source or glob.glob(os.path.join(model_dir, "**", "*.onnx"), recursive=True):
+                shutil.rmtree(model_dir, ignore_errors=True)
+                removed += 1
+    except Exception as e:
+        logger.debug("FastEmbed cache cleanup skipped: %s", e)
+    return removed
+
+
 class FastEmbedClient:
     """Local embedding client using fastembed (ONNX). No external service needed."""
 
     def __init__(self, model: Optional[str] = None):
+        global _fastembed_failures, _fastembed_next_attempt
+
         try:
             from fastembed import TextEmbedding
         except ImportError as e:
@@ -142,7 +267,14 @@ class FastEmbedClient:
                 "embeddings server."
             ) from e
 
-        self.model = model or os.getenv("FASTEMBED_MODEL", _DEFAULT_FASTEMBED_MODEL)
+        now = time.monotonic()
+        if now < _fastembed_next_attempt:
+            raise FastEmbedBackoff(
+                "FastEmbed temporarily disabled after repeated initialisation "
+                f"failures; next retry in {int(_fastembed_next_attempt - now)}s"
+            )
+
+        self.model = model or os.getenv("FASTEMBED_MODEL") or _DEFAULT_FASTEMBED_MODEL
         # Persistent cache under data/ so the model survives reboots and so
         # the download lands exactly where the admin panel's _is_downloaded()
         # check looks (both default to this same path).
@@ -160,7 +292,6 @@ class FastEmbedClient:
         # which load fine). Best-effort; only ever removes a verifiably dead link.
         if os.name == "nt":
             try:
-                import glob, shutil
                 for _onnx in glob.glob(os.path.join(cache_dir, "**", "*.onnx"), recursive=True):
                     if os.path.islink(_onnx) and not os.path.exists(_onnx):
                         _root = _onnx
@@ -178,7 +309,32 @@ class FastEmbedClient:
             except Exception as _e:
                 logger.debug("embedding cache symlink-heal skipped: %s", _e)
         kwargs = {"model_name": self.model, "cache_dir": cache_dir}
-        self._embedding = TextEmbedding(**kwargs)
+        try:
+            self._embedding = TextEmbedding(**kwargs)
+        except Exception as e:
+            # A truncated model.onnx from an interrupted download makes ONNX
+            # Runtime fail with INVALID_PROTOBUF on every subsequent load.
+            # Drop the contaminated cache entry so the NEXT retry (after the
+            # backoff below) downloads a clean copy instead of reusing it.
+            if _looks_like_corrupt_model(e):
+                removed = _clear_corrupt_onnx_cache(cache_dir, self.model)
+                logger.warning(
+                    "FastEmbed model cache was corrupt (%s); cleared %d cache "
+                    "dir(s) — a clean download will be attempted on the next retry",
+                    e,
+                    removed,
+                )
+            _fastembed_failures += 1
+            delay = min(
+                _FASTEMBED_MAX_BACKOFF,
+                _FASTEMBED_BASE_BACKOFF * (2 ** (_fastembed_failures - 1)),
+            )
+            _fastembed_next_attempt = time.monotonic() + delay
+            raise
+        else:
+            _fastembed_failures = 0
+            _fastembed_next_attempt = 0.0
+
         self._dim: Optional[int] = None
         self.url = "local://fastembed"
         logger.info(f"FastEmbed loaded model={self.model}")
@@ -275,6 +431,8 @@ def get_embedding_client():
         return client
     except ImportError:
         logger.error("fastembed not installed — run: pip install fastembed")
+    except FastEmbedBackoff as e:
+        logger.debug("FastEmbed still backing off: %s", e)
     except Exception as e:
         logger.error(f"FastEmbed init failed: {e}")
 

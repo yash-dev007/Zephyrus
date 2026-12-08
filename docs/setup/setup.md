@@ -421,6 +421,9 @@ Key settings:
 | `OPENAI_API_KEY` | -- | Optional OpenAI key. Prefer adding providers in the app unless pre-seeding. |
 | `SEARXNG_INSTANCE` | `http://localhost:8080` | SearXNG URL. Docker overrides this to `http://searxng:8080`. |
 | `SEARXNG_SECRET` | generated on first Docker boot | Optional SearXNG cookie/CSRF secret. Leave blank unless you need to pin it. |
+| `SEARXNG_GENERAL_ENGINES` | `bing` | Comma-separated SearXNG engines for general searches. The default engine set is often CAPTCHA-blocked from datacenter IPs. |
+| `SEARXNG_NEWS_ENGINES` | `bing news` | Comma-separated SearXNG engines for news/fresh queries. |
+| `SEARXNG_FALLBACK_ENGINES` | `bing,google` | Secondary engine set used when the primary pin returns nothing. |
 | `APP_BIND` | `127.0.0.1` | Docker Compose host bind address for the web UI. Use `0.0.0.0` only for intentional LAN/reverse-proxy access. |
 | `APP_PORT` | `7000` | Docker Compose host port for the web UI. |
 | `APP_DATA_DIR` | `./data` | Docker Compose host directory for application data volumes. |

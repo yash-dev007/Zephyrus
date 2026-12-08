@@ -11,6 +11,9 @@ Welcome to the comprehensive documentation index for Zephyrus.
 - [Design System Foundation](superpowers/specs/2026-10-07-design-system-foundation-design.md): Tokens for typography, color palette, spacing grid, radii, and elevation ladder.
 
 ### 2. User & Feature Guides (`docs/guides/`)
+
+- [Create, publish, and use a skill](guides/skill.mdx)
+- [Work with Agent, workspaces, and plan approval](guides/agents.mdx)
 - [Deep Research Subsystem](guides/research.md): Autonomous multi-round web research pipeline, iteration planning, extraction, and reporting.
 - [Backup and Restore Runbook](guides/backup-restore.md): Data persistence, snapshots, disaster recovery, and vault export.
 

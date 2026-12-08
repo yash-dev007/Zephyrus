@@ -4,11 +4,17 @@ skill_extractor.py
 Background auto-extraction of skills from complex agent runs.
 When the agent takes >= 2 rounds or >= 2 tool calls to complete a task,
 we ask the LLM to distill the approach into a reusable skill.
+
+The public entry point is :func:`maybe_extract_skill`. It is intentionally a
+thin orchestrator: threshold check → context building → LLM call → parsing →
+gating → persistence. Each stage lives in its own small helper so it can be
+tested and changed independently.
 """
 
 import json
 import logging
-from typing import Optional
+from dataclasses import dataclass
+from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -43,11 +49,107 @@ SKILL_EXTRACT_PROMPT = (
 # Skills the model is unsure about (or that read as one-offs) add clutter —
 # drop anything below this confidence.
 MIN_CONFIDENCE = 0.6
+DEFAULT_CONFIDENCE = 0.7
 
-# How many recent messages to include
+# How many recent messages to include, and how much of each message.
 CONTEXT_WINDOW = 12
+MAX_MESSAGE_CHARS = 500
+
+# Extraction is a background nicety; keep the LLM call short.
+EXTRACT_TIMEOUT_SECONDS = 30
 
 
+@dataclass
+class ExtractedSkill:
+    """A validated skill payload returned by the extraction LLM."""
+
+    title: str
+    problem: str
+    solution: str
+    steps: List[str]
+    tags: List[str]
+    confidence: float
+
+    @classmethod
+    def from_payload(cls, data: Dict[str, Any]) -> Optional["ExtractedSkill"]:
+        title = str(data.get("title") or "").strip()
+        if not title:
+            return None
+        try:
+            confidence = float(data.get("confidence", DEFAULT_CONFIDENCE))
+        except (TypeError, ValueError):
+            confidence = DEFAULT_CONFIDENCE
+        confidence = max(0.0, min(confidence, 1.0))
+        return cls(
+            title=title,
+            problem=str(data.get("problem") or "").strip(),
+            solution=str(data.get("solution") or "").strip(),
+            steps=_coerce_string_list(data.get("steps")),
+            tags=_coerce_string_list(data.get("tags")),
+            confidence=confidence,
+        )
+
+
+def _coerce_string_list(value: Any, *, limit: int = 20) -> List[str]:
+    """Normalize an LLM-provided list to a bounded list of non-empty strings."""
+    if not isinstance(value, list):
+        return []
+    out: List[str] = []
+    for item in value:
+        text = str(item).strip()
+        if text:
+            out.append(text)
+        if len(out) >= limit:
+            break
+    return out
+
+
+# ── Context preparation ───────────────────────────────────────────────────
+def _should_attempt(round_count: int, tool_count: int) -> bool:
+    """Only complex runs are worth distilling into a skill."""
+    return round_count >= 2 or tool_count >= 2
+
+
+def _text_only_messages(session, limit: int = CONTEXT_WINDOW) -> List[Dict[str, Any]]:
+    """Return recent messages with media blocks stripped out."""
+    history = session.get_context_messages()
+    recent = history[-limit:] if len(history) > limit else history
+
+    stripped: List[Dict[str, Any]] = []
+    for msg in recent:
+        content = msg.get("content", "")
+        if isinstance(content, list):
+            text_blocks = [
+                block
+                for block in content
+                if isinstance(block, dict) and block.get("type") == "text"
+            ]
+            if not text_blocks and content:
+                continue
+            content = text_blocks
+        stripped.append({"role": msg.get("role"), "content": content})
+    return stripped
+
+
+def _format_conversation(messages: List[Dict[str, Any]]) -> str:
+    """Render messages as a compact, truncated transcript for the LLM."""
+    lines: List[str] = []
+    for msg in messages:
+        role = msg.get("role", "?")
+        content = msg.get("content", "")
+        if isinstance(content, list):
+            content = " ".join(
+                block.get("text", "")
+                for block in content
+                if isinstance(block, dict) and block.get("type") == "text"
+            )
+        if len(content) > MAX_MESSAGE_CHARS:
+            content = content[:MAX_MESSAGE_CHARS] + "..."
+        lines.append(f"[{role}] {content}")
+    return "\n".join(lines)
+
+
+# ── Response parsing ──────────────────────────────────────────────────────
 def _skill_dicts(skills):
     for skill in skills or []:
         if isinstance(skill, dict):
@@ -119,6 +221,74 @@ def _extract_json_object(text: str) -> Optional[dict]:
     return top_level[0][2]
 
 
+def _strip_reasoning(response: str) -> str:
+    """Remove <think> tags and prose preambles emitted before the JSON."""
+    try:
+        from src.text_helpers import strip_think
+        return strip_think(response, prose=True, prompt_echo=True)
+    except Exception:
+        return response
+
+
+def _parse_extraction(response: str) -> Optional[ExtractedSkill]:
+    """Turn a raw LLM response into a validated skill, or None."""
+    if not response or response.strip().lower() == "null":
+        logger.debug("[skill-extract] LLM declined (returned null/empty)")
+        return None
+
+    data = _extract_json_object(_strip_reasoning(response))
+    if not data:
+        logger.debug("[skill-extract] no JSON object found in response, dropping")
+        return None
+
+    skill = ExtractedSkill.from_payload(data)
+    if skill is None:
+        logger.debug("[skill-extract] LLM returned object with no title, dropping")
+        return None
+    return skill
+
+
+# ── Persistence ───────────────────────────────────────────────────────────
+def _resolve_initial_status(owner: Optional[str]) -> str:
+    """Respect the user's "auto-approve skills" preference."""
+    try:
+        from routes.prefs_routes import _load_for_user
+        prefs = _load_for_user(owner) or {}
+        if prefs.get("auto_approve_skills", True):
+            return "published"
+    except Exception:
+        pass
+    return "draft"
+
+
+def _persist_skill(
+    skills_manager,
+    skill: ExtractedSkill,
+    session,
+    owner: Optional[str],
+    status: str,
+) -> dict:
+    entry = skills_manager.add_skill(
+        title=skill.title,
+        problem=skill.problem,
+        solution=skill.solution,
+        steps=skill.steps,
+        tags=skill.tags,
+        source="learned",
+        confidence=skill.confidence,
+        session_id=getattr(session, "session_id", None),
+        owner=owner,
+        status=status,
+    )
+    try:
+        from src.event_bus import fire_event
+        fire_event("skill_added", owner)
+    except Exception:
+        logger.debug("skill_added event dispatch failed", exc_info=True)
+    return entry
+
+
+# ── Public entry point ────────────────────────────────────────────────────
 async def maybe_extract_skill(
     session,
     skills_manager,
@@ -134,63 +304,27 @@ async def maybe_extract_skill(
         logger.debug("[skill-extract] No model provided, skipping")
         return None
 
-    # Quiet by default; flip to DEBUG when chasing extractor issues.
     logger.debug(
         "[skill-extract] start: rounds=%d tools=%d model=%s owner=%s",
         round_count, tool_count, model, owner,
     )
-    if round_count < 2 and tool_count < 2:
+    if not _should_attempt(round_count, tool_count):
         logger.debug("[skill-extract] BELOW threshold (need rounds>=2 or tools>=2)")
         return None
 
     try:
         from src.llm_core import llm_call_async
 
-        # Get recent messages
-        history = session.get_context_messages()
-        recent = history[-CONTEXT_WINDOW:] if len(history) > CONTEXT_WINDOW else history
+        recent = _text_only_messages(session)
         if not recent:
             logger.debug("[skill-extract] no recent messages, skipping")
             return None
 
-        # Strip media (images/audio) from messages
-        stripped_recent = []
-        for msg in recent:
-            content = msg.get("content", "")
-            if isinstance(content, list):
-                text_only = [b for b in content if isinstance(b, dict) and b.get("type") == "text"]
-                if not text_only and content:
-                    continue
-                content = text_only
-            stripped_recent.append({"role": msg.get("role"), "content": content})
-
-        if not stripped_recent:
-            return None
-
-        # Build conversation summary for extraction
-        conv_lines = []
-        for msg in stripped_recent:
-            role = msg.get("role", "?")
-            content = msg.get("content", "")
-            if isinstance(content, list):
-                content = " ".join(
-                    b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text"
-                )
-            # Truncate long messages
-            if len(content) > 500:
-                content = content[:500] + "..."
-            conv_lines.append(f"[{role}] {content}")
-
-        conversation = "\n".join(conv_lines)
-
-        prompt = SKILL_EXTRACT_PROMPT.format(rounds=round_count, tool_count=tool_count)
-
-        import time as _time
-        _t0 = _time.monotonic()
-        logger.debug(
-            "[skill-extract] calling LLM (endpoint=%s, ctx=%d msgs, timeout=30s)",
-            endpoint_url, len(recent),
+        conversation = _format_conversation(recent)
+        prompt = SKILL_EXTRACT_PROMPT.format(
+            rounds=round_count, tool_count=tool_count
         )
+
         response = await llm_call_async(
             endpoint_url,
             model,
@@ -199,98 +333,35 @@ async def maybe_extract_skill(
                 {"role": "user", "content": f"Conversation:\n{conversation}"},
             ],
             headers=headers,
-            timeout=30,
-        )
-        logger.debug(
-            "[skill-extract] LLM returned in %.1fs (len=%d, head=%r)",
-            _time.monotonic() - _t0, len(response or ""), (response or "")[:80],
+            timeout=EXTRACT_TIMEOUT_SECONDS,
         )
 
-        if not response or response.strip().lower() == "null":
-            logger.debug(
-                "[skill-extract] LLM declined (returned null/empty) — "
-                "session deemed not a reusable procedure"
-            )
+        skill = _parse_extraction(response)
+        if skill is None:
             return None
 
-        # Some models (MiniMax, Qwen-Thinker, DeepSeek-R1) emit their
-        # chain-of-thought BEFORE the JSON output even when asked for
-        # raw JSON. `strip_think(prose=True, prompt_echo=True)` removes
-        # <think>…</think> tags AND prose-style "Let me analyze this…"
-        # preambles. Without it, json.loads bombed on character 0 every
-        # time and the silent-bail looked like "extractor doesn't work".
-        try:
-            from src.text_helpers import strip_think as _strip_think
-            response = _strip_think(response, prose=True, prompt_echo=True)
-        except Exception:
-            pass
-
-        # Parse JSON. The object may be wrapped in code fences or surrounded by
-        # commentary (and may contain a stray/invalid brace fragment before
-        # the real object — including one that makes the response itself look
-        # like it starts with '{'), so use a tolerant extractor that tries the
-        # whole string first and then each '{' candidate left-to-right.
-        data = _extract_json_object(response)
-        if not data:
-            logger.debug("[skill-extract] no JSON object found in response, dropping")
-            return None
-
-        title = data.get("title", "").strip()
-        if not title:
-            logger.debug("[skill-extract] LLM returned object with no title, dropping")
-            return None
-
-        # Honour the model's own reliability/reusability estimate — low-
-        # confidence extractions are usually one-offs or shaky procedures.
-        try:
-            _conf = float(data.get("confidence", 0.7))
-        except (TypeError, ValueError):
-            _conf = 0.7
-        if _conf < MIN_CONFIDENCE:
+        if skill.confidence < MIN_CONFIDENCE:
             logger.debug(
                 "[skill-extract] '%s' below confidence floor (%.2f < %.2f) — dropped",
-                title, _conf, MIN_CONFIDENCE,
+                skill.title, skill.confidence, MIN_CONFIDENCE,
             )
             return None
 
-        # Check for duplicate skills
-        existing = skills_manager.load(owner=owner)
-        if _has_duplicate_title(existing, title):
-            logger.debug("[skill-extract] '%s' already exists — dropped as duplicate", title)
+        if _has_duplicate_title(skills_manager.load(owner=owner), skill.title):
+            logger.debug(
+                "[skill-extract] '%s' already exists — dropped as duplicate",
+                skill.title,
+            )
             return None
 
-        # Auto-publish gate: if the user has `auto_approve_skills` on, the
-        # newly-extracted skill is created `published` immediately rather
-        # than waiting for the next audit batch. The audit still runs later
-        # and can demote it back to `draft` (or delete) on failure. Default
-        # ON matches the UI label "Auto-approve skills".
-        _initial_status = "draft"
-        try:
-            from routes.prefs_routes import _load_for_user as _load_prefs
-            _prefs = _load_prefs(owner) or {}
-            if _prefs.get("auto_approve_skills", True):
-                _initial_status = "published"
-        except Exception:
-            pass
-
-        entry = skills_manager.add_skill(
-            title=title,
-            problem=data.get("problem", ""),
-            solution=data.get("solution", ""),
-            steps=data.get("steps", []),
-            tags=data.get("tags", []),
-            source="learned",
-            confidence=data.get("confidence", 0.7),
-            session_id=getattr(session, "session_id", None),
-            owner=owner,
-            status=_initial_status,
+        entry = _persist_skill(
+            skills_manager,
+            skill,
+            session,
+            owner,
+            _resolve_initial_status(owner),
         )
-        try:
-            from src.event_bus import fire_event
-            fire_event("skill_added", owner)
-        except Exception:
-            logger.debug("skill_added event dispatch failed", exc_info=True)
-        logger.info("Auto-extracted skill: %s (id=%s)", title, entry["id"])
+        logger.info("Auto-extracted skill: %s (id=%s)", skill.title, entry["id"])
         return entry
 
     except json.JSONDecodeError as e:

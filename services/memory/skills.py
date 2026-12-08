@@ -6,7 +6,7 @@ YAML frontmatter and a structured markdown body (When to Use / Procedure /
 Pitfalls / Verification). See `skill_format.py` for the format.
 
 Usage counters (`uses`, `last_used`, `matched`, `last_matched`) live in a
-sidecar `data/skills/_usage.json` keyed by owner plus skill name so the
+SQLite table keyed by owner and skill name, mirrored to `data/skills/_usage.json` so the
 SKILL.md content doesn't churn on every retrieval. `uses` counts actual
 consumption (the procedure was opened or invoked); `matched` counts prompt
 surfacing only.
@@ -21,13 +21,17 @@ loads while a user migrates them to disk.
 
 from __future__ import annotations
 
+import heapq
 import json
 import logging
+import math
 import os
-import time
+import sys
 from typing import Dict, Iterable, List, Optional
 
+from .skill_catalog import get_catalog
 from .skill_format import Skill, slugify
+from .skill_usage import get_usage_store
 
 logger = logging.getLogger(__name__)
 
@@ -43,7 +47,8 @@ def _tokenize(text: str) -> set:
 def _jaccard(a: set, b: set) -> float:
     if not a or not b:
         return 0.0
-    return len(a & b) / len(a | b)
+    shared = len(a & b)
+    return shared / (len(a) + len(b) - shared)
 
 
 def _to_float(x, default: float = 0.0) -> float:
@@ -51,14 +56,18 @@ def _to_float(x, default: float = 0.0) -> float:
     raising — a blank or non-numeric `confidence:` in a SKILL.md must not
     blow up retrieval or eviction."""
     try:
-        return float(x)
-    except (TypeError, ValueError):
+        value = float(x)
+        return value if math.isfinite(value) else default
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
 # ---------------------------------------------------------------------------
 # SkillsManager
 # ---------------------------------------------------------------------------
+
+
+RUNTIME_PLATFORM = {"win32": "windows", "darwin": "macos"}.get(sys.platform, sys.platform)
 
 
 class SkillsManager:
@@ -70,6 +79,9 @@ class SkillsManager:
         self.usage_file = os.path.join(self.skills_root, "_usage.json")
         self.legacy_file = os.path.join(data_dir, "skills.json")  # back-compat
         os.makedirs(self.skills_root, exist_ok=True)
+        # Shared immutable metadata snapshot. Usage counters stay outside it.
+        self.catalog = get_catalog(data_dir)
+        self.usage_store = get_usage_store(data_dir)
 
     # ----------------------------------------------------------------------
     # Path helpers
@@ -80,24 +92,33 @@ class SkillsManager:
         nm = slugify(name, fallback="skill")
         return os.path.join(self.skills_root, cat, nm)
 
+    def _reserve_bundle(self, category: str, base: str) -> str:
+        existing = {row["name"] for row in self.catalog.all_metadata()}
+        name = base
+        suffix = 2
+        while True:
+            if name not in existing:
+                try:
+                    os.makedirs(self._skill_dir(category, name), exist_ok=False)
+                    return name
+                except FileExistsError:
+                    pass
+            name = f"{base}-{suffix}"
+            suffix += 1
+
     def _skill_file(self, category: str, name: str) -> str:
         return os.path.join(self._skill_dir(category, name), "SKILL.md")
 
     # ----------------------------------------------------------------------
-    # Usage sidecar
+    # Usage accounting (SQLite + compatibility mirror)
     # ----------------------------------------------------------------------
 
     def _load_usage(self) -> Dict[str, Dict]:
-        if not os.path.exists(self.usage_file):
-            return {}
-        try:
-            with open(self.usage_file, encoding="utf-8") as f:
-                d = json.load(f)
-            return d if isinstance(d, dict) else {}
-        except Exception:
-            return {}
+        return self.usage_store.all_entries()
 
     def _save_usage(self, usage: Dict[str, Dict]) -> None:
+        # Retained for callers that hand-assembled a mapping. The authoritative
+        # store is SQLite; this only refreshes the compatibility sidecar.
         try:
             from core.atomic_io import atomic_write_json
             atomic_write_json(self.usage_file, usage, indent=2)
@@ -106,6 +127,12 @@ class SkillsManager:
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(usage, f, indent=2)
             os.replace(tmp, self.usage_file)
+
+    def _mirror_usage(self) -> None:
+        try:
+            self.usage_store.mirror_to_json(self.usage_file)
+        except Exception as exc:  # pragma: no cover - best effort
+            logger.debug("Skill usage mirror failed: %s", exc)
 
     @staticmethod
     def _usage_key(name: str, owner: Optional[str] = None) -> str:
@@ -123,36 +150,26 @@ class SkillsManager:
     def set_audit(self, name: str, verdict: str, by_teacher: bool = False,
                   worker_model: str = "", teacher_model: str = "",
                   owner: Optional[str] = None) -> None:
-        """Record the last test/audit result for a skill in the usage sidecar
-        (so it surfaces in load() without touching SKILL.md). Drives the
-        'verified' check + teacher mark on the card."""
-        import time as _t
-        usage = self._load_usage()
-        key = self._usage_key(name, owner)
-        e = usage.setdefault(key, {"uses": 0, "last_used": None})
-        e["audit_verdict"] = verdict
-        e["audit_by_teacher"] = bool(by_teacher)
-        if worker_model:
-            e["audit_worker_model"] = worker_model
-        if teacher_model:
-            e["audit_teacher_model"] = teacher_model
-        e["audited_at"] = _t.time()
-        self._save_usage(usage)
+        """Record the last test/audit result for a skill (so it surfaces in
+        load() without touching SKILL.md). Drives the 'verified' check +
+        teacher mark on the card."""
+        self.usage_store.set_audit(
+            name, verdict, by_teacher=by_teacher,
+            worker_model=worker_model, teacher_model=teacher_model,
+            owner=owner,
+        )
+        self._mirror_usage()
 
     def set_necessity(self, name: str, necessary: bool,
                       redundant_with=None, reason: str = "",
                       owner: Optional[str] = None) -> None:
-        """Record the advisory 'is this skill necessary?' judgment in the usage
-        sidecar. Surfaced on the card as a flag; never acts on the skill."""
-        usage = self._load_usage()
-        key = self._usage_key(name, owner)
-        e = usage.setdefault(key, {"uses": 0, "last_used": None})
-        e["necessity"] = {
-            "necessary": bool(necessary),
-            "redundant_with": list(redundant_with or []),
-            "reason": str(reason or ""),
-        }
-        self._save_usage(usage)
+        """Record the advisory 'is this skill necessary?' judgment. Surfaced
+        on the card as a flag; never acts on the skill."""
+        self.usage_store.set_necessity(
+            name, necessary, redundant_with=redundant_with,
+            reason=reason, owner=owner,
+        )
+        self._mirror_usage()
 
     # ----------------------------------------------------------------------
     # Disk scan
@@ -161,25 +178,33 @@ class SkillsManager:
     def _iter_skill_files(self) -> Iterable[str]:
         if not os.path.isdir(self.skills_root):
             return
-        for root, _dirs, files in os.walk(self.skills_root, followlinks=False):
-            if "SKILL.md" in files:
-                yield os.path.join(root, "SKILL.md")
+        for root, _, files in os.walk(self.skills_root, followlinks=False):
+            path = os.path.join(root, "SKILL.md")
+            if "SKILL.md" in files and not os.path.islink(path):
+                yield path
 
-    def _read_skill(self, path: str) -> Optional[Skill]:
+    def _read_bundle_manifest(self, path: str) -> Optional[tuple[Skill, str]]:
         try:
             with open(path, encoding="utf-8") as f:
                 text = f.read()
-            return Skill.from_markdown(text, path=path)
-        except Exception as e:
-            logger.warning(f"Failed to parse {path}: {e}")
+            return Skill.from_markdown(text, path=path), text
+        except Exception as exc:
+            logger.warning("Failed to read skill %s: %s", path, exc)
             return None
 
-    def _write_skill(self, sk: Skill) -> str:
-        path = self._skill_file(sk.category or "general", sk.name)
+    def _read_skill(self, path: str) -> Optional[Skill]:
+        manifest = self._read_bundle_manifest(path)
+        return manifest[0] if manifest else None
+
+    def _write_skill(self, sk: Skill, path: Optional[str] = None) -> str:
+        path = path or self._skill_file(sk.category or "general", sk.name)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         from core.atomic_io import atomic_write_text
         atomic_write_text(path, sk.to_markdown())
         sk.path = path
+        # Publish only after the write completes so another worker cannot
+        # rebuild from a half-written bundle.
+        self.catalog.bump_revision()
         return path
 
     def backfill_owner(self, primary_owner: str, valid_owners: Optional[set[str]] = None) -> int:
@@ -205,28 +230,30 @@ class SkillsManager:
             if owner and owner in valid_owners:
                 continue
             sk.owner = primary_owner
-            try:
-                self._write_skill(sk)
-                changed += 1
-            except Exception as e:
-                logger.warning("Failed to backfill owner for skill %s: %s", sk.name, e)
+            self._write_skill(sk, path)
+            changed += 1
         return changed
 
     # ----------------------------------------------------------------------
     # Public API — keeps the old method names so callers don't break
     # ----------------------------------------------------------------------
 
-    def load_all(self) -> List[Dict]:
-        """Return every skill as a plain dict, plus any legacy JSON entries."""
+    def _merge_usage_rows(self, raw_rows: List[Dict]) -> List[Dict]:
+        if not raw_rows:
+            return []
         usage = self._load_usage()
         out: List[Dict] = []
-        seen_names: set[str] = set()
-        for path in self._iter_skill_files():
-            sk = self._read_skill(path)
-            if not sk:
+        for raw in raw_rows:
+            d = dict(raw)
+            name = d.get("name") or ""
+            owner = d.get("owner")
+            if d.get("_legacy"):
+                # Legacy JSON rows already carry their own counters.
+                d.setdefault("uses", 0)
+                d.setdefault("matched", 0)
+                out.append(d)
                 continue
-            d = sk.to_dict()
-            u = self._usage_entry(usage, sk.name, sk.owner)
+            u = self._usage_entry(usage, name, owner)
             d["uses"] = int(u.get("uses", 0))
             d["last_used"] = u.get("last_used")
             # `matched` counts prompt surfacing; `uses` counts actual
@@ -241,59 +268,32 @@ class SkillsManager:
             d["audited_at"] = u.get("audited_at")
             d["necessity"] = u.get("necessity")
             out.append(d)
-            seen_names.add(sk.name)
-        # Legacy JSON entries — surfaced as draft, not editable from new flow
-        if os.path.exists(self.legacy_file):
-            try:
-                with open(self.legacy_file, encoding="utf-8") as f:
-                    legacy = json.load(f)
-                if isinstance(legacy, list):
-                    for row in legacy:
-                        if not isinstance(row, dict):
-                            continue
-                        name = slugify(row.get("title") or row.get("id") or "skill")
-                        if name in seen_names:
-                            continue
-                        out.append({
-                            "id": row.get("id") or name,
-                            "name": name,
-                            "description": row.get("title", ""),
-                            "version": "0.0.1",
-                            "category": "legacy",
-                            "tags": row.get("tags") or [],
-                            "status": row.get("status") or "draft",
-                            "confidence": row.get("confidence", 0.5),
-                            "source": row.get("source", "imported"),
-                            "owner": row.get("owner"),
-                            "when_to_use": row.get("problem", ""),
-                            "procedure": row.get("steps") or [],
-                            "pitfalls": [],
-                            "verification": [],
-                            "body_extra": row.get("solution", ""),
-                            "title": row.get("title", ""),
-                            "problem": row.get("problem", ""),
-                            "solution": row.get("solution", ""),
-                            "steps": row.get("steps") or [],
-                            "uses": row.get("uses", 0),
-                            "last_used": row.get("last_used"),
-                            "matched": row.get("matched", 0),
-                            "last_matched": row.get("last_matched"),
-                            "_legacy": True,
-                        })
-            except Exception:
-                pass
         return out
 
+    def load_all(self) -> List[Dict]:
+        """Return every skill as a plain dict, plus any legacy JSON entries.
+
+        This is the low-level all-owners view used by backup/export and
+        migration tooling. Caller-facing reads should use :meth:`load`, which
+        fails closed for an absent owner in an authenticated deployment.
+        """
+        return self._merge_usage_rows(self.catalog.all_metadata())
+
+    def find_skill(self, skill_id: str, owner: Optional[str] = None) -> Optional[Dict]:
+        """Resolve a name or legacy ID within the same visibility scope as load()."""
+        rows = self._visible_rows(owner)
+        row = next((row for row in rows if row.get("name") == skill_id or row.get("id") == skill_id), None)
+        return self._merge_usage_rows([row])[0] if row is not None else None
+
     def load(self, owner: Optional[str] = None) -> List[Dict]:
-        entries = self.load_all()
-        if owner is None:
-            return entries
-        # SECURITY: strict ownership filter. The previous predicate also
-        # included skills with NO owner field (`not s.get("owner")`), which
-        # leaked legacy / un-stamped skills to every authenticated user.
-        # Hide them now; the owner needs to be backfilled on disk if those
-        # skills should be visible to a specific user.
-        return [s for s in entries if s.get("owner") == owner]
+        return self._merge_usage_rows(self._visible_rows(owner))
+
+    def _visible_rows(self, owner: Optional[str]):
+        if owner:
+            return self.catalog.live_rows_for(owner)
+        if self.catalog.requires_owner():
+            return []
+        return self.catalog.all_metadata()
 
     # ----------------------------------------------------------------------
     # CRUD — disk-backed
@@ -333,8 +333,6 @@ class SkillsManager:
         # name+description+when_to_use+procedure). User-authored skills are
         # never auto-skipped — a human asked for it. The every-X AI audit
         # handles the fuzzier near-duplicates this cheap check won't catch.
-        _all = self.load_all()
-        _dedup_pool = _all if owner is None else [s for s in _all if s.get("owner") == owner]
         if source != "user":
             cand = _tokenize(" ".join([
                 nm, (description or title or ""),
@@ -342,7 +340,7 @@ class SkillsManager:
                 " ".join(procedure if procedure is not None else (steps or [])),
             ]))
             if cand:
-                for s in _dedup_pool:
+                for s in self.load(owner=owner):
                     ex = _tokenize(" ".join([
                         s.get("name", ""), s.get("description", ""),
                         s.get("when_to_use", ""),
@@ -358,14 +356,6 @@ class SkillsManager:
                         except Exception:
                             pass
                         return {**s, "_deduped": True, "_duplicate_of": s.get("name")}
-
-        # Avoid clobbering an existing skill with the same name
-        existing = {s["name"] for s in _all}
-        base = nm
-        i = 2
-        while nm in existing:
-            nm = f"{base}-{i}"
-            i += 1
 
         sk = Skill(
             name=nm,
@@ -387,6 +377,7 @@ class SkillsManager:
             verification=list(verification or []),
             body_extra=(solution if solution and not procedure else ""),
         )
+        sk.name = self._reserve_bundle(sk.category, sk.name)
         self._write_skill(sk)
 
         return sk.to_dict()
@@ -407,22 +398,17 @@ class SkillsManager:
             raise SkillImportError("empty bundle")
         _rel, skill_md = pick_skill_md(files)
         sk = Skill.from_markdown(skill_md)
-        nm = slugify(sk.name or _rel.split("/")[-2] or "skill")
+        nm = slugify(sk.name or os.path.basename(os.path.dirname(_rel)) or "skill")
         cat = slugify(category or sk.category or "imported", fallback="imported")
 
-        existing = {s["name"] for s in self.load_all()}
-        base = nm
-        i = 2
-        while nm in existing:
-            nm = f"{base}-{i}"
-            i += 1
-
+        safe_files = [(_safe_relpath(rel), content) for rel, content in files.items()]
+        nm = self._reserve_bundle(cat, nm)
         skill_dir = self._skill_dir(cat, nm)
-        os.makedirs(skill_dir, exist_ok=True)
 
         # Preserve bundle layout (templates/, references/, etc.) under the skill dir.
-        for rel, content in files.items():
-            safe = _safe_relpath(rel)
+        for safe, content in safe_files:
+            if os.path.basename(safe).lower() == "skill.md":
+                continue  # Publish only the normalized, owner-stamped manifest below.
             dest = os.path.join(skill_dir, safe)
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             atomic_write_text(dest, content)
@@ -437,6 +423,7 @@ class SkillsManager:
             sk.body_extra = f"{extra}\n\n{note}".strip() if extra else note
         atomic_write_text(self._skill_file(cat, nm), sk.to_markdown())
         sk.path = self._skill_file(cat, nm)
+        self.catalog.bump_revision()
         return sk.to_dict()
 
     def update_skill(self, skill_id: str, updates: Dict, owner: Optional[str] = None) -> bool:
@@ -502,12 +489,9 @@ class SkillsManager:
                     return False
                 os.makedirs(os.path.dirname(new_dir), exist_ok=True)
                 os.rename(old_dir, new_dir)
-                # Also rename usage key
-                usage = self._load_usage()
-                old_usage_key = self._usage_key(skill_id, sk.owner)
-                if old_usage_key in usage:
-                    usage[self._usage_key(sk.name, sk.owner)] = usage.pop(old_usage_key)
-                    self._save_usage(usage)
+                # Also rename usage key (SQLite + mirror).
+                self.usage_store.rename(skill_id, sk.name, old_owner=sk.owner, new_owner=sk.owner)
+                self._mirror_usage()
             self._write_skill(sk)
             return True
         return False
@@ -534,20 +518,17 @@ class SkillsManager:
             usage = self._load_usage()
             usage_key = self._usage_key(skill_id, sk.owner)
             if usage_key in usage:
-                del usage[usage_key]
-                self._save_usage(usage)
+                self.usage_store.delete(skill_id, owner=sk.owner)
+                self._mirror_usage()
+            self.catalog.bump_revision()
             return True
         return False
 
     def record_use(self, skill_id: str, owner: Optional[str] = None) -> None:
         """Count an actual consumption: the skill was opened (view/invoke),
         not merely offered to the model in the prompt."""
-        usage = self._load_usage()
-        key = self._usage_key(skill_id, owner)
-        entry = usage.setdefault(key, {"uses": 0, "last_used": None})
-        entry["uses"] = int(entry.get("uses", 0)) + 1
-        entry["last_used"] = int(time.time())
-        self._save_usage(usage)
+        self.usage_store.record_use(skill_id, owner=owner)
+        self._mirror_usage()
 
     def record_match(self, skill_id: str, owner: Optional[str] = None) -> None:
         """Count a prompt surfacing (the skill was matched and injected).
@@ -555,43 +536,63 @@ class SkillsManager:
         Deliberately separate from `record_use`: a match says the procedure
         was *offered*, not that the model followed it or that it helped.
         """
-        usage = self._load_usage()
-        key = self._usage_key(skill_id, owner)
-        entry = usage.setdefault(key, {"uses": 0, "last_used": None})
-        entry["matched"] = int(entry.get("matched", 0)) + 1
-        entry["last_matched"] = int(time.time())
-        self._save_usage(usage)
+        self.usage_store.record_match(skill_id, owner=owner)
+        self._mirror_usage()
+
+    def record_matches(self, skill_ids: Iterable[str], owner: Optional[str] = None) -> None:
+        """Count several prompt surfacings with one SQLite write + one mirror."""
+        ids = [s for s in (skill_ids or []) if s]
+        if not ids:
+            return
+        self.usage_store.record_matches(ids, owner=owner)
+        self._mirror_usage()
 
     # ----------------------------------------------------------------------
     # Reading a single skill (used by the skill_view tool)
     # ----------------------------------------------------------------------
 
-    def read_skill_md(self, name: str, owner: Optional[str] = None) -> Optional[str]:
+    def read_skill_md(
+        self,
+        name: str,
+        owner: Optional[str] = None,
+        *,
+        local_context: bool = False,
+    ) -> Optional[str]:
         for path in self._iter_skill_files():
-            sk = self._read_skill(path)
-            if not sk or sk.name != name:
+            manifest = self._read_bundle_manifest(path)
+            if not manifest:
                 continue
-            if (sk.owner or "") != (owner or ""):
-                continue
-            try:
-                with open(path, encoding="utf-8") as f:
-                    return f.read()
-            except Exception:
-                return None
+            skill, text = manifest
+            if skill.name == name and (local_context or (skill.owner or "") == (owner or "")):
+                return text
         return None
 
-    def read_skill_reference(self, name: str, ref_path: str, owner: Optional[str] = None) -> Optional[str]:
+    def read_skill_reference(
+        self,
+        name: str,
+        ref_path: str,
+        owner: Optional[str] = None,
+        *,
+        local_context: bool = False,
+    ) -> Optional[str]:
         """Read a sub-file under the skill's directory (references/, etc).
         Refuses path traversal."""
         for path in self._iter_skill_files():
             sk = self._read_skill(path)
             if not sk or sk.name != name:
                 continue
-            if (sk.owner or "") != (owner or ""):
+            if not local_context and (sk.owner or "") != (owner or ""):
                 continue
             base = os.path.realpath(os.path.dirname(path))
             target = os.path.realpath(os.path.join(base, ref_path))
-            if os.path.commonpath([base, target]) != base or target == os.path.dirname(path):
+            try:
+                inside = os.path.commonpath([base, target]) == base
+            except ValueError:
+                # Windows raises when the two paths are on different drives,
+                # and commonpath also rejects mixed absolute/relative input.
+                # Either way the target cannot be inside the bundle.
+                inside = False
+            if not inside or target == base:
                 return None
             if not os.path.isfile(target):
                 return None
@@ -628,38 +629,249 @@ class SkillsManager:
         escalation) — those are work-in-progress and pollute the
         prompt with half-finished procedures.
         """
-        out = []
-        for s in self.load(owner=owner):
-            status = s.get("status")
-            # Published + None (pre-status legacy) always included.
-            # Drafts only if the teacher wrote them.
-            if status not in ("published", None):
-                if status == "draft" and s.get("source") == "teacher-escalation":
-                    pass  # let it through
-                else:
+        rows = self._eligible_rows(owner, active_toolsets, platform)
+        return [self._index_entry(row) for row in rows]
+
+    @staticmethod
+    def _index_entry(row: Dict) -> Dict:
+        return {
+            "name": row["name"],
+            "description": row.get("description") or row.get("title", ""),
+            "category": row.get("category", "general"),
+            "status": row.get("status") or "published",
+        }
+
+    @staticmethod
+    def _available(row, platform, active):
+        if row.get("platforms") and platform not in row["platforms"]:
+            return False
+        if active is None:
+            return True
+        return (active.issuperset(row.get("requires_toolsets") or ())
+                and active.isdisjoint(row.get("fallback_for_toolsets") or ()))
+
+    def _eligible_rows(self, owner, active_toolsets, platform):
+        active = set(active_toolsets) if active_toolsets is not None else None
+        platform = platform or RUNTIME_PLATFORM
+        rows = (
+            row for row in self.catalog.load_metadata(owner=owner)
+            if (row.get("status") in (None, "published")
+                or (row.get("status") == "draft" and row.get("source") == "teacher-escalation"))
+            and self._available(row, platform, active)
+        )
+        return sorted(rows, key=lambda row: (row.get("category", "general"), row["name"]))
+
+    # ----------------------------------------------------------------------
+    # Read-only skill reader (Release 2)
+    # ----------------------------------------------------------------------
+
+    SKILL_READ_MAX_CHARS = 16000
+    SKILL_SEARCH_MAX_ITEMS = 6
+
+    def search_for_reader(
+        self,
+        query: str = "",
+        owner: Optional[str] = None,
+        *,
+        active_toolsets: Optional[List[str]] = None,
+        platform: Optional[str] = None,
+        max_items: int = SKILL_SEARCH_MAX_ITEMS,
+    ) -> List[Dict]:
+        """Search the *eligible* catalogue, bounded to ``max_items``.
+
+        Eligibility is the same as :meth:`index_for`: published, pre-status
+        legacy, and teacher-escalation drafts; platform + toolset gated.
+        """
+        rows = self.select_for_turn(query, owner, active_toolsets=active_toolsets,
+                                    platform=platform, max_items=max_items)
+        return [self._index_entry(row) for row in rows]
+
+    def select_for_turn(
+        self,
+        query: str = "",
+        owner: Optional[str] = None,
+        *,
+        active_toolsets: Optional[List[str]] = None,
+        platform: Optional[str] = None,
+        max_items: int = SKILL_SEARCH_MAX_ITEMS,
+    ) -> List[Dict]:
+        """Return the ranked eligible metadata used for both prompt and tools.
+
+        The caller computes this once per turn and reuses it for bounded
+        suggestions and for the selected skills' ``requires_toolsets``.
+        """
+        try:
+            limit = max(0, min(int(max_items or 0), self.SKILL_SEARCH_MAX_ITEMS))
+        except (TypeError, ValueError, OverflowError):
+            limit = self.SKILL_SEARCH_MAX_ITEMS
+        if not limit:
+            return []
+        pool = self._eligible_rows(owner, active_toolsets, platform)
+        query = str(query or "").strip()
+        if not query:
+            return pool[:limit]
+
+        matched = self._rank_skills(query, pool, threshold=0.2, max_items=limit)
+        # Fill remaining slots for substring queries such as a hyphenated name.
+        seen = {row["name"] for row in matched}
+        needle = query.lower()
+        for row in pool:
+            if len(matched) == limit:
+                break
+            name = row["name"]
+            if name not in seen and needle in f"{name} {row.get('description', '')}".lower():
+                matched.append(row)
+                seen.add(name)
+        return matched
+
+    def _eligible_reader_names(
+        self,
+        owner: Optional[str],
+        active_toolsets: Optional[List[str]],
+        platform: Optional[str],
+    ) -> set:
+        return {
+            s.get("name") for s in self.index_for(
+                owner=owner, active_toolsets=active_toolsets, platform=platform
+            )
+            if s.get("name")
+        }
+
+    def references_for_reader(
+        self,
+        name: str,
+        owner: Optional[str] = None,
+        *,
+        active_toolsets: Optional[List[str]] = None,
+        platform: Optional[str] = None,
+        max_items: int = 20,
+    ) -> List[str]:
+        """Return bounded relative reference names for an eligible skill.
+
+        Eligibility still comes from the catalog index; the bundle directory is
+        resolved from the live disk state and ownership is re-checked so a
+        revoked skill cannot enumerate files through a stale cache entry.
+        """
+        name = name.strip() if isinstance(name, str) else str(name or "").strip()
+        if not name:
+            return []
+        if name not in self._eligible_reader_names(owner, active_toolsets, platform):
+            return []
+        try:
+            limit = max(0, min(int(max_items), 50))
+        except (TypeError, ValueError):
+            limit = 20
+        if limit == 0:
+            return []
+        for path in self._iter_skill_files():
+            sk = self._read_skill(path)
+            if not sk or sk.name != name:
+                continue
+            if not (not owner and not self.catalog.requires_owner()):
+                if (sk.owner or "") != (owner or ""):
                     continue
-            # Platform gating
-            if platform and s.get("platforms") and platform not in s["platforms"]:
-                continue
-            # requires_toolsets: hide unless every required toolset is active.
-            # active_toolsets=None means the caller doesn't know the active
-            # set (API listings, chat preface) — don't gate in that case;
-            # only an explicit list filters.
-            req = s.get("requires_toolsets") or []
-            if req and active_toolsets is not None and not all(t in active_toolsets for t in req):
-                continue
-            # fallback_for_toolsets: hide when any of those toolsets is active
-            fb = s.get("fallback_for_toolsets") or []
-            if fb and active_toolsets and any(t in active_toolsets for t in fb):
-                continue
-            out.append({
-                "name": s["name"],
-                "description": s.get("description") or s.get("title", ""),
-                "category": s.get("category", "general"),
-                "status": status or "published",
-            })
-        out.sort(key=lambda x: (x["category"], x["name"]))
-        return out
+            base = os.path.realpath(os.path.dirname(path))
+            def iter_references():
+                for root, dirs, files in os.walk(base, followlinks=False):
+                    dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(root, d))]
+                    for filename in files:
+                        full = os.path.join(root, filename)
+                        if not os.path.islink(full):
+                            rel = os.path.relpath(full, base).replace(os.sep, "/")
+                            if rel != "SKILL.md":
+                                yield rel
+            try:
+                return heapq.nsmallest(limit, iter_references())
+            except OSError:
+                return []
+        return []
+
+    def load_for_reader(
+        self,
+        name: str,
+        owner: Optional[str] = None,
+        *,
+        active_toolsets: Optional[List[str]] = None,
+        platform: Optional[str] = None,
+        offset: int = 0,
+        limit: Optional[int] = None,
+    ) -> Optional[Dict]:
+        """Return a bounded procedure body for an eligible skill.
+
+        ``None`` denies ineligible, foreign, or missing bundles. The caller can
+        continue with ``offset=next_offset`` when ``truncated`` is true.
+        """
+        name = name.strip() if isinstance(name, str) else str(name or "").strip()
+        if not name:
+            return None
+        if name not in self._eligible_reader_names(owner, active_toolsets, platform):
+            return None
+        text = self.read_skill_md(
+            name,
+            owner=owner,
+            local_context=(not owner and not self.catalog.requires_owner()),
+        )
+        if text is None:
+            return None
+        return self._bounded_text(text, offset=offset, limit=limit, name=name)
+
+    def read_reference_for_reader(
+        self,
+        name: str,
+        ref_path: str,
+        owner: Optional[str] = None,
+        *,
+        active_toolsets: Optional[List[str]] = None,
+        platform: Optional[str] = None,
+        offset: int = 0,
+        limit: Optional[int] = None,
+    ) -> Optional[Dict]:
+        name = name.strip() if isinstance(name, str) else str(name or "").strip()
+        ref_path = ref_path.strip() if isinstance(ref_path, str) else str(ref_path or "").strip()
+        if not name or not ref_path:
+            return None
+        if name not in self._eligible_reader_names(owner, active_toolsets, platform):
+            return None
+        text = self.read_skill_reference(
+            name,
+            ref_path,
+            owner=owner,
+            local_context=(not owner and not self.catalog.requires_owner()),
+        )
+        if text is None:
+            return None
+        return self._bounded_text(text, offset=offset, limit=limit, name=name)
+
+    def _bounded_text(
+        self,
+        text: str,
+        *,
+        offset: int,
+        limit: Optional[int],
+        name: str,
+    ) -> Dict:
+        try:
+            cap = int(limit) if limit is not None else self.SKILL_READ_MAX_CHARS
+        except (TypeError, ValueError):
+            cap = self.SKILL_READ_MAX_CHARS
+        cap = max(1, min(cap, self.SKILL_READ_MAX_CHARS))
+        try:
+            offset = max(0, int(offset or 0))
+        except (TypeError, ValueError):
+            offset = 0
+        total = len(text)
+        chunk = text[offset:offset + cap]
+        next_offset = offset + len(chunk)
+        truncated = next_offset < total
+        return {
+            "name": name,
+            "results": chunk,
+            "offset": offset,
+            "limit": cap,
+            "total_chars": total,
+            "truncated": truncated,
+            "next_offset": next_offset if truncated else None,
+        }
 
     # ----------------------------------------------------------------------
     # Relevance search (kept for the existing /api/skills/search endpoint
@@ -675,9 +887,10 @@ class SkillsManager:
         max_items: int = 5,
         min_confidence: float = 0.0,
         active_toolsets: Optional[List[str]] = None,
+        platform: Optional[str] = None,
     ) -> List[Dict]:
         if skills is None:
-            skills = self.load_all()
+            skills = self.load()
         if not skills or not query.strip():
             return []
         # Consider published AND draft skills for relevance retrieval.
@@ -686,7 +899,10 @@ class SkillsManager:
         # without a manual publish click. The UI flags teacher-written
         # entries with a 🎓 badge so users can demote / delete bad
         # ones when they spot them.
-        skills = [s for s in skills if s.get("status") in ("published", "draft")]
+        platform = platform or RUNTIME_PLATFORM
+        active = set(active_toolsets) if active_toolsets is not None else None
+        skills = [s for s in skills if s.get("status") in ("published", "draft")
+                  and self._available(s, platform, active)]
         # Confidence gate (used by prompt-injection, NOT by search): a DRAFT
         # skill must clear the bar to be injected. Published skills are already
         # vetted, so they always qualify. Missing confidence = treat as 1.0
@@ -711,29 +927,11 @@ class SkillsManager:
                     return True  # unset → don't filter (legacy)
                 return _to_float(c, 1.0) >= min_confidence  # unparseable → pass
             skills = [s for s in skills if _passes(s)]
-        if not skills:
-            return []
+        return self._rank_skills(query, skills, threshold, max_items)
 
-        # Toolset gating: never surface a procedure that names a tool the
-        # caller has disabled. Mirrors index_for so the catalogue and the
-        # matched block agree about what the model can actually execute.
-        # None means the caller doesn't know the active set — don't gate.
-        if active_toolsets is not None:
-            active = set(active_toolsets)
-
-            def _tools_available(s):
-                req = s.get("requires_toolsets") or []
-                if req and not all(t in active for t in req):
-                    return False
-                fb = s.get("fallback_for_toolsets") or []
-                if fb and active and any(t in active for t in fb):
-                    return False
-                return True
-
-            skills = [s for s in skills if _tools_available(s)]
-        if not skills:
-            return []
-
+    @staticmethod
+    def _rank_skills(query: str, skills: List[Dict], threshold: float, max_items: int) -> List[Dict]:
+        needle = query.lower()
         query_tokens = _tokenize(query)
         scored = []
         for sk in skills:
@@ -751,7 +949,7 @@ class SkillsManager:
                 tag_tokens = _tokenize(tag)
                 if tag_tokens and tag_tokens <= query_tokens:
                     score = max(score, 0.3) * 1.3
-            if query.lower() in (sk.get("description") or "").lower():
+            if needle in (sk.get("description") or "").lower():
                 score = max(score, 0.6)
             score *= 1.0 + _to_float(sk.get("confidence"), 0.5) * 0.1
             if sk.get("uses", 0) > 0:

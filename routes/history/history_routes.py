@@ -26,7 +26,7 @@ _HISTORY_INLINE_MEDIA_THRESHOLD = 200_000
 _DATA_IMAGE_RE = re.compile(r"data:image/[^;,\"]+;base64,[A-Za-z0-9+/=\s]+")
 
 
-def _history_display_content(content: Any) -> Any:
+def _history_display_content(content: Any, metadata=None) -> Any:
     """Return a lightweight browser-display copy of stored message content.
 
     Older multimodal user messages may be persisted as a JSON *string*
@@ -35,6 +35,8 @@ def _history_display_content(content: Any) -> Any:
     sent back through /api/history every time the user opens the chat. The
     attachment metadata already carries file ids/names for the UI cards.
     """
+    if isinstance(metadata, dict) and isinstance(metadata.get("display_command"), str):
+        return metadata["display_command"]
     if isinstance(content, list):
         text_parts = []
         omitted_media = 0
@@ -124,13 +126,13 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
             )
 
     def _db_history_entry(m: DbChatMessage) -> Dict[str, Any]:
-        entry = {"role": m.role, "content": _history_display_content(m.content)}
         meta = {}
         if m.meta_data:
             try:
                 meta = json.loads(m.meta_data) or {}
             except (json.JSONDecodeError, ValueError):
                 meta = {}
+        entry = {"role": m.role, "content": _history_display_content(m.content, meta)}
         if m.timestamp and "timestamp" not in meta:
             meta["timestamp"] = m.timestamp.isoformat() + "Z"
         if meta:
@@ -197,7 +199,7 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
                 # Skip hidden messages (e.g. compaction summaries for AI context)
                 if msg.metadata and msg.metadata.get("hidden"):
                     continue
-                entry = {"role": msg.role, "content": _history_display_content(msg.content)}
+                entry = {"role": msg.role, "content": _history_display_content(msg.content, msg.metadata)}
                 if msg.metadata:
                     entry["metadata"] = msg.metadata
                 history_dict.append(entry)
@@ -206,7 +208,7 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
                     continue
                 entry = {
                     "role": msg.get("role", ""),
-                    "content": _history_display_content(msg.get("content", "")),
+                    "content": _history_display_content(msg.get("content", ""), msg.get("metadata")),
                 }
                 if msg.get("metadata"):
                     entry["metadata"] = msg["metadata"]

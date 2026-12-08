@@ -18,7 +18,7 @@ assertion core.
 
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -166,6 +166,11 @@ def drive_chat_stream(
     session_id="sess-matrix",
     global_disabled=None,
     session=None,
+    agent_reply=None,
+    context_options=None,
+    memory_command=None,
+    post_tasks=None,
+    prior_mode="chat",
 ):
     """Call the REAL chat_stream route; capture stream_agent_loop kwargs.
 
@@ -178,6 +183,9 @@ def drive_chat_stream(
     fallback_captured = {}
 
     async def _empty_gen():
+        if agent_reply:
+            import json
+            yield "data: " + json.dumps({"delta": agent_reply}) + "\n\n"
         yield "data: [DONE]\n\n"
 
     def fake_agent_loop(*args, **kwargs):
@@ -189,6 +197,8 @@ def drive_chat_stream(
         return _empty_gen()
 
     async def fake_build_ctx(*args, **kwargs):
+        if context_options is not None:
+            context_options.update(kwargs)
         return _make_ctx()
 
     fields = dict(form_fields)
@@ -233,14 +243,14 @@ def drive_chat_stream(
     monkeypatch.setattr(chat_routes, "_is_contextual_web_followup", lambda message, sess: False)
     monkeypatch.setattr(chat_routes, "_ensure_current_request_is_latest_user", lambda messages, current: messages)
     monkeypatch.setattr(chat_routes, "_is_image_generation_session", lambda sess, owner=None: False)
-    monkeypatch.setattr(chat_routes, "get_session_mode", lambda sid: "chat")
+    monkeypatch.setattr(chat_routes, "get_session_mode", lambda sid: prior_mode)
     monkeypatch.setattr(chat_routes, "set_session_mode", lambda sid, mode: None)
     monkeypatch.setattr(chat_routes, "_owner_session_filter", lambda query, user: query)
     monkeypatch.setattr(chat_routes, "SessionLocal", lambda: _DocDB())
     monkeypatch.setattr(chat_routes, "stream_agent_loop", fake_agent_loop)
     monkeypatch.setattr(chat_routes, "stream_llm_with_fallback", fake_fallback)
     monkeypatch.setattr(chat_routes, "save_assistant_response", lambda *a, **k: "msg-1")
-    monkeypatch.setattr(chat_routes, "run_post_response_tasks", lambda *a, **k: None)
+    monkeypatch.setattr(chat_routes, "run_post_response_tasks", post_tasks or (lambda *a, **k: None))
     monkeypatch.setattr(chat_helpers_mod, "effective_user", lambda request: "alice")
     monkeypatch.setattr(chat_helpers_mod, "SessionLocal", lambda: _CountDB(cap_count))
     monkeypatch.setattr(chat_routes, "effective_user", lambda request: "alice")
@@ -252,7 +262,7 @@ def drive_chat_stream(
     async def _no_memory(sess, message, owner=None):
         return None
 
-    chat_handler = SimpleNamespace(handle_memory_command=_no_memory)
+    chat_handler = SimpleNamespace(handle_memory_command=memory_command or _no_memory)
 
     router = chat_routes.setup_chat_routes(
         _FakeSessionManager(session or _FakeSession()),
@@ -273,6 +283,18 @@ def drive_chat_stream(
 
     chunks = asyncio.run(asyncio.wait_for(_run(), timeout=20))
     return captured, fallback_captured, chunks, research_handler
+
+
+def test_agent_max_rounds_setting_is_forwarded(monkeypatch):
+    """The Settings round cap must reach stream_agent_loop.
+
+    The route used to pass max_rounds=0 (unlimited), so the exposed
+    agent_max_rounds setting had no effect.
+    """
+    captured, _, _, _ = drive_chat_stream(
+        monkeypatch, {}, global_disabled=[], session_id="sess-rounds",
+    )
+    assert captured["max_rounds"] == 30
 
 
 # ── Bash toggle matrix (issue #3229 + privilege fallback) ────────────
@@ -489,3 +511,90 @@ def test_stream_daily_cap_429(monkeypatch):
             session_id="sess-g2",
         )
     assert exc.value.status_code == 429
+
+
+# ── Plan mode (real /plan toggle, not a client-only illusion) ────────
+
+def test_plan_mode_form_enables_readonly_allowlist(monkeypatch):
+    captured, _, _, _ = drive_chat_stream(
+        monkeypatch, {"plan_mode": "true", "allow_bash": "true"},
+        privs={"can_use_bash": True}, session_id="sess-plan1",
+    )
+    assert captured, "agent loop was not reached"
+    assert captured["plan_mode"] is True
+    assert "bash" in captured["disabled_tools"]
+    assert captured["approved_plan"] is None
+
+
+def test_plan_mode_json_body_is_parsed(monkeypatch):
+    captured, _, _, _ = drive_chat_stream(
+        monkeypatch, {},
+        json_body={"plan_mode": True},
+        session_id="sess-plan2",
+    )
+    assert captured, "agent loop was not reached"
+    assert captured["plan_mode"] is True
+
+
+def test_plan_mode_suppresses_research(monkeypatch):
+    _, _, _, research_handler = drive_chat_stream(
+        monkeypatch, {"plan_mode": "true", "use_research": "true"},
+        privs={"can_use_research": True}, session_id="sess-plan3",
+    )
+    research_handler.start_research.assert_not_called()
+
+
+def test_plan_proposal_blocks_inline_and_background_writes(monkeypatch):
+    memory_command = AsyncMock()
+    post_tasks = MagicMock()
+    captured, _, _, _ = drive_chat_stream(
+        monkeypatch, {"message": "remember: test", "plan_mode": "true"},
+        agent_reply="- [ ] inspect", memory_command=memory_command, post_tasks=post_tasks,
+    )
+    assert captured["plan_mode"]
+    memory_command.assert_not_awaited()
+    post_tasks.assert_called_once()
+    assert post_tasks.call_args.kwargs["allow_background_extraction"] is False
+
+
+def test_explicit_agent_workflow_overrides_pending_research(monkeypatch):
+    captured, _, _, research_handler = drive_chat_stream(
+        monkeypatch, {"use_research": "false", "mode": "agent"}, prior_mode="research_pending",
+    )
+    assert captured
+    research_handler.start_research.assert_not_called()
+
+
+def test_approved_plan_is_forwarded_for_one_execution_turn(monkeypatch):
+    captured, _, _, _ = drive_chat_stream(
+        monkeypatch, {"approved_plan": "- [ ] add test\n- [ ] run it"},
+        session_id="sess-plan4",
+    )
+    assert captured, "agent loop was not reached"
+    assert captured["approved_plan"] == "- [ ] add test\n- [ ] run it"
+    assert captured["plan_mode"] is False
+
+
+def test_approved_plan_is_ignored_while_plan_mode_is_on(monkeypatch):
+    captured, _, _, _ = drive_chat_stream(
+        monkeypatch, {"plan_mode": "true", "approved_plan": "- [ ] should not run"},
+        session_id="sess-plan5",
+    )
+    assert captured, "agent loop was not reached"
+    assert captured["plan_mode"] is True
+    assert captured["approved_plan"] is None
+
+@pytest.mark.parametrize("fields, privileges, global_denials", [
+    ({"incognito": "true"}, {}, []),
+    ({}, {"can_manage_memory": False}, []),
+    ({}, {}, ["manage_skills"]),
+])
+def test_plan_preserves_independent_reader_denials(monkeypatch, fields, privileges, global_denials):
+    options = {}
+    captured, *_ = drive_chat_stream(
+        monkeypatch, {**fields, "plan_mode": "true"}, privs=privileges,
+        global_disabled=global_denials, context_options=options,
+    )
+    assert "skill" in captured["disabled_tools"]
+    assert options["allow_tool_preprocessing"]
+    assert not options["allow_document_creation"]

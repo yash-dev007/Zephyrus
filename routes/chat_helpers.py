@@ -422,6 +422,7 @@ async def preprocess(
     chat_handler, message, att_ids, sess,
     auto_opened_docs: Optional[list] = None,
     allow_tool_preprocessing: bool = True,
+    allow_document_creation: bool = True,
 ) -> PreprocessedMessage:
     """Run chat_handler.preprocess_message and wrap the result."""
     enhanced, user_content, text_ctx, yt_transcripts, att_meta = (
@@ -431,6 +432,7 @@ async def preprocess(
             sess,
             auto_opened_docs=auto_opened_docs,
             allow_tool_preprocessing=allow_tool_preprocessing,
+            allow_document_creation=allow_document_creation,
         )
     )
     return PreprocessedMessage(
@@ -498,14 +500,16 @@ def build_uploaded_file_manifest(att_ids: list, upload_handler, owner: Optional[
     return manifest
 
 
-def add_user_message(sess, chat_handler, preprocessed: PreprocessedMessage, incognito: bool = False):
+def add_user_message(sess, chat_handler, preprocessed: PreprocessedMessage, incognito: bool = False, display_command: str = ""):
     """Add user message to session history and update session name.
     In incognito mode, still add to in-memory history (for conversation context)
     but skip session name update (which would persist)."""
     user_meta = {"attachments": preprocessed.attachment_meta} if preprocessed.attachment_meta else None
+    if display_command:
+        user_meta = {**(user_meta or {}), "display_command": display_command}
     sess.add_message(ChatMessage("user", preprocessed.user_content, metadata=user_meta))
     if not incognito:
-        chat_handler.update_session_name_if_needed(sess, preprocessed.text_for_context)
+        chat_handler.update_session_name_if_needed(sess, display_command or preprocessed.text_for_context)
 
 
 def fire_message_event(request, webhook_manager, session_id: str, sess, message: str, compare_mode: bool = False):
@@ -715,6 +719,8 @@ async def build_chat_context(
     use_enhanced_message: bool = False,
     agent_mode: bool = False,
     allow_tool_preprocessing: bool = True,
+    allow_document_creation: bool = True,
+    display_command: str = "",
 ) -> ChatContext:
     """Build the full context (preface + messages) for an LLM call.
 
@@ -733,10 +739,11 @@ async def build_chat_context(
         chat_handler, message, att_ids or [], sess,
         auto_opened_docs=auto_opened_docs,
         allow_tool_preprocessing=allow_tool_preprocessing,
+        allow_document_creation=allow_document_creation,
     )
 
     # Add user message to history
-    add_user_message(sess, chat_handler, preprocessed, incognito=incognito)
+    add_user_message(sess, chat_handler, preprocessed, incognito=incognito, display_command=display_command)
 
     # Fire events
     if not incognito:
@@ -755,15 +762,8 @@ async def build_chat_context(
 
     # Memory enabled?
     mem_enabled = not incognito and not no_memory and uprefs.get("memory_enabled", True)
-    # Skills injection respects its own enable toggle (mirrors memory_enabled).
-    # When off, the "Available skills" index is not added to the prompt.
-    skills_enabled = not incognito and uprefs.get("skills_enabled", True)
-    if not allow_tool_preprocessing:
+    if not allow_tool_preprocessing or casual_low_signal:
         mem_enabled = False
-        skills_enabled = False
-    if casual_low_signal:
-        mem_enabled = False
-        skills_enabled = False
     logger.debug(
         "Memory enabled=%s for user=%s (incognito=%s, no_memory=%s, pref=%s)",
         mem_enabled, user, incognito, no_memory, uprefs.get("memory_enabled", "NOT_SET"),
@@ -800,7 +800,6 @@ async def build_chat_context(
         character_name=preset.character_name,
         agent_mode=agent_mode,
         incognito=incognito,
-        use_skills=skills_enabled,
     )
     if use_rag is not None or is_research_spinoff or casual_low_signal:
         _preface_kwargs["use_rag"] = use_rag_val

@@ -3738,24 +3738,8 @@ body.bg-pattern-perlin-flow {
     .overflow-menu-item.active .overflow-active-dot {
       display: block;
     }
-    .attach-strip {
-      display: flex;
-      gap: 6px;
-      flex-wrap: wrap;
-      margin: 0 0 8px;
-      min-height: 0;
-    }
-    .attach-strip:empty {
-      display: none;
-    }
-    .attach-strip { 
-      display: flex; 
-      gap: 6px; 
-      flex-wrap: wrap; 
-      margin: 6px 0 0; 
-      min-height: 32px;
-      padding: 2px;
-    }
+    /* .attach-strip geometry lives in one place (see the attachment strip
+       block near the composer rules) so mobile and desktop can't drift. */
     .attachment-placeholder {
       display: flex;
       align-items: center;
@@ -8571,21 +8555,27 @@ button.hamburger {
   border-radius: 2px;
 }
 
-/* Attachment strip — centered + max-width to match the chat-input-bar below,
-   otherwise the chip floats flush-left while the input is centered (visible on
-   desktop where the chat area is wider than 800px). */
+/* Attachment strip — mirrors the composer's width, centering and gutters so
+   the chips line up with the input's edges instead of floating flush-left on
+   desktop (the composer is narrower than the chat area). */
 .attach-strip {
   display: flex;
-  gap: 6px;
+  align-items: center;
+  gap: 8px;
   flex-wrap: wrap;
-  padding: 2px 8px;
-  max-width: 800px;
-  width: 100%;
-  margin-left: auto;
-  margin-right: auto;
+  padding: 0;
+  width: calc(100% - 52px);
+  max-width: 760px;
+  margin: 0 auto 10px;
   box-sizing: border-box;
 }
 .attach-strip:empty { display: none; }
+@media (max-width: 900px) {
+  .attach-strip { width: calc(100% - 36px); }
+}
+@media (max-width: 560px) {
+  .attach-strip { width: calc(100% - 20px); }
+}
 
 /* Upload-in-progress feedback: the message bubble shows immediately, so while
    the files are still uploading we put a whirlpool ON each attachment chip and
@@ -8607,23 +8597,45 @@ button.hamburger {
   z-index: 3;
 }
 
+/* Attachment chip — one geometry for every file type: 40px tall, 10px radius,
+   raised surface + hairline. The remove control is a quiet ghost icon that
+   warms to danger red on hover; nothing is filled with the near-white accent,
+   which is what made the old image badge read as a white disc on black. */
 .thumb {
-  border: 1px solid var(--border);
-  background: color-mix(in srgb, var(--fg) 11%, transparent);
-  padding: 3px 6px;
+  --thumb-h: 40px;
+  height: var(--thumb-h);
+  border: 1px solid var(--line, var(--border));
+  background: var(--surface-2);
+  color: var(--fg);
+  padding: 0 4px 0 10px;
   font-size: var(--text-sm);
   display: flex;
-  gap: 6px;
+  gap: 8px;
   align-items: center;
-  border-radius: 4px;
-  transition: all 0.2s ease;
-  max-width: 180px;
+  border-radius: 10px;
+  transition: background var(--dur-fast) var(--ease-out),
+              border-color var(--dur-fast) var(--ease-out);
+  max-width: 220px;
+  box-sizing: border-box;
+}
+.thumb-file-icon {
+  display: inline-flex;
+  flex: none;
+  color: var(--fg-subtle);
+}
+.thumb-file-icon svg { display: block; }
+.thumb-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }
 .thumb-img {
-  max-width: 60px;
-  max-height: 40px;
-  border-radius: 3px;
+  width: 100%;
+  height: 100%;
+  border-radius: 9px;
   object-fit: cover;
+  display: block;
 }
 .attach-image-preview {
   margin: 4px 0;
@@ -8633,44 +8645,59 @@ button.hamburger {
   /* Same border as the chat bubbles. */
   border: 1px solid var(--bubble-border, var(--border));
 }
-/* Image chips: image fills the chip, X overlays as a corner accent badge.
-   Same on desktop and mobile — doc/text chips keep the beside-X layout. */
+/* Image chips: the thumbnail fills a square chip and the remove control sits
+   on the corner as a dark glass badge — same language as the doc chips, just
+   overlaid so the picture stays the hero. */
 .thumb.thumb-image {
   position: relative;
+  width: var(--thumb-h);
   padding: 0;
+  overflow: visible;
 }
-.thumb.thumb-image .thumb-img {
-  max-height: 56px;
-  display: block;
+.thumb-x {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  min-width: 22px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--fg-subtle);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-out),
+              color var(--dur-fast) var(--ease-out),
+              border-color var(--dur-fast) var(--ease-out);
 }
-.thumb.thumb-image button {
+.thumb-x svg { display: block; }
+.thumb-x:hover {
+  background: color-mix(in srgb, var(--danger) 16%, transparent);
+  color: var(--danger);
+}
+.thumb-x:focus-visible {
+  outline: 2px solid var(--accent-ink);
+  outline-offset: 1px;
+}
+.thumb.thumb-image .thumb-x {
   position: absolute;
-  /* Sit on the top-right corner edge as an accent badge. */
   top: -7px;
   right: -7px;
-  width: 24px;
-  height: 24px;
-  min-width: 0;
-  padding: 0;
-  border: 2px solid var(--bg);
-  border-radius: 50%;
-  background: var(--accent-primary, var(--red));
-  color: var(--bg);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: var(--text-lg);
-  line-height: 1;
+  width: 20px;
+  height: 20px;
+  min-width: 20px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-4);
+  color: var(--fg);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.65);
   z-index: 3;
-  transition: transform 0.12s ease, filter 0.12s ease, box-shadow 0.12s ease;
 }
-.thumb.thumb-image button:hover {
-  transform: scale(1.12);
-  filter: brightness(1.12);
-  var(--shadow-md)
-}
-.thumb.thumb-image button:active {
-  transform: scale(0.96);
+.thumb.thumb-image .thumb-x:hover {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #fff;
 }
 
 .attach-crop-overlay {
@@ -8765,73 +8792,42 @@ button.hamburger {
   border-color: var(--accent-ink, var(--red));
 }
 @media (max-width: 768px) {
-  /* Collapsed "N files" badge: use the same corner-X accent badge as image thumbs. */
+  /* Bigger remove targets on touch; the image badge keeps its corner perch. */
+  .thumb-x {
+    width: 26px;
+    height: 26px;
+    min-width: 26px;
+  }
+  .thumb.thumb-image .thumb-x {
+    width: 22px;
+    height: 22px;
+    min-width: 22px;
+    top: -8px;
+    right: -8px;
+  }
   .thumb-collapsed { position: relative; }
-  .thumb-collapsed .thumb-collapsed-x {
-    position: absolute;
-    top: -7px;
-    right: -7px;
-    width: 24px;
-    height: 24px;
-    min-width: 0;
-    padding: 0;
-    border: 2px solid var(--bg);
-    border-radius: 50%;
-    background: var(--accent-primary, var(--red));
-    color: var(--bg);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-size: var(--text-lg);
-    line-height: 1;
-    z-index: 3;
-    opacity: 1;
-  }
-  /* Bigger remove-X tap target for non-image (doc/text) chips on mobile too. */
-  .thumb button {
-    height: 28px;
-    min-width: 28px;
-    font-size: var(--text-lg);
-  }
 }
-.thumb span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .thumb:hover {
-  background: color-mix(in srgb, var(--fg) 16%, transparent);
-  border-color: var(--fg);
-}
-
-.thumb button {
-  height: 24px;
-  padding: 0 7px;
-  font-size: var(--text-base);
-  border-radius: 4px;
-  color: var(--accent-primary, var(--red));
+  background: var(--surface-3);
+  border-color: var(--line-strong, var(--border));
 }
 
 .thumb-collapsed {
   cursor: pointer;
-  color: var(--accent-ink);
-  border-color: var(--accent-ink);
-  background: color-mix(in srgb, var(--accent-ink) 10%, transparent);
-  font-weight: 600;
+  color: var(--fg);
+  background: var(--surface-2);
+  border-color: var(--line, var(--border));
+  font-weight: 500;
   gap: 8px;
-  border-radius: 999px;   /* pill — rounder than the square file chips */
+  border-radius: 10px;
   padding-left: 12px;
 }
 .thumb-collapsed:hover {
-  background: color-mix(in srgb, var(--accent-ink) 20%, transparent);
+  background: var(--surface-3);
+  border-color: var(--line-strong, var(--border));
 }
 .thumb-collapsed-label { white-space: nowrap; }
-.thumb-collapsed-x {
-  height: 24px; padding: 0 7px; font-size: var(--text-base); border-radius: 4px;
-  color: var(--accent-primary, var(--red));
-  background: none; border: none; cursor: pointer; opacity: 0.6;
-}
+.thumb-collapsed-x { opacity: 0.75; }
 .thumb-collapsed-x:hover { opacity: 1; }
 
 /* Recording indicator */

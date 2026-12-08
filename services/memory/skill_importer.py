@@ -1,11 +1,28 @@
-"""Import SKILL.md bundles from public GitHub (or skills.sh → GitHub) URLs."""
+"""Import SKILL.md bundles from public GitHub (or skills.sh → GitHub) URLs.
+
+The module is split into four small layers so each can evolve independently:
+
+1. **Validation** — path and URL hardening (``_safe_relpath``,
+   ``_assert_github_url``, ``_require_safe_url``).
+2. **Transport** — the only place that talks HTTP (``_fetch_bytes``,
+   ``_fetch_text``, ``_list_github_dir``).
+3. **Parsing** — turn a user-supplied URL into a :class:`ResolvedSource`
+   (``parse_skill_source``) and build the URLs used to fetch a bundle.
+4. **Assembly** — decide which files make up a bundle
+   (``fetch_skill_bundle``, ``pick_skill_md``).
+
+Keeping transport isolated makes it easy to swap in a shared client, add
+retries, or stub the network in tests without touching parsing logic.
+"""
 from __future__ import annotations
 
 import logging
 import os
 import re
+import time
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
+from typing import Iterator, Mapping, Optional
 from urllib.parse import quote, urlparse
 
 import httpx
@@ -14,19 +31,54 @@ from src.url_safety import check_outbound_url
 
 logger = logging.getLogger(__name__)
 
+__all__ = [
+    "ResolvedSource",
+    "SkillImportError",
+    "parse_skill_source",
+    "fetch_skill_bundle",
+    "pick_skill_md",
+    "default_category_from_source",
+]
+
+# ── Limits ────────────────────────────────────────────────────────────────
 MAX_FILES = 64
 MAX_TOTAL_BYTES = 2_000_000
 MAX_FILE_BYTES = 400_000
+MAX_DEPTH = 4
+
 ALLOWED_SUFFIXES = (
     ".md", ".txt", ".json", ".yaml", ".yml", ".py", ".sh", ".toml",
     ".js", ".ts", ".css", ".html", ".xml", ".csv",
 )
 TEXT_NAMES = {"skill.md", "license", "license.md", "readme.md"}
+
 _GITHUB_HOSTS = frozenset({
     "github.com", "www.github.com", "api.github.com", "raw.githubusercontent.com",
 })
+_GITHUB_ACCEPT = {"Accept": "application/vnd.github+json"}
+_WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
+
+# Transient GitHub failures are retried with linear backoff. 403 (including
+# rate limits) and 404 are terminal: retrying them only burns the quota.
+RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
+MAX_RETRIES = 3
+RETRY_BACKOFF_SECONDS = 0.5
 
 
+# ── Errors & models ───────────────────────────────────────────────────────
+class SkillImportError(ValueError):
+    """Raised when a skill URL cannot be imported safely."""
+
+
+@dataclass
+class ResolvedSource:
+    owner: str
+    repo: str
+    ref: str
+    path: str  # directory or file path inside repo (no leading slash)
+
+
+# ── Validation ────────────────────────────────────────────────────────────
 def _github_host(url: str) -> str:
     return (urlparse(str(url)).hostname or "").lower()
 
@@ -39,24 +91,30 @@ def _assert_github_url(url: str, *, context: str = "URL") -> None:
         )
 
 
-@dataclass
-class ResolvedSource:
-    owner: str
-    repo: str
-    ref: str
-    path: str  # directory or file path inside repo (no leading slash)
-
-
-class SkillImportError(ValueError):
-    pass
+def _require_safe_url(url: str) -> None:
+    ok, reason = check_outbound_url(url)
+    if not ok:
+        raise SkillImportError(reason)
 
 
 def _safe_relpath(rel: str) -> str:
-    rel = (rel or "").replace("\\", "/").strip().lstrip("/")
-    if not rel or rel.startswith("..") or "/../" in f"/{rel}/":
+    """Return a normalized relative path, rejecting anything that escapes it."""
+    raw = (rel or "").replace("\\", "/").strip()
+    # Reject absolute paths and Windows drive/UNC prefixes BEFORE stripping the
+    # leading slash. os.path.join() treats "C:/x" (and "C:x") as absolute on
+    # Windows, so a malicious bundle entry could otherwise write outside the
+    # skill directory. The explicit drive-letter check also covers POSIX, where
+    # splitdrive() does not recognize "C:".
+    if (
+        os.path.isabs(raw)
+        or raw.startswith("/")
+        or os.path.splitdrive(raw)[0]
+        or _WINDOWS_DRIVE_RE.match(raw)
+    ):
         raise SkillImportError(f"unsafe path: {rel!r}")
-    parts = [p for p in rel.split("/") if p and p != "."]
-    if any(p == ".." for p in parts):
+
+    parts = [p for p in raw.split("/") if p and p != "."]
+    if not raw or raw.startswith("..") or any(p == ".." for p in parts):
         raise SkillImportError(f"unsafe path: {rel!r}")
     return "/".join(parts)
 
@@ -65,79 +123,20 @@ def _is_text_file(name: str) -> bool:
     low = name.lower()
     if low in TEXT_NAMES:
         return True
-    return any(low.endswith(s) for s in ALLOWED_SUFFIXES)
+    return any(low.endswith(suffix) for suffix in ALLOWED_SUFFIXES)
 
 
-def parse_skill_source(url: str) -> ResolvedSource:
-    """Normalize skills.sh / GitHub web URLs into owner/repo/ref/path."""
-    raw = (url or "").strip()
-    if not raw:
-        raise SkillImportError("URL is required")
-
-    # skills.sh often links to GitHub; try to unwrap ?url= or redirect target later.
-    if "skills.sh" in raw and "github.com" not in raw:
-        ok, reason = check_outbound_url(raw)
-        if not ok:
-            raise SkillImportError(reason)
-        with httpx.Client(follow_redirects=True, timeout=20.0) as client:
-            r = client.get(raw)
-            if r.status_code >= 400:
-                raise _github_response_error(r)
-            final = str(r.url)
-            _assert_github_url(final, context="redirect target")
-            # Page may embed a github link; prefer final URL if redirected.
-            if "github.com" in final:
-                raw = final
-            else:
-                m = re.search(r"https?://github\.com/[^\s\"')]+", r.text or "")
-                if m:
-                    raw = m.group(0).rstrip(".,)")
-
-    parsed = urlparse(raw)
-    host = _github_host(raw)
-    if host not in _GITHUB_HOSTS:
-        raise SkillImportError(
-            "Only GitHub URLs are supported (https://github.com/... or raw.githubusercontent.com/...)"
-        )
-
-    if host == "raw.githubusercontent.com":
-        # /owner/repo/ref/path/to/file
-        bits = [p for p in parsed.path.split("/") if p]
-        if len(bits) < 4:
-            raise SkillImportError("Invalid raw GitHub URL")
-        owner, repo, ref = bits[0], bits[1], bits[2]
-        path = "/".join(bits[3:])
-        return ResolvedSource(owner=owner, repo=repo, ref=ref, path=path)
-
-    bits = [p for p in parsed.path.split("/") if p]
-    if len(bits) < 2:
-        raise SkillImportError("Invalid GitHub URL")
-    owner, repo = bits[0], bits[1]
-    ref = "main"
-    path = ""
-
-    if len(bits) >= 4 and bits[2] in ("tree", "blob"):
-        ref = bits[3]
-        path = "/".join(bits[4:])
-    elif len(bits) == 2:
-        path = ""
-    else:
-        raise SkillImportError("GitHub URL must include /tree/<branch>/... or /blob/<branch>/...")
-
-    return ResolvedSource(owner=owner, repo=repo, ref=ref, path=path)
+# ── Transport ─────────────────────────────────────────────────────────────
+@contextmanager
+def _http_client(timeout: float = 30.0) -> Iterator[httpx.Client]:
+    """Single place that constructs the outbound HTTP client."""
+    with httpx.Client(follow_redirects=True, timeout=timeout) as client:
+        yield client
 
 
-def _raw_url(src: ResolvedSource, rel_path: str) -> str:
-    rel = _safe_relpath(rel_path)
-    return f"https://raw.githubusercontent.com/{src.owner}/{src.repo}/{quote(src.ref, safe='')}/{quote(rel, safe='/')}"
-
-
-def _api_contents_url(src: ResolvedSource, rel_path: str = "") -> str:
-    rel = _safe_relpath(rel_path) if rel_path else ""
-    base = f"https://api.github.com/repos/{src.owner}/{src.repo}/contents"
-    if rel:
-        base += f"/{quote(rel, safe='/')}"
-    return f"{base}?ref={quote(src.ref, safe='')}"
+def _raise_for_github_status(response: httpx.Response) -> None:
+    if response.status_code >= 400:
+        raise _github_response_error(response)
 
 
 def _github_response_error(response: httpx.Response) -> SkillImportError:
@@ -164,115 +163,274 @@ def _github_response_error(response: httpx.Response) -> SkillImportError:
     return SkillImportError(f"GitHub request failed ({status})")
 
 
+def _github_get(url: str, *, timeout: float = 30.0) -> httpx.Response:
+    """GET a GitHub URL with SSRF checks, redirect pinning, and bounded retries."""
+    _require_safe_url(url)
+    last_error: Optional[Exception] = None
+    for attempt in range(1, MAX_RETRIES + 1):
+        try:
+            with _http_client(timeout=timeout) as client:
+                response = client.get(url, headers=_GITHUB_ACCEPT)
+        except httpx.HTTPError as exc:
+            last_error = exc
+            if attempt >= MAX_RETRIES:
+                raise SkillImportError(f"GitHub request failed: {exc}") from exc
+            time.sleep(RETRY_BACKOFF_SECONDS * attempt)
+            continue
+
+        if response.status_code in RETRY_STATUSES and attempt < MAX_RETRIES:
+            time.sleep(RETRY_BACKOFF_SECONDS * attempt)
+            continue
+
+        _raise_for_github_status(response)
+        _assert_github_url(str(response.url), context="redirect target")
+        return response
+
+    raise SkillImportError(f"GitHub request failed: {last_error}")
+
+
 def _fetch_bytes(url: str) -> bytes:
-    ok, reason = check_outbound_url(url)
-    if not ok:
-        raise SkillImportError(reason)
-    with httpx.Client(follow_redirects=True, timeout=30.0) as client:
-        r = client.get(url, headers={"Accept": "application/vnd.github+json"})
-        if r.status_code >= 400:
-            raise _github_response_error(r)
-        _assert_github_url(str(r.url), context="redirect target")
-        if len(r.content) > MAX_FILE_BYTES:
-            raise SkillImportError(f"file too large: {url}")
-        return r.content
+    response = _github_get(url)
+    if len(response.content) > MAX_FILE_BYTES:
+        raise SkillImportError(f"file too large: {url}")
+    return response.content
 
 
 def _fetch_text(url: str) -> str:
     data = _fetch_bytes(url)
     try:
         return data.decode("utf-8")
-    except UnicodeDecodeError as e:
-        raise SkillImportError(f"non-text file: {url}") from e
+    except UnicodeDecodeError as exc:
+        raise SkillImportError(f"non-text file: {url}") from exc
 
 
-def _list_github_dir(src: ResolvedSource, rel_dir: str, out: Dict[str, str], *, depth: int = 0) -> None:
-    if depth > 4 or len(out) >= MAX_FILES:
+# ── Parsing & URL builders ────────────────────────────────────────────────
+def parse_skill_source(url: str) -> ResolvedSource:
+    """Normalize skills.sh / GitHub web URLs into owner/repo/ref/path."""
+    return _parse_github_url(_resolve_skills_sh(url))
+
+
+def _resolve_skills_sh(url: str) -> str:
+    """Follow a skills.sh page to the GitHub URL it points at, if needed."""
+    raw = (url or "").strip()
+    if not raw:
+        raise SkillImportError("URL is required")
+    if "skills.sh" not in raw or "github.com" in raw:
+        return raw
+
+    _require_safe_url(raw)
+    with _http_client(timeout=20.0) as client:
+        response = client.get(raw)
+        _raise_for_github_status(response)
+        final = str(response.url)
+        _assert_github_url(final, context="redirect target")
+        if "github.com" in final:
+            return final
+        match = re.search(r"https?://github\.com/[^\s\"')]+", response.text or "")
+        if match:
+            return match.group(0).rstrip(".,)")
+    return raw
+
+
+def _parse_github_url(raw: str) -> ResolvedSource:
+    parsed = urlparse(raw)
+    host = _github_host(raw)
+    if host not in _GITHUB_HOSTS:
+        raise SkillImportError(
+            "Only GitHub URLs are supported (https://github.com/... or raw.githubusercontent.com/...)"
+        )
+
+    bits = [part for part in parsed.path.split("/") if part]
+
+    if host == "raw.githubusercontent.com":
+        # /owner/repo/ref/path/to/file
+        if len(bits) < 4:
+            raise SkillImportError("Invalid raw GitHub URL")
+        return ResolvedSource(
+            owner=bits[0], repo=bits[1], ref=bits[2], path="/".join(bits[3:])
+        )
+
+    if len(bits) < 2:
+        raise SkillImportError("Invalid GitHub URL")
+    owner, repo = bits[0], bits[1]
+
+    if len(bits) >= 4 and bits[2] in ("tree", "blob"):
+        return ResolvedSource(
+            owner=owner, repo=repo, ref=bits[3], path="/".join(bits[4:])
+        )
+    if len(bits) == 2:
+        return ResolvedSource(owner=owner, repo=repo, ref="main", path="")
+    raise SkillImportError(
+        "GitHub URL must include /tree/<branch>/... or /blob/<branch>/..."
+    )
+
+
+def _raw_url(src: ResolvedSource, rel_path: str) -> str:
+    rel = _safe_relpath(rel_path)
+    return (
+        f"https://raw.githubusercontent.com/{src.owner}/{src.repo}/"
+        f"{quote(src.ref, safe='')}/{quote(rel, safe='/')}"
+    )
+
+
+def _api_contents_url(src: ResolvedSource, rel_path: str = "") -> str:
+    rel = _safe_relpath(rel_path) if rel_path else ""
+    base = f"https://api.github.com/repos/{src.owner}/{src.repo}/contents"
+    if rel:
+        base += f"/{quote(rel, safe='/')}"
+    return f"{base}?ref={quote(src.ref, safe='')}"
+
+
+# ── Bundle assembly ───────────────────────────────────────────────────────
+def _total_bytes(files: Mapping[str, str]) -> int:
+    return sum(len(value.encode("utf-8")) for value in files.values())
+
+
+def _has_skill_md(files: Mapping[str, str]) -> bool:
+    return any(path.lower().endswith("skill.md") for path in files)
+
+
+def _list_github_dir(
+    src: ResolvedSource,
+    rel_dir: str,
+    out: dict[str, str],
+    *,
+    depth: int = 0,
+) -> None:
+    """Recursively collect text files from a GitHub directory into ``out``."""
+    if depth > MAX_DEPTH or len(out) >= MAX_FILES:
         return
+
     url = _api_contents_url(src, rel_dir)
-    ok, reason = check_outbound_url(url)
-    if not ok:
-        raise SkillImportError(reason)
-    with httpx.Client(follow_redirects=True, timeout=30.0) as client:
-        r = client.get(url, headers={"Accept": "application/vnd.github+json"})
-        if r.status_code >= 400:
-            raise _github_response_error(r)
-        _assert_github_url(str(r.url), context="redirect target")
-        entries = r.json()
+    entries = _github_get(url).json()
+
     if not isinstance(entries, list):
         raise SkillImportError("expected a directory on GitHub")
-    total = sum(len(v.encode("utf-8")) for v in out.values())
-    for ent in entries:
+
+    total = _total_bytes(out)
+    for entry in entries:
         if len(out) >= MAX_FILES or total >= MAX_TOTAL_BYTES:
             break
-        if not isinstance(ent, dict):
+        if not isinstance(entry, dict):
             continue
-        name = ent.get("name") or ""
-        ent_type = ent.get("type")
+
+        name = entry.get("name") or ""
+        if not name:
+            continue
+        entry_type = entry.get("type")
         rel = _safe_relpath(f"{rel_dir}/{name}" if rel_dir else name)
-        if ent_type == "dir":
+
+        if entry_type == "dir":
             _list_github_dir(src, rel, out, depth=depth + 1)
-            total = sum(len(v.encode("utf-8")) for v in out.values())
+            total = _total_bytes(out)
             continue
-        if ent_type != "file" or not _is_text_file(name):
+
+        if entry_type != "file" or not _is_text_file(name):
             continue
-        dl = ent.get("download_url")
-        if not dl:
+
+        download_url = entry.get("download_url")
+        if not download_url:
             continue
-        _assert_github_url(dl, context="download URL")
-        text = _fetch_text(dl)
+        _assert_github_url(download_url, context="download URL")
+
+        text = _fetch_text(download_url)
         total += len(text.encode("utf-8"))
         if total > MAX_TOTAL_BYTES:
             raise SkillImportError("skill bundle exceeds size limit")
         out[rel] = text
 
 
-def fetch_skill_bundle(url: str) -> Tuple[Dict[str, str], ResolvedSource]:
-    """Download SKILL.md and sibling text assets. Returns relative_path → content."""
-    src = parse_skill_source(url)
-    files: Dict[str, str] = {}
+def _try_fetch_text(url: str) -> Optional[str]:
+    try:
+        return _fetch_text(url)
+    except (SkillImportError, httpx.HTTPError) as exc:
+        logger.debug("skill import: fetch failed for %s: %s", url, exc)
+        return None
 
-    path = _safe_relpath(src.path) if src.path else ""
-    if path.lower().endswith("skill.md"):
-        files[path] = _fetch_text(_raw_url(src, path))
-        parent = "/".join(path.split("/")[:-1])
-        if parent:
-            try:
-                _list_github_dir(src, parent, files)
-            except SkillImportError:
-                pass
-        return files, src
 
-    if path:
-        try:
-            _fetch_text(_raw_url(src, f"{path}/SKILL.md"))
-            _list_github_dir(src, path, files)
-            return files, src
-        except Exception:
-            pass
-        try:
-            text = _fetch_text(_raw_url(src, path))
-            if path.lower().endswith(".md"):
-                files[path] = text
-                return files, src
-        except Exception:
-            pass
+def _try_list_dir(src: ResolvedSource, rel_dir: str, files: dict[str, str]) -> None:
+    try:
+        _list_github_dir(src, rel_dir, files)
+    except (SkillImportError, httpx.HTTPError) as exc:
+        logger.debug("skill import: listing failed for %s: %s", rel_dir, exc)
+
+
+def _try_fetch_skill_dir(
+    src: ResolvedSource, path: str, files: dict[str, str]
+) -> bool:
+    """Return True when ``path`` is a skill directory that was fully listed."""
+    if _try_fetch_text(_raw_url(src, f"{path}/SKILL.md")) is None:
+        return False
+    try:
         _list_github_dir(src, path, files)
-    else:
-        _list_github_dir(src, "", files)
+        return True
+    except (SkillImportError, httpx.HTTPError) as exc:
+        logger.debug("skill import: skill dir listing failed for %s: %s", path, exc)
+        return False
 
-    if not any(p.lower().endswith("skill.md") for p in files):
-        # Flat repo root with SKILL.md only
+
+class _BundleResolver:
+    """Resolve the files that make up a skill bundle from a parsed source.
+
+    The URL can point at a ``SKILL.md`` file, a skill directory, or a repo
+    root. Each shape is a small strategy so the fallback order is explicit
+    instead of a nested try/except cascade.
+    """
+
+    def __init__(self, src: ResolvedSource) -> None:
+        self.src = src
+        self.files: dict[str, str] = {}
+
+    def resolve(self) -> dict[str, str]:
+        path = _safe_relpath(self.src.path) if self.src.path else ""
+        if path.lower().endswith("skill.md"):
+            return self._from_skill_file(path)
+        if path:
+            return self._from_path(path)
+        return self._from_root()
+
+    def _from_skill_file(self, path: str) -> dict[str, str]:
+        self.files[path] = _fetch_text(_raw_url(self.src, path))
+        parent = path.rsplit("/", 1)[0] if "/" in path else ""
+        if parent:
+            _try_list_dir(self.src, parent, self.files)
+        return self.files
+
+    def _from_path(self, path: str) -> dict[str, str]:
+        if _try_fetch_skill_dir(self.src, path, self.files):
+            return self.files
+
+        text = _try_fetch_text(_raw_url(self.src, path))
+        if text is not None and path.lower().endswith(".md"):
+            self.files[path] = text
+            return self.files
+
+        _list_github_dir(self.src, path, self.files)
+        return self._ensure_skill_md()
+
+    def _from_root(self) -> dict[str, str]:
+        _list_github_dir(self.src, "", self.files)
+        return self._ensure_skill_md()
+
+    def _ensure_skill_md(self) -> dict[str, str]:
+        if _has_skill_md(self.files):
+            return self.files
         try:
-            files["SKILL.md"] = _fetch_text(_raw_url(src, "SKILL.md"))
-        except Exception as e:
+            self.files["SKILL.md"] = _fetch_text(_raw_url(self.src, "SKILL.md"))
+        except SkillImportError as exc:
             raise SkillImportError(
                 "No SKILL.md found — link to a skill folder or SKILL.md on GitHub"
-            ) from e
-    return files, src
+            ) from exc
+        return self.files
 
 
-def pick_skill_md(files: Dict[str, str]) -> Tuple[str, str]:
+def fetch_skill_bundle(url: str) -> tuple[dict[str, str], ResolvedSource]:
+    """Download SKILL.md and sibling text assets. Returns relative_path → content."""
+    src = parse_skill_source(url)
+    return _BundleResolver(src).resolve(), src
+
+
+def pick_skill_md(files: Mapping[str, str]) -> tuple[str, str]:
     for rel, content in files.items():
         if rel.lower().endswith("skill.md"):
             return rel, content
@@ -280,4 +438,5 @@ def pick_skill_md(files: Dict[str, str]) -> Tuple[str, str]:
 
 
 def default_category_from_source(src: ResolvedSource) -> str:
+    """Category assigned to imported skills (kept for callers/tests)."""
     return "imported"

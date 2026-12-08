@@ -466,44 +466,36 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
         except Exception as e:
             logger.warning("Failed to rename personal RAG upload owner references %s -> %s: %s", old_username, new_username, e)
 
-        # skills: SKILL.md frontmatter carries owner: <username>; the usage
-        # sidecar (_usage.json) keys entries as owner::skill-name. Both must
-        # be updated or the renamed user's Skills panel goes empty.
+        # Publish new owners before mirroring usage. The account rename has
+        # already committed, so finish the session and token cache updates
+        # below even if a file write fails.
+        skill_sync_failed = False
         try:
             skills_root = Path(SKILLS_DIR)
             if skills_root.is_dir():
-                _owner_re = re.compile(
+                from services.memory.skill_catalog import get_catalog
+                from services.memory.skill_usage import get_usage_store
+
+                owner_line = re.compile(
                     r'(?m)^(owner:\s*)' + re.escape(old_username) + r'\s*$',
                     re.IGNORECASE,
                 )
-                for p in skills_root.rglob("SKILL.md"):
+                for path in skills_root.rglob("SKILL.md"):
                     try:
-                        text = p.read_text(encoding="utf-8")
-                        new_text = _owner_re.sub(r'\g<1>' + new_username, text)
-                        if new_text != text:
-                            atomic_write_text(str(p), new_text)
-                    except Exception as err:
-                        logger.warning("Failed to update skill owner in %s: %s", p, err)
-                usage_path = skills_root / "_usage.json"
-                if usage_path.is_file():
-                    try:
-                        usage = json.loads(usage_path.read_text(encoding="utf-8"))
-                        if isinstance(usage, dict):
-                            new_usage = {}
-                            changed = False
-                            for k, v in usage.items():
-                                owner_part, sep, skill_part = k.partition("::")
-                                if sep and owner_part.lower() == old_username:
-                                    new_usage[new_username + "::" + skill_part] = v
-                                    changed = True
-                                else:
-                                    new_usage[k] = v
-                            if changed:
-                                atomic_write_json(str(usage_path), new_usage)
-                    except Exception as err:
-                        logger.warning("Failed to update skills usage keys %s -> %s: %s", old_username, new_username, err)
-        except Exception as e:
-            logger.warning("Failed to rename skills owner references %s -> %s: %s", old_username, new_username, e)
+                        text = path.read_text(encoding="utf-8")
+                        updated = owner_line.sub(r'\g<1>' + new_username, text)
+                        if updated != text:
+                            atomic_write_text(str(path), updated)
+                    except OSError:
+                        skill_sync_failed = True
+                        logger.exception("Failed to update skill owner in %s", path)
+                get_catalog(str(skills_root.parent)).bump_revision()
+                store = get_usage_store(str(skills_root.parent))
+                store.rename_owner(old_username, new_username)
+                store.mirror_to_json()
+        except Exception:
+            skill_sync_failed = True
+            logger.exception("Failed to synchronize skills after account rename")
 
         # The in-memory session cache (session_manager.sessions) stores each
         # session's owner at load time. Without this patch the renamed user's
@@ -524,6 +516,8 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
         invalidator = getattr(request.app.state, "invalidate_token_cache", None)
         if callable(invalidator):
             invalidator()
+        if skill_sync_failed:
+            raise HTTPException(500, "The account was renamed, but skill synchronization failed. Check the server log.")
         return {"ok": True, "username": new_username, "renamed_self": old_username == user}
 
     @router.put("/users/{username}/admin")

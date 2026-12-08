@@ -6,8 +6,16 @@ from services.memory.skill_importer import (
     SkillImportError,
     _assert_github_url,
     _fetch_bytes,
+    _github_get,
+    _has_skill_md,
+    _is_text_file,
     _list_github_dir,
+    _parse_github_url,
+    _safe_relpath,
+    _total_bytes,
+    fetch_skill_bundle,
     parse_skill_source,
+    pick_skill_md,
 )
 
 
@@ -75,6 +83,29 @@ def test_fetch_bytes_rejects_cross_host_redirect(monkeypatch):
     )
     with pytest.raises(SkillImportError, match="redirect target"):
         _fetch_bytes("https://raw.githubusercontent.com/o/r/main/SKILL.md")
+
+
+@pytest.mark.parametrize("raw", [
+    "C:/Windows/win.ini",
+    "C:evil.txt",
+    "D:/outside/SKILL.md",
+    "/etc/passwd",
+    "\\\\server\\share\\evil.md",
+])
+def test_safe_relpath_rejects_absolute_and_drive_paths(raw):
+    """A bundle entry must stay relative to the skill directory.
+
+    os.path.join() treats a Windows drive path as absolute, so accepting one
+    would let a malicious bundle write outside the skill dir.
+    """
+    with pytest.raises(SkillImportError, match="unsafe path"):
+        _safe_relpath(raw)
+
+
+def test_safe_relpath_accepts_normal_bundle_paths():
+    assert _safe_relpath("references/notes.md") == "references/notes.md"
+    assert _safe_relpath("./templates/a.txt") == "templates/a.txt"
+    assert _safe_relpath("SKILL.md") == "SKILL.md"
 
 
 def test_assert_github_url_allows_api_host():
@@ -176,3 +207,184 @@ def test_fetch_bytes_surfaces_github_error_detail(monkeypatch):
     _mock_httpx_client(monkeypatch, _Resp())
     with pytest.raises(SkillImportError, match="GitHub request failed \\(403\\): Forbidden"):
         _fetch_bytes("https://raw.githubusercontent.com/o/r/main/SKILL.md")
+
+
+# ── Pure helper coverage (no network) ─────────────────────────────────────
+def test_parse_github_url_tree_with_nested_path():
+    src = _parse_github_url(
+        "https://github.com/o/r/tree/main/skills/pdf/references"
+    )
+    assert src == ResolvedSource(
+        owner="o", repo="r", ref="main", path="skills/pdf/references"
+    )
+
+
+def test_parse_github_url_rejects_owner_only():
+    with pytest.raises(SkillImportError, match="Invalid GitHub URL"):
+        _parse_github_url("https://github.com/onlyowner")
+
+
+def test_parse_github_url_rejects_missing_tree_segment():
+    with pytest.raises(SkillImportError, match="tree"):
+        _parse_github_url("https://github.com/o/r/some/path")
+
+
+@pytest.mark.parametrize("name", ["SKILL.md", "license", "README.md", "notes.txt", "a.py"])
+def test_is_text_file_accepts_known_names_and_suffixes(name):
+    assert _is_text_file(name)
+
+
+@pytest.mark.parametrize("name", ["image.png", "archive.zip", "binary.exe"])
+def test_is_text_file_rejects_binaries(name):
+    assert not _is_text_file(name)
+
+
+def test_has_skill_md_is_case_insensitive():
+    assert _has_skill_md({"skills/pdf/skill.MD": "x"})
+    assert not _has_skill_md({"skills/pdf/README.md": "x"})
+
+
+def test_total_bytes_counts_utf8():
+    assert _total_bytes({"a": "é", "b": "abc"}) == len("é".encode("utf-8")) + 3
+
+
+def test_pick_skill_md_returns_matching_entry():
+    rel, content = pick_skill_md({"README.md": "r", "skills/x/SKILL.md": "s"})
+    assert rel == "skills/x/SKILL.md"
+    assert content == "s"
+
+
+def test_pick_skill_md_raises_without_skill_md():
+    with pytest.raises(SkillImportError, match="no SKILL.md"):
+        pick_skill_md({"README.md": "r"})
+
+
+# ── End-to-end bundle resolution (mocked transport) ───────────────────────
+class _RouteResp:
+    def __init__(self, url, status_code=200, content=b"", json_data=None):
+        self.url = url
+        self.status_code = status_code
+        self.content = content
+        self.text = content.decode("utf-8", errors="replace")
+        self._json = json_data
+
+    def json(self):
+        if self._json is None:
+            raise ValueError("no json body")
+        return self._json
+
+
+def _route_client(monkeypatch, routes):
+    """Patch httpx.Client + SSRF check with a URL→response router."""
+    calls = []
+
+    class _Client:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url, headers=None):
+            calls.append(url)
+            if url not in routes:
+                raise AssertionError(f"unexpected URL: {url}")
+            value = routes[url]
+            return value() if callable(value) else value
+
+    monkeypatch.setattr("services.memory.skill_importer.httpx.Client", _Client)
+    monkeypatch.setattr(
+        "services.memory.skill_importer.check_outbound_url",
+        lambda url: (True, ""),
+    )
+    return calls
+
+
+def test_fetch_skill_bundle_directory(monkeypatch):
+    src_url = "https://github.com/o/r/tree/main/skills/pdf"
+    api = "https://api.github.com/repos/o/r/contents/skills/pdf?ref=main"
+    raw_skill = "https://raw.githubusercontent.com/o/r/main/skills/pdf/SKILL.md"
+    raw_notes = "https://raw.githubusercontent.com/o/r/main/skills/pdf/notes.md"
+    routes = {
+        raw_skill: _RouteResp(raw_skill, content=b"# skill\n"),
+        raw_notes: _RouteResp(raw_notes, content=b"notes\n"),
+        api: _RouteResp(api, json_data=[
+            {"name": "SKILL.md", "type": "file", "download_url": raw_skill},
+            {"name": "notes.md", "type": "file", "download_url": raw_notes},
+        ]),
+    }
+    _route_client(monkeypatch, routes)
+
+    files, src = fetch_skill_bundle(src_url)
+
+    assert src.owner == "o" and src.repo == "r" and src.ref == "main"
+    assert files["skills/pdf/SKILL.md"] == "# skill\n"
+    assert files["skills/pdf/notes.md"] == "notes\n"
+
+
+def test_fetch_skill_bundle_single_skill_file(monkeypatch):
+    src_url = "https://github.com/o/r/blob/main/skills/pdf/SKILL.md"
+    raw_skill = "https://raw.githubusercontent.com/o/r/main/skills/pdf/SKILL.md"
+    api_parent = "https://api.github.com/repos/o/r/contents/skills/pdf?ref=main"
+    routes = {
+        raw_skill: _RouteResp(raw_skill, content=b"# skill\n"),
+        api_parent: _RouteResp(api_parent, status_code=404, json_data={"message": "Not Found"}),
+    }
+    _route_client(monkeypatch, routes)
+
+    files, _ = fetch_skill_bundle(src_url)
+
+    assert files == {"skills/pdf/SKILL.md": "# skill\n"}
+
+
+def test_fetch_skill_bundle_repo_root(monkeypatch):
+    src_url = "https://github.com/o/r"
+    api = "https://api.github.com/repos/o/r/contents?ref=main"
+    raw_skill = "https://raw.githubusercontent.com/o/r/main/SKILL.md"
+    routes = {
+        api: _RouteResp(api, json_data=[
+            {"name": "SKILL.md", "type": "file", "download_url": raw_skill},
+        ]),
+        raw_skill: _RouteResp(raw_skill, content=b"# skill\n"),
+    }
+    _route_client(monkeypatch, routes)
+
+    files, _ = fetch_skill_bundle(src_url)
+
+    assert files == {"SKILL.md": "# skill\n"}
+
+
+def test_fetch_skill_bundle_missing_skill_md(monkeypatch):
+    src_url = "https://github.com/o/r"
+    api = "https://api.github.com/repos/o/r/contents?ref=main"
+    raw_readme = "https://raw.githubusercontent.com/o/r/main/README.md"
+    raw_skill = "https://raw.githubusercontent.com/o/r/main/SKILL.md"
+    routes = {
+        api: _RouteResp(api, json_data=[
+            {"name": "README.md", "type": "file", "download_url": raw_readme},
+        ]),
+        raw_readme: _RouteResp(raw_readme, content=b"readme\n"),
+        raw_skill: _RouteResp(raw_skill, status_code=404, json_data={"message": "Not Found"}),
+    }
+    _route_client(monkeypatch, routes)
+
+    with pytest.raises(SkillImportError, match="No SKILL.md"):
+        fetch_skill_bundle(src_url)
+
+
+def test_github_get_retries_transient_status(monkeypatch):
+    url = "https://raw.githubusercontent.com/o/r/main/SKILL.md"
+    responses = [
+        _RouteResp(url, status_code=503, json_data={"message": "unavailable"}),
+        _RouteResp(url, content=b"ok"),
+    ]
+    calls = _route_client(monkeypatch, {url: lambda: responses.pop(0)})
+    monkeypatch.setattr("services.memory.skill_importer.time.sleep", lambda *_: None)
+
+    response = _github_get(url)
+
+    assert response.content == b"ok"
+    assert len(calls) == 2

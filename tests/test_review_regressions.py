@@ -378,7 +378,7 @@ async def test_build_chat_context_incognito_does_not_duplicate_current_user_mess
             character_name=None,
         )
 
-    def fake_add_user_message(sess, chat_handler, preprocessed, incognito=False):
+    def fake_add_user_message(sess, chat_handler, preprocessed, incognito=False, display_command=""):
         sess.messages.append({"role": "user", "content": preprocessed.user_content})
 
     async def fake_maybe_compact(sess, endpoint_url, model, messages, headers, owner=None):
@@ -553,6 +553,9 @@ async def test_app_api_endpoint_discovery_hides_shell_routes(monkeypatch):
     from src.tool_implementations import do_app_api
 
     class FakeResponse:
+        def raise_for_status(self):
+            return None
+
         def json(self):
             return {
                 "paths": {
@@ -596,6 +599,9 @@ async def test_app_api_endpoint_discovery_hides_cookbook_host_control_routes(mon
     from src.tool_implementations import do_app_api
 
     class FakeResponse:
+        def raise_for_status(self):
+            return None
+
         def json(self):
             return {
                 "paths": {

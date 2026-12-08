@@ -45,9 +45,7 @@ def web_search_enabled_for_turn(allow_web_search: object, use_web: object = None
     wins so a stale or conflicting intent path cannot re-enable web tools.
     """
 
-    if is_web_search_explicitly_denied(allow_web_search):
-        return False
-    return tool_toggle_enabled(allow_web_search) or tool_toggle_enabled(use_web)
+    return tool_toggle_enabled(use_web if allow_web_search is None else allow_web_search)
 
 
 _COMMON_TOOL_NAMES = {
@@ -99,6 +97,7 @@ _COMMON_TOOL_NAMES = {
     "send_to_session",
     "serve_model",
     "serve_preset",
+    "skill",
     "stop_served_model",
     "suggest_document",
     "trigger_research",
@@ -139,8 +138,14 @@ class ToolPolicy:
     block_all_tool_calls: bool = False
     disable_mcp: bool = False
 
+    def __post_init__(self) -> None:
+        # A policy remains a snapshot even when constructed with mutable inputs.
+        object.__setattr__(self, "disabled_tools", _tool_name_set(self.disabled_tools))
+        object.__setattr__(self, "hidden_tools", _tool_name_set(self.hidden_tools))
+        object.__setattr__(self, "reasons", MappingProxyType(dict(self.reasons)))
+
     def all_disabled_names(self) -> Set[str]:
-        return set(self.disabled_tools) | set(self.hidden_tools)
+        return set(self.disabled_tools.union(self.hidden_tools))
 
     def blocks(self, tool_name: Optional[str]) -> bool:
         if not tool_name:
@@ -160,7 +165,7 @@ def detect_guide_only_turn(message: object) -> Optional[str]:
 
     if not isinstance(message, str) or not message.strip():
         return None
-    text = re.sub(r"\s+", " ", message.strip())
+    text = " ".join(message.split()).replace("’", "\x27")
     for pattern, reason in _GUIDE_ONLY_PATTERNS:
         if pattern.search(text):
             return reason
@@ -175,15 +180,21 @@ def known_tool_names() -> Set[str]:
         from src.tool_schemas import FUNCTION_TOOL_SCHEMAS
 
         for schema in FUNCTION_TOOL_SCHEMAS:
-            name = (schema.get("function") or {}).get("name") or schema.get("name")
-            if name:
+            if not isinstance(schema, Mapping):
+                continue
+            function = schema.get("function")
+            name = function.get("name") if isinstance(function, Mapping) else None
+            name = name or schema.get("name")
+            if isinstance(name, str) and name:
                 names.add(name)
     except Exception:
         pass
     try:
         from src.agent_loop import TOOL_SECTIONS
 
-        names.update(TOOL_SECTIONS.keys())
+        for key in TOOL_SECTIONS:
+            group = key if isinstance(key, tuple) else (key,)
+            names.update(name for name in group if isinstance(name, str) and name)
     except Exception:
         pass
     try:
@@ -194,6 +205,12 @@ def known_tool_names() -> Set[str]:
     except Exception:
         pass
     return names
+
+
+def _tool_name_set(names: Optional[Iterable[str]]) -> frozenset[str]:
+    if isinstance(names, str):
+        return frozenset((names,)) if names else frozenset()
+    return frozenset(str(name) for name in (names or ()) if name)
 
 
 def build_effective_tool_policy(
@@ -208,27 +225,19 @@ def build_effective_tool_policy(
     delegated to prompt compliance.
     """
 
-    disabled = {str(t) for t in (disabled_tools or []) if t}
-    hidden: Set[str] = set()
-    reasons = {tool: "Tool is disabled for this request." for tool in disabled}
-
+    disabled = _tool_name_set(disabled_tools)
+    reasons = dict.fromkeys(disabled, "Tool is disabled for this request.")
     guide_reason = detect_guide_only_turn(last_user_message)
-    if guide_reason:
-        all_tools = known_tool_names()
-        disabled.update(all_tools)
-        hidden.update(all_tools)
-        reasons.update({tool: f"{guide_reason}." for tool in all_tools})
-        return ToolPolicy(
-            disabled_tools=frozenset(disabled),
-            hidden_tools=frozenset(hidden),
-            reasons=MappingProxyType(dict(reasons)),
-            mode="guide_only",
-            block_all_tool_calls=True,
-            disable_mcp=True,
-        )
+    if not guide_reason:
+        return ToolPolicy(disabled_tools=disabled, reasons=reasons)
 
+    hidden = known_tool_names()
+    reasons.update(dict.fromkeys(hidden, f"{guide_reason}."))
     return ToolPolicy(
-        disabled_tools=frozenset(disabled),
+        disabled_tools=disabled.union(hidden),
         hidden_tools=frozenset(hidden),
-        reasons=MappingProxyType(dict(reasons)),
+        reasons=reasons,
+        mode="guide_only",
+        block_all_tool_calls=True,
+        disable_mcp=True,
     )

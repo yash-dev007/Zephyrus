@@ -1375,7 +1375,15 @@ def setup_session_routes(
         try:
             from src.model_context import get_context_length
             ctx = get_context_length(session.endpoint_url, session.model)
-            return {"context_length": ctx, "model": session.model}
+            # Show the last measured prompt separately from lifetime billing
+            # totals. Slash commands are transcript entries outside LLM context.
+            latest = next(
+                (m for m in reversed(session.history or []) if _message_metadata(m).get("source") != "slash"),
+                None,
+            )
+            metrics = _message_metadata(latest) if _message_role(latest) == "assistant" else {}
+            percent = metrics.get("context_percent") if metrics.get("context_length") == ctx else None
+            return {"context_length": ctx, "model": session.model, "last_prompt_percent": percent}
         except Exception:
             return {"context_length": None}
 

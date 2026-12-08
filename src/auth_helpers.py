@@ -1,8 +1,11 @@
 """Shared auth helpers used by all route files."""
 
+import logging
 import os
 from typing import Optional
-from fastapi import Request, HTTPException
+from fastapi import HTTPException, Request
+
+logger = logging.getLogger(__name__)
 
 
 def get_current_user(request: Request) -> Optional[str]:
@@ -27,7 +30,7 @@ def effective_user(request: Request) -> Optional[str]:
     owner falls back to :func:`get_current_user` (the "api" pseudo-user), so it
     never escalates.
     """
-    if getattr(request.state, "api_token", False):
+    if _is_api_token_request(request):
         owner = getattr(request.state, "api_token_owner", None)
         if owner:
             return owner
@@ -84,30 +87,15 @@ def require_user(request: Request) -> str:
     u = get_current_user(request)
     if u:
         return u
-    # Operator-disabled auth: honor it at the route layer too. Without this,
-    # routes that depend on require_user 401, the front-end fetch wrapper
-    # redirects to /login, and the user sees a login page despite
-    # AUTH_ENABLED=false (issue #622). Docker / reverse-proxy deployments
-    # hit this because requests arrive from a non-loopback client.host, so
-    # the loopback fall-through below never fires.
     if _auth_disabled():
         return ""
-    app = getattr(request, "app", None)
-    app_state = getattr(app, "state", None) if app else None
-    auth_mgr = getattr(app_state, "auth_manager", None) if app_state else None
-    client = getattr(request, "client", None)
-    host = (client.host if client else "") or ""
-    is_loopback = host in ("127.0.0.1", "::1", "localhost")
-    # LOCALHOST_BYPASS=true is the dev-only "I'm on loopback, skip auth"
-    # switch. Mirror the middleware so routes don't 401 the same caller
-    # the middleware just let through.
-    if is_loopback and os.getenv("LOCALHOST_BYPASS", "false").lower() == "true":
-        return ""
-    if auth_mgr is not None and getattr(auth_mgr, "is_configured", False):
-        raise HTTPException(401, "Not authenticated")
-    # Unconfigured / first-run mode: only allow loopback callers.
-    if is_loopback:
-        return ""
+    client = request.client
+    if client and client.host in ("127.0.0.1", "::1", "localhost"):
+        auth_mgr = getattr(request.app.state, "auth_manager", None)
+        if os.getenv("LOCALHOST_BYPASS", "false").lower() == "true":
+            return ""
+        if auth_mgr is None or not auth_mgr.is_configured:
+            return ""
     raise HTTPException(401, "Not authenticated")
 
 
@@ -125,15 +113,15 @@ def require_privilege(request: Request, key: str) -> str:
         return user
     auth_mgr = getattr(request.app.state, "auth_manager", None)
     if auth_mgr is None:
-        return user
+        raise HTTPException(503, "Privilege information unavailable")
     try:
-        privs = auth_mgr.get_privileges(user) or {}
-    except Exception:
-        return user
+        privs = auth_mgr.get_privileges(user)
+    except Exception as exc:
+        logger.exception("Could not load account privileges")
+        raise HTTPException(503, "Privilege information unavailable") from exc
     if not isinstance(privs, dict):
-        privs = {}
-    # True = permitted; missing key defaults to permitted (unknown privileges
-    # fail open — the UI gates display-side).
+        raise HTTPException(503, "Privilege information unavailable")
+    # Older privilege maps can omit flags introduced in later versions.
     if not privs.get(key, True):
         raise HTTPException(403, f"Your account is not allowed to {key.replace('_', ' ')}.")
     return user

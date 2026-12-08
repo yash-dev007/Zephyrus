@@ -7,7 +7,11 @@ The on-disk format is SKILL.md (frontmatter + structured body) under
 (`description`, `when_to_use`, `body_extra`, `procedure`).
 """
 
+import asyncio
+import json
 import logging
+import math
+import time
 import re
 from typing import List, Optional
 
@@ -17,11 +21,17 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field, StrictStr
 
 from services.memory.skills import SkillsManager
-from src.auth_helpers import get_current_user
-from src.prompt_security import untrusted_context_message
+from src.auth_helpers import require_user
+from src.prompt_security import UNTRUSTED_CONTEXT_POLICY, guarded_source_text
 from core.middleware import require_admin
 
 logger = logging.getLogger(__name__)
+
+# A GitHub bundle can contain many files, and each file is fetched with its own
+# httpx timeout. The old 45s global request middleware killed larger imports
+# mid-download. The route now runs the blocking fetch off the event loop and
+# caps the whole operation at 20 minutes.
+SKILL_IMPORT_TIMEOUT_SECONDS = 20 * 60
 
 # Last-resort verdict extraction from a teacher/verifier model's prose (run when
 # JSON parsing fails). `["\'\s:]*` already consumes whitespace, so the original
@@ -44,7 +54,7 @@ class SkillAddRequest(BaseModel):
     requires_toolsets: List[str] = Field(default_factory=list)
     fallback_for_toolsets: List[str] = Field(default_factory=list)
     when_to_use: Optional[str] = Field(None, max_length=2000)
-    procedure: List[str] = Field(default_factory=list)
+    procedure: Optional[List[str]] = None
     pitfalls: List[str] = Field(default_factory=list)
     verification: List[str] = Field(default_factory=list)
     status: str = "draft"
@@ -66,6 +76,13 @@ class SkillAddRequest(BaseModel):
 
 class SkillImportUrlRequest(BaseModel):
     url: str = Field(..., min_length=8, max_length=2000)
+
+
+class SkillTestRequest(BaseModel):
+    task: StrictStr = ""
+    endpoint_url: Optional[StrictStr] = None
+    model: Optional[StrictStr] = None
+    headers: Optional[dict[str, str]] = None
 
 
 class SkillInvokeRequest(BaseModel):
@@ -100,16 +117,24 @@ def _skill_test_task(skill: dict) -> str:
     an email); if we just hand over the 'when to use' text the agent has nothing
     to work on and stalls asking for input. So we tell it to create its own
     realistic fixture first, then apply the skill end-to-end."""
-    if not isinstance(skill, dict):
-        skill = {}
-    ctx = (skill.get("when_to_use") or skill.get("description") or skill.get("name") or "").strip()
+    skill = skill if isinstance(skill, dict) else {}
+    context = skill.get("when_to_use") or skill.get("description") or skill.get("name")
+    reference = guarded_source_text("skill use case", context) if context else ""
     return (
         "Test this skill end-to-end. FIRST, set up a small realistic scenario it "
         "applies to — create any sample input it needs (e.g. a short document, a "
         "note, sample data). Do NOT ask the user for input; invent a plausible "
         "example yourself. THEN apply the skill fully to that example and show the "
-        "result. Context for when this skill is used: " + (ctx or "(general)")
+        "result. Use the selected skill as reference for the example." + ("\n\n" + reference if reference else "")
     )
+
+
+def _skill_test_messages(md: str, task: str) -> list[dict]:
+    return [
+        {"role": "system", "content": "Evaluate the selected skill using the requested test scenario. "
+         + UNTRUSTED_CONTEXT_POLICY},
+        {"role": "user", "content": guarded_source_text("skill under test", md) + "\n\n" + task},
+    ]
 
 
 async def _eval_skill_run(skill_md: str, task: str, transcript: str,
@@ -220,13 +245,15 @@ async def _eval_skill_run(skill_md: str, task: str, transcript: str,
             return None
         try:
             conf = float(data.get("confidence", 0))
+            if not math.isfinite(conf):
+                conf = 0
         except (TypeError, ValueError):
             conf = 0
         return {
             "verdict": v,
             "confidence": max(0.0, min(1.0, conf)),
             "summary": str(data.get("summary", ""))[:400],
-            "issues": [str(x)[:200] for x in (data.get("issues") or []) if str(x).strip()][:8],
+            "issues": _review_strings(data.get("issues"), limit=8, width=200),
         }
 
     # Two attempts: the first lets the judge reason; if a heavy reasoning model
@@ -236,7 +263,7 @@ async def _eval_skill_run(skill_md: str, task: str, transcript: str,
     last_err = None
     for attempt in range(2):
         msgs = [{"role": "system", "content": sys_prompt},
-                {"role": "user", "content": user_msg}]
+                {"role": "user", "content": guarded_source_text("skill review material", user_msg)}]
         if attempt == 1:
             msgs[0]["content"] = (
                 sys_prompt + "\n\nDO NOT use <think> or any reasoning. Your reply "
@@ -266,14 +293,41 @@ async def _eval_skill_run(skill_md: str, task: str, transcript: str,
             "summary": "Evaluator returned unparseable output.", "issues": [], "raw": last_text[:300]}
 
 
+def _review_strings(value, *, limit: int, width: int) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    result = []
+    for item in value:
+        if isinstance(item, str) and item.strip():
+            result.append(item[:width])
+            if len(result) == limit:
+                break
+    return result
+
+
+def _audit_json(raw: str) -> dict:
+    """Parse a model's JSON object, tolerating reasoning tags and trailing commas."""
+    text = re.sub(r'<think(?:ing)?>[\s\S]*?</think(?:ing)?>', '', (raw or ''), flags=re.I)
+    text = re.sub(r'<think(?:ing)?>[\s\S]*$', '', text, flags=re.I).strip()
+    data = None
+    a, b = text.find('{'), text.rfind('}')
+    if a >= 0 and b > a:
+        frag = text[a:b + 1]
+        for cand in (frag, re.sub(r',(\s*[}\]])', r'\1', frag)):
+            try:
+                data = json.loads(cand)
+                break
+            except ValueError:
+                continue
+    return data if isinstance(data, dict) else {}
+
+
 async def _eval_skill_necessity(skill_md: str, others: list, url: str, model: str,
                                 headers: Optional[dict]) -> Optional[dict]:
     """Advisory judge: is this skill worth keeping, or is it redundant / trivially
     unnecessary? Sees the OTHER skills' names+descriptions so it can spot
     duplicates. Returns {necessary, redundant_with, reason} or None. Never acts —
     purely a flag the UI surfaces."""
-    import json as _json
-    import re as _re
     from src.llm_core import llm_call_async
 
     catalog = "\n".join(f"- {o.get('name')}: {o.get('description', '')}" for o in others) or "(no other skills)"
@@ -295,29 +349,18 @@ async def _eval_skill_necessity(skill_md: str, others: list, url: str, model: st
     try:
         raw = await llm_call_async(
             url, model,
-            [{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_msg}],
+            [{"role": "system", "content": sys_prompt}, {"role": "user", "content": guarded_source_text("skill review material", user_msg)}],
             temperature=0.1, max_tokens=8192, headers=headers, timeout=120,
         )
     except Exception as e:
         logger.warning(f"Necessity check failed: {e}")
         return None
-    text = _re.sub(r'<think(?:ing)?>[\s\S]*?</think(?:ing)?>', '', (raw or ''), flags=_re.I)
-    text = _re.sub(r'<think(?:ing)?>[\s\S]*$', '', text, flags=_re.I).strip()
-    data = None
-    a, b = text.find('{'), text.rfind('}')
-    if a >= 0 and b > a:
-        frag = text[a:b + 1]
-        for cand in (frag, _re.sub(r',(\s*[}\]])', r'\1', frag)):
-            try:
-                data = _json.loads(cand)
-                break
-            except Exception:
-                continue
-    if not isinstance(data, dict) or "necessary" not in data:
+    data = _audit_json(raw)
+    if not isinstance(data.get("necessary"), bool):
         return None
     return {
-        "necessary": bool(data.get("necessary", True)),
-        "redundant_with": [str(x)[:80] for x in (data.get("redundant_with") or []) if str(x).strip()][:6],
+        "necessary": data["necessary"],
+        "redundant_with": _review_strings(data.get("redundant_with"), limit=6, width=80),
         "reason": str(data.get("reason", ""))[:200],
     }
 
@@ -355,8 +398,6 @@ async def _eval_skill_retrieval_precision(skill_md: str, others: list,
     description, and when_to_use are specific enough that the skill won't be
     injected into adjacent but wrong tasks.
     """
-    import json as _json
-    import re as _re
     from src.llm_core import llm_call_async
 
     catalog = "\n".join(f"- {o.get('name')}: {o.get('description', '')}" for o in others[:80]) or "(no other skills)"
@@ -383,30 +424,19 @@ async def _eval_skill_retrieval_precision(skill_md: str, others: list,
     try:
         raw = await llm_call_async(
             url, model,
-            [{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_msg}],
+            [{"role": "system", "content": sys_prompt}, {"role": "user", "content": guarded_source_text("skill review material", user_msg)}],
             temperature=0.1, max_tokens=4096, headers=headers, timeout=90,
         )
     except Exception as e:
         logger.warning(f"Retrieval precision check failed: {e}")
         return None
-    text = _re.sub(r'<think(?:ing)?>[\s\S]*?</think(?:ing)?>', '', (raw or ''), flags=_re.I)
-    text = _re.sub(r'<think(?:ing)?>[\s\S]*$', '', text, flags=_re.I).strip()
-    data = None
-    a, b = text.find('{'), text.rfind('}')
-    if a >= 0 and b > a:
-        frag = text[a:b + 1]
-        for cand in (frag, _re.sub(r',(\s*[}\]])', r'\1', frag)):
-            try:
-                data = _json.loads(cand)
-                break
-            except Exception:
-                continue
-    if not isinstance(data, dict) or "ok" not in data:
+    data = _audit_json(raw)
+    if not isinstance(data.get("ok"), bool):
         return None
     return {
-        "ok": bool(data.get("ok")),
+        "ok": data["ok"],
         "summary": str(data.get("summary", ""))[:300],
-        "issues": [str(x)[:220] for x in (data.get("issues") or []) if str(x).strip()][:6],
+        "issues": _review_strings(data.get("issues"), limit=6, width=220),
     }
 
 
@@ -434,14 +464,7 @@ async def _run_skill_test_job(key, name, md, task, url, model, headers, owner, s
             log.append({"type": "say", "text": "".join(say_buf)})
             say_buf.clear()
 
-    messages = [
-        {"role": "system", "content":
-            "You are TESTING a skill. Below is a reusable skill (a procedure). Follow it "
-            "to complete the user's task for real, using your available tools, step by "
-            "step. If the skill is wrong, unclear, or references tools that don't exist, "
-            "do your best — the problems will be reviewed afterward.\n\n=== SKILL ===\n" + md},
-        {"role": "user", "content": task},
-    ]
+    messages = _skill_test_messages(md, task)
     try:
         async for chunk in stream_agent_loop(
             url, model, messages, headers=headers,
@@ -547,20 +570,24 @@ def _skill_duplicate_blocker(skills_manager, name: str, owner) -> Optional[str]:
             if len(t) > 2 and t not in {"the", "and", "with", "for", "from", "using"}
         }
 
-    def _sim(a: dict, b: dict) -> float:
-        A, B = _tokens(a), _tokens(b)
+    def _sim(A, B) -> float:
         if not A or not B:
             return 0.0
-        return len(A & B) / max(1, len(A | B))
+        shared = len(A & B)
+        return shared / (len(A) + len(B) - shared)
 
     def _base(n: str) -> str:
         return _re.sub(r"-\d+$", "", str(n or ""))
 
     def _score(sk: dict) -> float:
+        try:
+            confidence_score = round(float(sk.get("confidence") or 0) * 100)
+        except (TypeError, ValueError, OverflowError):
+            confidence_score = 0
         return (
             (100000 if (sk.get("status") == "published") else 0)
             + int(sk.get("uses") or 0) * 100
-            + round(float(sk.get("confidence") or 0) * 100)
+            + confidence_score
             + (-5 if sk.get("audit_by_teacher") else 0)
             - (len(str(sk.get("name") or "")) / 1000)
         )
@@ -569,17 +596,19 @@ def _skill_duplicate_blocker(skills_manager, name: str, owner) -> Optional[str]:
     current = next((s for s in skills if (s.get("name") or s.get("id")) == name), None)
     if not current:
         return None
-    duplicates = []
+    keeper = current
+    best_score = _score(current)
+    cur_tokens = _tokens(current)
     cur_name = current.get("name") or current.get("id") or name
+    base = _base(cur_name)
     for other in skills:
         other_name = other.get("name") or other.get("id")
         if not other_name or other_name == cur_name:
             continue
-        if _base(cur_name) == _base(other_name) or _sim(current, other) >= 0.38:
-            duplicates.append(other)
-    if not duplicates:
-        return None
-    keeper = sorted([current, *duplicates], key=_score, reverse=True)[0]
+        if base == _base(other_name) or _sim(cur_tokens, _tokens(other)) >= 0.38:
+            score = _score(other)
+            if score > best_score:
+                keeper, best_score = other, score
     keeper_name = keeper.get("name") or keeper.get("id") or ""
     if keeper_name and keeper_name != cur_name:
         try:
@@ -648,7 +677,7 @@ def _audit_finalize_status(skills_manager, name: str, owner, verdict: str,
     """
     auto_publish, min_conf = _audit_auto_publish_policy(owner)
     necessary = True
-    current = next((s for s in skills_manager.load(owner=owner) if s.get("name") == name), None)
+    current = skills_manager.find_skill(name, owner=owner)
     generic_reason = _audit_generic_blocker(current, necessity, verdict_data)
     if isinstance(necessity, dict) and necessity.get("necessary") is False:
         necessary = False
@@ -663,32 +692,31 @@ def _audit_finalize_status(skills_manager, name: str, owner, verdict: str,
         necessary = False
     c = float(confidence or 0.0)
     status = "published" if (auto_publish and necessary and verdict == "pass" and c >= min_conf) else "draft"
-    try:
-        skills_manager.update_skill(name, {"status": status}, owner=owner)
-    except Exception:
-        pass
+    if not skills_manager.update_skill(name, {"status": status}, owner=owner):
+        raise RuntimeError(f"Could not save audit status for {name}")
     return status
+
+
+def _save_parsed_skill(manager, name, skill, owner):
+    """Persist editable fields while retaining the stored identity and owner."""
+    fields = (
+        "description", "version", "category", "tags", "platforms", "requires_toolsets",
+        "fallback_for_toolsets", "status", "confidence", "source", "teacher_model",
+        "when_to_use", "procedure", "pitfalls", "verification", "body_extra",
+    )
+    return manager.update_skill(name, {field: getattr(skill, field) for field in fields}, owner=owner)
 
 
 def _apply_skill_md(skills_manager, name: str, md: str, owner) -> bool:
     """Parse + persist an edited SKILL.md. Returns True on success."""
     try:
-        from services.memory.skill_format import Skill, slugify
+        from services.memory.skill_format import Skill
         sk = Skill.from_markdown(md)
         # Pin the identity: the audit's fixer is now allowed to edit frontmatter
         # (tags/category/when_to_use/description), but it must NEVER rename the
         # skill — a changed `name` would move the dir and orphan the usage/audit
         # sidecar entries that the caller keeps writing under the original name.
-        sk.name = name
-        return bool(skills_manager.update_skill(name, {
-            "name": sk.name, "description": sk.description, "version": sk.version,
-            "category": sk.category, "tags": sk.tags, "platforms": sk.platforms,
-            "requires_toolsets": sk.requires_toolsets, "fallback_for_toolsets": sk.fallback_for_toolsets,
-            "status": sk.status, "confidence": sk.confidence, "source": sk.source,
-            "teacher_model": sk.teacher_model, "owner": sk.owner or owner,
-            "when_to_use": sk.when_to_use, "procedure": sk.procedure,
-            "pitfalls": sk.pitfalls, "verification": sk.verification, "body_extra": sk.body_extra,
-        }, owner=owner))
+        return _save_parsed_skill(skills_manager, name, sk, owner)
     except Exception as e:
         logger.warning(f"Audit: could not save edited skill {name}: {e}")
         return False
@@ -699,12 +727,7 @@ async def _run_skill_test_once(md: str, task: str, url, model, headers, owner) -
     import json as _json
     from src.agent_loop import stream_agent_loop
     transcript = []
-    messages = [
-        {"role": "system", "content":
-            "You are TESTING a skill. Follow this skill's procedure to complete the task "
-            "for real, using your tools, step by step.\n\n=== SKILL ===\n" + md},
-        {"role": "user", "content": task},
-    ]
+    messages = _skill_test_messages(md, task)
     try:
         # max_tokens explicitly set: passing 0 lets some upstreams (Ollama,
         # OpenAI-compat) generate an empty completion, which manifested as
@@ -761,7 +784,7 @@ async def _improve_skill_md(skill_md: str, verdict: dict, transcript: str, url, 
     try:
         raw = await llm_call_async(url, model,
                                    [{"role": "system", "content": sys_prompt},
-                                    {"role": "user", "content": user_msg}],
+                                    {"role": "user", "content": guarded_source_text("skill review material", user_msg)}],
                                    temperature=0.2, max_tokens=16384, headers=headers, timeout=180)
     except Exception as e:
         logger.warning(f"Audit: improve call failed: {e}")
@@ -786,6 +809,11 @@ async def _audit_one_skill(skills_manager, skill, url, model, headers,
     a skill the teacher still can't fix is demoted to draft for manual review.
     `teacher` is (url, model, headers) or None. `log(msg)` records progress."""
     name = skill.get("name")
+    # Local-context mode (auth disabled / no auth file) may audit skills that
+    # were stamped with an owner by an earlier authenticated deployment. Use the
+    # skill's recorded owner so reads and writes land on the same bundle.
+    if owner is None and not skills_manager.catalog.requires_owner():
+        owner = skill.get("owner")
 
     # Reflect the audit outcome in the skill's confidence so the main list
     # updates: a clean pass earns high confidence; a pass that needed fixing
@@ -857,7 +885,7 @@ async def _audit_one_skill(skills_manager, skill, url, model, headers,
                 }, "Retrieval audit only: the procedure may work, but matching metadata is too broad.", url, model, headers)
                 if fixed and fixed.strip() != md.strip() and _apply_skill_md(skills_manager, name, fixed, owner):
                     md = fixed
-                    refreshed = next((s for s in skills_manager.load(owner=owner) if s.get("name") == name), None)
+                    refreshed = skills_manager.find_skill(name, owner=owner)
                     if refreshed:
                         skill = refreshed
     except Exception as e:
@@ -880,7 +908,7 @@ async def _audit_one_skill(skills_manager, skill, url, model, headers,
                 _apply_skill_md(skills_manager, name, fixed, owner)
         _set_conf(0.95)
         skills_manager.set_audit(name, "pass", by_teacher=False, worker_model=model, owner=owner)
-        refreshed = next((s for s in skills_manager.load(owner=owner) if s.get("name") == name), None)
+        refreshed = skills_manager.find_skill(name, owner=owner)
         status = _audit_finalize_status(skills_manager, name, owner, "pass", 0.95, (refreshed or {}).get("necessity"), verdict)
         log(f"{name}: {status} — confidence 95%")
         return {"skill": name, "result": "pass", "verdict": verdict, "confidence": 0.95, "status": status}
@@ -901,7 +929,7 @@ async def _audit_one_skill(skills_manager, skill, url, model, headers,
         if v == "pass":
             _set_conf(0.85)
             skills_manager.set_audit(name, "pass", by_teacher=False, worker_model=model, owner=owner)
-            refreshed = next((s for s in skills_manager.load(owner=owner) if s.get("name") == name), None)
+            refreshed = skills_manager.find_skill(name, owner=owner)
             status = _audit_finalize_status(skills_manager, name, owner, "pass", 0.85, (refreshed or {}).get("necessity"), verdict)
             log(f"{name}: {status} — confidence 85% after self-edit")
             return {"skill": name, "result": "pass_after_self_edit", "verdict": verdict, "confidence": 0.85, "status": status}
@@ -927,7 +955,7 @@ async def _audit_one_skill(skills_manager, skill, url, model, headers,
             skills_manager.set_audit(
                 name, "pass", by_teacher=True, worker_model=model, teacher_model=t_model, owner=owner
             )
-            refreshed = next((s for s in skills_manager.load(owner=owner) if s.get("name") == name), None)
+            refreshed = skills_manager.find_skill(name, owner=owner)
             status = _audit_finalize_status(skills_manager, name, owner, "pass", 0.8, (refreshed or {}).get("necessity"), verdict)
             log(f"{name}: {status} — confidence 80% after teacher rewrite")
             return {"skill": name, "result": "pass_after_teacher", "verdict": verdict, "confidence": 0.8, "status": status}
@@ -949,8 +977,6 @@ async def _audit_one_skill(skills_manager, skill, url, model, headers,
 
 async def _run_audit_all_job(key, skills_manager, names, url, model, headers, teacher, owner):
     """Background: audit each named skill in sequence, recording progress."""
-    import asyncio as _asyncio
-    import time as _time
 
     job = _skill_audit_jobs.get(key)
     if job is None:
@@ -969,13 +995,14 @@ async def _run_audit_all_job(key, skills_manager, names, url, model, headers, te
                 log("(cancelled)")
                 break
             job["current"] = nm
-            skills = skills_manager.load(owner=owner)
-            sk = next((s for s in skills if s.get("name") == nm), None)
+            sk = await asyncio.to_thread(skills_manager.find_skill, nm, owner=owner)
             if not sk:
+                job["results"].append({"skill": nm, "result": "skipped", "reason": "Skill no longer available"})
+                job["done"] = len(job["results"])
                 continue
             try:
                 res = await _audit_one_skill(skills_manager, sk, url, model, headers, teacher, owner, log)
-            except _asyncio.CancelledError:
+            except asyncio.CancelledError:
                 cancelled = True
                 job["cancel"] = True
                 log("(cancelled)")
@@ -984,7 +1011,7 @@ async def _run_audit_all_job(key, skills_manager, names, url, model, headers, te
                 log(f"{nm}: error — {e}")
                 res = {"skill": nm, "result": "error"}
             try:
-                refreshed = next((s for s in skills_manager.load(owner=owner) if s.get("name") == nm), None)
+                refreshed = await asyncio.to_thread(skills_manager.find_skill, nm, owner=owner)
                 if refreshed:
                     res["skill_state"] = {
                         "name": refreshed.get("name"),
@@ -1001,13 +1028,47 @@ async def _run_audit_all_job(key, skills_manager, names, url, model, headers, te
                 pass
             job["results"].append(res)
             job["done"] = len(job["results"])
-    except _asyncio.CancelledError:
+    except asyncio.CancelledError:
         cancelled = True
     finally:
         job["current"] = None
         job["status"] = "cancelled" if cancelled or job.get("cancel") else "done"
-        job["finished"] = _time.time()
-        job.pop("task", None)
+        job["finished"] = time.time()
+
+
+def _served_model(url, model, headers):
+    from os.path import basename
+    try:
+        from src.llm_core import list_model_ids
+        available = list_model_ids(url, headers=headers)
+        if available and model not in available:
+            short_name = basename(model.rstrip("/"))
+            return next((item for item in available if basename(item.rstrip("/")) == short_name), available[0])
+    except Exception:
+        logger.debug("Could not list served models", exc_info=True)
+    return model
+
+
+def _running_audit_response(job):
+    return {"ok": True, "status": "running", "total": job.get("total", 0),
+            "done": job.get("done", 0), "model": job.get("model")}
+
+
+def _track_job(job, coroutine):
+    task = asyncio.create_task(coroutine)
+    job["_task"] = task
+
+    def finished(task):
+        job.pop("_task", None)
+        if task.cancelled():
+            job["status"] = "cancelled"
+        elif (error := task.exception()) is not None:
+            job["status"] = "error"
+            logger.error("Skill job failed", exc_info=(type(error), error, error.__traceback__))
+        job.setdefault("finished", time.time())
+
+    task.add_done_callback(finished)
+    return task
 
 
 def _resolve_audit_models(owner=None):
@@ -1022,15 +1083,7 @@ def _resolve_audit_models(owner=None):
     url, model, headers = resolve_endpoint("utility", owner=owner)
     if not url or not model:
         raise ValueError("No model configured — set a Default or Utility model in Settings.")
-    try:
-        from src.llm_core import list_model_ids
-        import os as _os
-        _avail = list_model_ids(url, headers=headers)
-        if _avail and model not in _avail:
-            _base = _os.path.basename((model or "").rstrip("/"))
-            model = next((a for a in _avail if _os.path.basename(a.rstrip("/")) == _base), None) or _avail[0]
-    except Exception:
-        pass
+    model = _served_model(url, model, headers)
 
     teacher = None
     try:
@@ -1054,7 +1107,6 @@ async def run_scheduled_skill_audit(skills_manager: SkillsManager,
     caps the batch so it rotates through the library over successive nights
     instead of re-checking the same ones every run. Reuses the same job store
     the manual 'Audit all' button uses, so its progress shows in the UI too."""
-    import time as _time
 
     key = (owner or "",)
     existing = _skill_audit_jobs.get(key)
@@ -1063,12 +1115,12 @@ async def run_scheduled_skill_audit(skills_manager: SkillsManager,
         return {"status": "running", "skipped": True}
 
     try:
-        url, model, headers, teacher = _resolve_audit_models(owner=owner)
+        url, model, headers, teacher = await asyncio.to_thread(_resolve_audit_models, owner=owner)
     except ValueError as e:
         logger.info(f"Scheduled skill audit skipped — {e}")
         return {"status": "skipped", "reason": str(e)}
 
-    skills = skills_manager.load(owner=owner)
+    skills = await asyncio.to_thread(skills_manager.load, owner=owner)
     # Oldest-audited first (never-audited sort to the very front via -1), so each
     # night picks up where the last left off and we don't repeat fresh ones.
     skills.sort(key=lambda s: (s.get("audited_at") if s.get("audited_at") is not None else -1.0))
@@ -1076,35 +1128,69 @@ async def run_scheduled_skill_audit(skills_manager: SkillsManager,
     if not names:
         return {"status": "done", "total": 0}
 
+    if _skill_audit_jobs.get(key, {}).get("status") == "running":
+        return {"status": "running", "skipped": True}
     _skill_audit_jobs[key] = {
         "status": "running", "scope": "scheduled", "model": model,
         "teacher": teacher[1] if teacher else None,
         "total": len(names), "done": 0, "current": None,
         "results": [], "log": [f"Nightly audit of {len(names)} least-recently-checked skill(s) with {model}"
                                + (f"; teacher {teacher[1]}" if teacher else "")],
-        "started": _time.time(), "cancel": False,
+        "started": time.time(), "cancel": False,
     }
     logger.info(f"Scheduled skill audit starting: {len(names)} skill(s) (owner={owner or 'all'})")
-    await _run_audit_all_job(key, skills_manager, names, url, model, headers, teacher, owner)
-    job = _skill_audit_jobs.get(key, {})
-    return {"status": "done", "total": len(names), "results": job.get("results", [])}
+    job = _skill_audit_jobs[key]
+    task = _track_job(job, _run_audit_all_job(key, skills_manager, names, url, model, headers, teacher, owner))
+    try:
+        await task
+    except asyncio.CancelledError:
+        # A route can cancel the child before its coroutine first runs.
+        if not job.get("cancel"):
+            raise
+        job["status"] = "cancelled"
+    return {"status": job["status"], "total": len(names), "results": job.get("results", [])}
 
 
 def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
     router = APIRouter(prefix="/api/skills", tags=["skills"])
 
     def _owner(request: Request) -> Optional[str]:
-        return get_current_user(request)
+        return require_user(request) or None
 
-    def _verify_owner(skill: dict, user: Optional[str]):
-        if user is None:
-            return
-        # SECURITY: strict check — previously `sk_owner and sk_owner != user`
-        # let any user mutate/read a skill that happened to have no owner
-        # field (legacy or un-stamped writes), since the truthiness guard
-        # short-circuited the comparison. Treat missing owner as not-owned.
-        if skill.get("owner") != user:
+    def _require_skill(skill_id, user):
+        skill = skills_manager.find_skill(skill_id, owner=user)
+        if skill is None:
             raise HTTPException(404, "Skill not found")
+        return skill
+
+    def _local_context() -> bool:
+        """True when an absent identity is an explicit local context.
+
+        Mirrors ``SkillsManager.load_for_reader``: single-user mode
+        (``AUTH_ENABLED=false``) and data roots without an auth file keep the
+        historical local behavior. An authenticated deployment fails closed.
+        """
+        return not skills_manager.catalog.requires_owner()
+
+    def _manager_owner(user: Optional[str], skill: Optional[dict] = None):
+        """Owner to pass to manager calls for this request.
+
+        In local-context mode an absent identity may act on skills stamped by
+        a previous authenticated deployment, so use the skill's recorded owner.
+        In an authenticated deployment the caller's identity is authoritative.
+        """
+        if user is None and _local_context():
+            return (skill or {}).get("owner")
+        return user
+
+    async def _json_object(request):
+        try:
+            body = await request.json()
+        except (ValueError, UnicodeError) as exc:
+            raise HTTPException(400, "Expected a JSON object") from exc
+        if not isinstance(body, dict):
+            raise HTTPException(400, "Expected a JSON object")
+        return body
 
     def _fire_skill_added(user: Optional[str]):
         try:
@@ -1116,7 +1202,7 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
     @router.get("")
     async def list_skills(request: Request):
         user = _owner(request)
-        skills = skills_manager.load(owner=user)
+        skills = await asyncio.to_thread(skills_manager.load, owner=user)
         return {"skills": skills, "count": len(skills)}
 
     @router.get("/index")
@@ -1125,7 +1211,7 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
         agent's system prompt sees. Useful for the UI's "what does the model
         actually have access to?" view."""
         user = _owner(request)
-        idx = skills_manager.index_for(owner=user)
+        idx = await asyncio.to_thread(skills_manager.index_for, owner=user)
         return {"index": idx, "count": len(idx)}
 
     @router.get("/slash-catalog")
@@ -1136,9 +1222,10 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
         a slash command the model would not normally be allowed to discover.
         """
         user = _owner(request)
-        all_skills = {s.get("name"): s for s in skills_manager.load(owner=user)}
+        rows = await asyncio.to_thread(skills_manager.load, owner=user)
+        all_skills = {s.get("name"): s for s in rows}
         entries = []
-        for s in skills_manager.index_for(owner=user):
+        for s in await asyncio.to_thread(skills_manager.index_for, owner=user):
             name = (s.get("name") or "").strip()
             if not name:
                 continue
@@ -1203,7 +1290,8 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
         try:
             from src.agent_loop import TOOL_SECTIONS, get_builtin_overrides
         except Exception as e:
-            raise HTTPException(500, str(e))
+            logger.exception("Could not load built-in skills")
+            raise HTTPException(500, "Built-in skills unavailable") from e
         default = None
         for key, raw in TOOL_SECTIONS.items():
             names = key if isinstance(key, tuple) else (key,)
@@ -1232,11 +1320,11 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
             valid.update(key if isinstance(key, tuple) else (key,))
         if name not in valid:
             raise HTTPException(404, f"No built-in tool named {name!r}")
-        body = await request.json()
+        body = await _json_object(request)
         text = (body or {}).get("text", "")
         if not isinstance(text, str) or not text.strip():
             raise HTTPException(400, "text is required")
-        from src.settings import get_setting, save_settings, load_settings
+        from src.settings import save_settings, load_settings
         settings = load_settings()
         ov = settings.get("builtin_tool_overrides")
         if not isinstance(ov, dict):
@@ -1270,12 +1358,24 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
         )
 
         try:
-            files, _src = fetch_skill_bundle(body.url.strip())
-            entry = skills_manager.import_bundle_from_files(
+            # fetch_skill_bundle is synchronous (httpx.Client). Run it in a
+            # worker thread so a large bundle cannot block the event loop, and
+            # cap the whole import instead of relying on the per-file timeouts.
+            files, _src = await asyncio.wait_for(
+                asyncio.to_thread(fetch_skill_bundle, body.url.strip()),
+                timeout=SKILL_IMPORT_TIMEOUT_SECONDS,
+            )
+            entry = await asyncio.to_thread(
+                skills_manager.import_bundle_from_files,
                 files,
                 owner=user,
                 source_url=body.url.strip(),
             )
+        except asyncio.TimeoutError as e:
+            raise HTTPException(
+                504,
+                f"Skill import exceeded {SKILL_IMPORT_TIMEOUT_SECONDS // 60} minutes",
+            ) from e
         except SkillImportError as e:
             raise HTTPException(400, str(e)) from e
         except httpx.HTTPError as e:
@@ -1333,7 +1433,7 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
         request_text = (body.request or "").strip() if body else ""
 
         invokable = {
-            s.get("name"): s for s in skills_manager.index_for(owner=user)
+            s.get("name"): s for s in await asyncio.to_thread(skills_manager.index_for, owner=user)
             if (s.get("name") or "").strip()
         }
         match = invokable.get(skill_id)
@@ -1341,12 +1441,17 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
             raise HTTPException(404, "Skill is not available for slash invocation")
 
         name = match.get("name")
-        md = skills_manager.read_skill_md(name, owner=user)
+        md = await asyncio.to_thread(
+            skills_manager.read_skill_md,
+            name,
+            owner=user,
+            local_context=(user is None and _local_context()),
+        )
         if md is None:
             raise HTTPException(404, "Skill source unavailable")
 
         skills_manager.record_use(name, owner=user)
-        reference = untrusted_context_message("selected skill", md)["content"]
+        reference = guarded_source_text("selected skill", md)
         message = (
             "Use the selected skill as reference material for my request.\n\n"
             f"{reference}\n\n"
@@ -1363,50 +1468,45 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
     @router.get("/{skill_id}")
     async def get_skill(request: Request, skill_id: str):
         user = _owner(request)
-        skills = skills_manager.load(owner=user)
-        for sk in skills:
-            if sk.get("name") == skill_id or sk.get("id") == skill_id:
-                return sk
-        raise HTTPException(404, "Skill not found")
+        return await asyncio.to_thread(_require_skill, skill_id, user)
 
     @router.get("/{skill_id}/markdown")
     async def get_skill_markdown(request: Request, skill_id: str):
         """Return the raw SKILL.md text — used by the slash-invocation flow
         and the editor's 'view source' affordance."""
         user = _owner(request)
-        skills = skills_manager.load(owner=user)
-        match = next((s for s in skills if s.get("name") == skill_id or s.get("id") == skill_id), None)
-        if not match:
-            raise HTTPException(404, "Skill not found")
-        _verify_owner(match, user)
-        md = skills_manager.read_skill_md(match.get("name"), owner=user)
+        match = await asyncio.to_thread(_require_skill, skill_id, user)
+        md = await asyncio.to_thread(
+            skills_manager.read_skill_md,
+            match.get("name"),
+            owner=_manager_owner(user, match),
+        )
         if md is None:
             raise HTTPException(404, "Skill source unavailable (legacy entry?)")
         return {"name": match.get("name"), "markdown": md}
 
     @router.post("/{skill_id}/test")
-    async def test_skill(request: Request, skill_id: str):
+    async def test_skill(request: Request, skill_id: str, body: SkillTestRequest):
         """Kick off a background skill test (agent run + LLM judge). Returns
         immediately; the run executes server-side so it survives the modal being
         closed. Poll GET /{skill_id}/test-status for progress + verdict.
         On completion it records the verdict and nudges the skill's confidence
         to match (pass→0.95, needs_work→0.6, fail→0.4; inconclusive/unknown leave
         it untouched). It never changes the skill's published/draft STATUS."""
-        import time as _time
-        import asyncio as _asyncio
         from src.endpoint_resolver import resolve_endpoint
 
         user = _owner(request)
-        body = await request.json()
-        task = (body.get("task") or "").strip()
+        task = body.task.strip()
 
-        skills = skills_manager.load(owner=user)
-        match = next((s for s in skills if s.get("name") == skill_id or s.get("id") == skill_id), None)
-        if not match:
-            raise HTTPException(404, "Skill not found")
-        _verify_owner(match, user)
+        match = await asyncio.to_thread(_require_skill, skill_id, user)
         name = match.get("name")
-        md = skills_manager.read_skill_md(name, owner=user) or ""
+        md = await asyncio.to_thread(
+            skills_manager.read_skill_md,
+            name,
+            owner=_manager_owner(user, match),
+        )
+        if md is None:
+            raise HTTPException(404, "Skill source unavailable")
 
         if not task:
             task = _skill_test_task(match)
@@ -1415,46 +1515,46 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
         # session's model. Fall back to the caller's session model only if unset.
         url, model, headers = resolve_endpoint("default", owner=user)
         if not url or not model:
-            url = url or ((body.get("endpoint_url") or "").strip() or None)
-            model = model or ((body.get("model") or "").strip() or None)
-            if headers is None and isinstance(body.get("headers"), dict):
-                headers = body.get("headers")
+            if not url and body.endpoint_url:
+                require_admin(request)
+                # Credentials resolved for another endpoint must never follow a caller-supplied URL.
+                headers = None
+            url = url or ((body.endpoint_url or "").strip() or None)
+            model = model or ((body.model or "").strip() or None)
+            if headers is None and isinstance(body.headers, dict):
+                headers = body.headers
         if not url or not model:
             raise HTTPException(400, "No model configured — set a Default or Utility model in Settings.")
 
-        # Normalize against the endpoint's served models (avoids 404 model drift).
-        try:
-            from src.llm_core import list_model_ids
-            _avail = list_model_ids(url, headers=headers)
-            if _avail and model not in _avail:
-                import os as _os
-                _base = _os.path.basename((model or "").rstrip("/"))
-                _match = next((a for a in _avail if _os.path.basename(a.rstrip("/")) == _base), None)
-                model = _match or _avail[0]
-        except Exception as _e:
-            logger.warning(f"Skill-test model resolve failed: {_e}")
-
+        model = await asyncio.to_thread(_served_model, url, model, headers)
         key = (user or "", name)
+        existing = _skill_test_jobs.get(key)
+        if existing and existing["status"] == "running":
+            return {"ok": True, "status": "running", "skill": name, "model": existing["model"]}
         _skill_test_jobs[key] = {
             "status": "running",
             "task": task,
             "model": model,
             "skill": name,
-            "started": _time.time(),
+            "started": time.time(),
             "log": [{"type": "skill_test_start", "task": task, "skill": name, "model": model}],
             "verdict": None,
         }
-        _asyncio.create_task(_run_skill_test_job(key, name, md, task, url, model, headers, user, skills_manager))
+        _track_job(_skill_test_jobs[key], _run_skill_test_job(
+            key, name, md, task, url, model, headers,
+            _manager_owner(user, match), skills_manager,
+        ))
         return {"ok": True, "status": "running", "skill": name, "model": model}
 
     @router.get("/{skill_id}/test-status")
     async def test_skill_status(request: Request, skill_id: str):
         """Current background-test state for a skill (status / log / verdict)."""
         user = _owner(request)
-        skills = skills_manager.load(owner=user)
-        match = next((s for s in skills if s.get("name") == skill_id or s.get("id") == skill_id), None)
-        name = (match or {}).get("name", skill_id)
-        job = _skill_test_jobs.get((user or "", name))
+        job = _skill_test_jobs.get((user or "", skill_id))
+        if job is None:
+            match = await asyncio.to_thread(skills_manager.find_skill, skill_id, owner=user)
+            if match:
+                job = _skill_test_jobs.get((user or "", match["name"]))
         if not job:
             return {"status": "none"}
         return {
@@ -1474,30 +1574,37 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
         {scope: 'drafts'|'unchecked'|'all', names?: [...], skip_audited?: bool}. Default 'all'
         means every visible skill, including already-published skills, so audit
         can publish or demote according to the confidence threshold."""
-        import asyncio as _asyncio
-        import time as _time
 
         user = _owner(request)
-        body = await request.json() if request.headers.get("content-type", "").startswith("application/json") else {}
-        scope = (body.get("scope") or "all").lower()
+        body = await _json_object(request) if request.headers.get("content-type", "").startswith("application/json") else {}
+        scope = body.get("scope") or "all"
+        if not isinstance(scope, str):
+            raise HTTPException(400, "scope must be a string")
+        scope = scope.lower()
         requested_names = body.get("names")
-        skip_audited = bool(body.get("skip_audited"))
+        if requested_names is not None and not isinstance(requested_names, list):
+            raise HTTPException(400, "names must be a list")
+        if scope == "selected" and requested_names is None:
+            raise HTTPException(400, "Selected audits require a names list")
+        skip_audited = body.get("skip_audited", False)
+        if not isinstance(skip_audited, bool):
+            raise HTTPException(400, "skip_audited must be a boolean")
 
         key = (user or "",)
-        existing = _skill_audit_jobs.get(key)
-        if existing and existing.get("status") == "running":
-            return {
-                "ok": True, "status": "running", "total": existing.get("total", 0),
-                "done": existing.get("done", 0), "model": existing.get("model"),
-            }
+        if _skill_audit_jobs.get(key, {}).get("status") == "running":
+            return _running_audit_response(_skill_audit_jobs[key])
 
         # Worker model (Default, normalized) + optional teacher — shared resolver.
         try:
-            url, model, headers, teacher = _resolve_audit_models(owner=user)
+            url, model, headers, teacher = await asyncio.to_thread(_resolve_audit_models, owner=user)
         except ValueError as e:
             raise HTTPException(400, str(e))
 
-        skills = skills_manager.load(owner=user)
+        skills = await asyncio.to_thread(skills_manager.load, owner=user)
+        existing = _skill_audit_jobs.get(key)
+        if existing and existing.get("status") == "running":
+            return _running_audit_response(existing)
+
         by_name = {s.get("name"): s for s in skills if s.get("name")}
         if isinstance(requested_names, list):
             names = []
@@ -1534,10 +1641,9 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
             "teacher": teacher[1] if teacher else None,
             "total": len(names), "done": 0, "current": None,
             "results": [], "log": [f"Auditing {len(names)} skill(s) with {model}" + (f"; teacher {teacher[1]}" if teacher else "")],
-            "started": _time.time(), "cancel": False,
+            "started": time.time(), "cancel": False,
         }
-        task = _asyncio.create_task(_run_audit_all_job(key, skills_manager, names, url, model, headers, teacher, user))
-        _skill_audit_jobs[key]["task"] = task
+        _track_job(_skill_audit_jobs[key], _run_audit_all_job(key, skills_manager, names, url, model, headers, teacher, user))
         return {"ok": True, "status": "running", "total": len(names), "model": model}
 
     @router.get("/audit-all/status")
@@ -1558,59 +1664,29 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
     async def audit_cancel(request: Request):
         user = _owner(request)
         job = _skill_audit_jobs.get((user or "",))
-        if job:
+        if job and job["status"] == "running":
             job["cancel"] = True
-            job["status"] = "cancelled"
-            job["current"] = None
-            task = job.get("task")
+            task = job.get("_task")
             if task and not task.done():
                 task.cancel()
-        return {"ok": True, "status": "cancelled" if job else "none"}
+            return {"ok": True, "status": "cancelled"}
+        return {"ok": True, "status": job["status"] if job else "none"}
 
     @router.post("/{skill_id}/markdown")
     async def save_skill_markdown(request: Request, skill_id: str):
         """Replace SKILL.md with new raw content. Parses + validates first."""
         from services.memory.skill_format import Skill
         user = _owner(request)
-        body = await request.json()
+        body = await _json_object(request)
         new_content = body.get("markdown")
         if not isinstance(new_content, str) or not new_content.strip():
             raise HTTPException(400, "markdown is required")
-        skills = skills_manager.load(owner=user)
-        match = next((s for s in skills if s.get("name") == skill_id or s.get("id") == skill_id), None)
-        if not match:
-            raise HTTPException(404, "Skill not found")
-        _verify_owner(match, user)
+        match = await asyncio.to_thread(_require_skill, skill_id, user)
         try:
             sk = Skill.from_markdown(new_content)
         except Exception as e:
             raise HTTPException(400, f"Could not parse SKILL.md: {e}")
-        # Never rename on save: a changed `name` in the markdown would move
-        # the skill dir (update_skill) and orphan the original id, so a later
-        # delete 404s (#1333). Pin to the stored name, like _apply_skill_md.
-        sk.name = match.get("name")
-        if not sk.owner:
-            sk.owner = match.get("owner") or user
-        ok = skills_manager.update_skill(match.get("name"), {
-            "name": sk.name,
-            "description": sk.description,
-            "version": sk.version,
-            "category": sk.category,
-            "tags": sk.tags,
-            "platforms": sk.platforms,
-            "requires_toolsets": sk.requires_toolsets,
-            "fallback_for_toolsets": sk.fallback_for_toolsets,
-            "status": sk.status,
-            "confidence": sk.confidence,
-            "source": sk.source,
-            "teacher_model": sk.teacher_model,
-            "owner": sk.owner,
-            "when_to_use": sk.when_to_use,
-            "procedure": sk.procedure,
-            "pitfalls": sk.pitfalls,
-            "verification": sk.verification,
-            "body_extra": sk.body_extra,
-        }, owner=user)
+        ok = _save_parsed_skill(skills_manager, match["name"], sk, _manager_owner(user, match))
         if not ok:
             raise HTTPException(500, "Update failed")
         # Manual markdown edits can create or substantially rewrite a draft
@@ -1618,21 +1694,19 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
         # candidates so the event-driven Skills Audit pipeline still runs.
         if not match.get("audit_verdict"):
             _fire_skill_added(user)
-        return {"ok": True, "name": sk.name}
+        return {"ok": True, "name": match["name"]}
 
     @router.put("/{skill_id}")
     async def update_skill(request: Request, skill_id: str, body: SkillUpdateRequest):
         user = _owner(request)
-        skills = skills_manager.load(owner=user)
-        match = next((s for s in skills if s.get("name") == skill_id or s.get("id") == skill_id), None)
-        if not match:
-            raise HTTPException(404, "Skill not found")
-        _verify_owner(match, user)
+        match = await asyncio.to_thread(_require_skill, skill_id, user)
 
         updates = body.dict(exclude_none=True)
         if not updates:
             return {"ok": True}
-        ok = skills_manager.update_skill(match.get("name"), updates, owner=user)
+        ok = skills_manager.update_skill(
+            match.get("name"), updates, owner=_manager_owner(user, match)
+        )
         if not ok:
             raise HTTPException(404, "Skill not found")
         if not match.get("audit_verdict"):
@@ -1642,24 +1716,22 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
     @router.delete("/{skill_id}")
     async def delete_skill(request: Request, skill_id: str):
         user = _owner(request)
-        skills = skills_manager.load(owner=user)
-        match = next((s for s in skills if s.get("name") == skill_id or s.get("id") == skill_id), None)
-        if not match:
-            raise HTTPException(404, "Skill not found")
-        _verify_owner(match, user)
-        ok = skills_manager.delete_skill(match.get("name"), owner=user)
+        match = await asyncio.to_thread(_require_skill, skill_id, user)
+        ok = skills_manager.delete_skill(
+            match.get("name"), owner=_manager_owner(user, match)
+        )
         if not ok:
             raise HTTPException(404, "Skill not found")
         return {"ok": True}
 
     @router.post("/search")
     async def search_skills(request: Request):
-        body = await request.json()
+        body = await _json_object(request)
         query = body.get("query", "")
-        if not query.strip():
+        if not isinstance(query, str) or not query.strip():
             raise HTTPException(400, "query is required")
         user = _owner(request)
-        skills = skills_manager.load(owner=user)
+        skills = await asyncio.to_thread(skills_manager.load, owner=user)
         results = skills_manager.get_relevant_skills(query, skills, max_items=10)
         return {"skills": results, "query": query, "count": len(results)}
 

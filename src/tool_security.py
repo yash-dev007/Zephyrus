@@ -61,6 +61,13 @@ NON_ADMIN_BLOCKED_TOOLS = {
 # mode blocks it outright rather than relying on a prompt to keep it well-behaved.
 # Code/file discovery is covered by the dedicated read-only tools below
 # (read_file, grep, glob, ls) instead of freestyle shell.
+#: Internal marker added to a turn's disabled-tool set while plan mode is
+#: active. It lets the read-only skill reader distinguish plan mode's
+#: restriction on the mixed manage_skills tool from an explicit user/admin
+#: decision to disable skills entirely.
+PLAN_MODE_MARKER = "__plan_mode__"
+
+
 PLAN_MODE_READONLY_TOOLS = {
     "read_file",
     "grep",
@@ -81,6 +88,9 @@ PLAN_MODE_READONLY_TOOLS = {
     "resolve_contact",
     "chat_with_model",
     "ask_teacher",
+    # Read-only skill discovery/loading. Authoring stays in manage_skills,
+    # which is not allowlisted and therefore blocked in plan mode.
+    "skill",
 }
 
 
@@ -148,6 +158,15 @@ def plan_mode_disabled_tools() -> Set[str]:
     # static mutator backstop). Fail closed: if the schema import failed above,
     # the backstop alone still blocks known mutators.
     return (all_names | _PLAN_MODE_KNOWN_MUTATORS) - PLAN_MODE_READONLY_TOOLS
+
+
+def apply_plan_restrictions(disabled: Set[str]) -> None:
+    """Preserve any independent reader denial before blocking the authoring tool."""
+    if "manage_skills" in disabled and PLAN_MODE_MARKER not in disabled:
+        disabled.add("skill")
+    disabled.update(plan_mode_disabled_tools())
+    disabled.add(PLAN_MODE_MARKER)
+
 
 def is_public_blocked_tool(tool_name: Optional[str]) -> bool:
     """Return True when a non-admin/public user must not execute this tool.

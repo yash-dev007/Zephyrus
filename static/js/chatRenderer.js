@@ -1074,7 +1074,7 @@ var TOOL_LABELS = {
   bash: 'Bash', python: 'Python', read_file: 'Read', write_file: 'Write',
   edit_file: 'Edit', grep: 'Search', glob: 'Find files', ls: 'List',
   get_workspace: 'Workspace', web_search: 'Web search', web_fetch: 'Fetch',
-  manage_skills: 'Skills', manage_memory: 'Memory', manage_documents: 'Documents',
+  manage_skills: 'Skills', skill: 'Skill Reader', manage_memory: 'Memory', manage_documents: 'Documents',
   create_document: 'New document', edit_document: 'Edit document',
   update_document: 'Update document', suggest_document: 'Suggest document',
   ui_control: 'Interface', ask_user: 'Question', update_plan: 'Plan',

@@ -11,10 +11,115 @@ import os
 from contextlib import asynccontextmanager
 from fastapi import HTTPException
 from typing import Optional, Dict, List, Tuple, Callable
-from src.model_context import get_context_length, DEFAULT_CONTEXT, is_local_endpoint
-from urllib.parse import urlparse
+from src.model_context import get_context_length, is_local_endpoint
+
+from src.llm.errors import (
+    _format_chatgpt_subscription_error,
+    _format_upstream_error,
+    _provider_label,
+)
+from src.llm.messages import (
+    _REFERENCE_CONTEXT_BOUNDARY,
+    _as_content_blocks,
+    _coerce_headers,
+    _consolidate_system_messages,
+    _is_untrusted_context_content,
+    _prepare_messages,
+    _sanitize_llm_messages,
+)
+from src.llm.payloads import (
+    _FIXED_TEMPERATURE_MODELS,
+    _MAX_COMPLETION_TOKENS_MODELS,
+    _MISTRAL_REASONING_EFFORT,
+    _THINKING_MODEL_PATTERNS,
+    _anthropic_rejects_temperature,
+    _build_anthropic_headers,
+    _build_anthropic_payload,
+    _build_chatgpt_responses_payload,
+    _build_ollama_payload,
+    _chatgpt_subscription_instructions,
+    _convert_openai_content_to_anthropic,
+    _message_content_as_text,
+    _moonshot_rejects_custom_temperature,
+    _normalize_mistral_content,
+    _ollama_normalize_messages,
+    _ollama_normalize_tool_messages,
+    _omit_temperature,
+    _parse_anthropic_response,
+    _parse_ollama_response,
+    _restricts_temperature,
+    _supports_thinking,
+    _uses_max_completion_tokens,
+)
+from src.llm.providers import (
+    ANTHROPIC_MODELS,
+    KIMI_CODE_USER_AGENT,
+    KIMI_CODE_USER_AGENTS,
+    _host_match,
+    _is_kimi_code_access_denied,
+    _is_kimi_code_url,
+    _is_ollama_native_url,
+    _is_ollama_openai_compat_url,
+    _kimi_code_base_key,
+    _kimi_code_ua_cache,
+    _kimi_code_ua_candidates,
+    _model_list_base,
+    _normalize_anthropic_url,
+    _normalize_chatgpt_subscription_url,
+    _normalize_ollama_url,
+    _normalize_openai_chat_url,
+    _ollama_api_root,
+    _provider_headers,
+    _remember_kimi_code_user_agent,
+    apply_kimi_code_headers,
+    apply_kimi_code_headers_async,
+    httpx_get_kimi_aware,
+    httpx_post_kimi_aware,
+    httpx_post_kimi_aware_async,
+)
+from src.llm.streaming import (
+    _DEGENERATE_WORD_RE,
+    _HARMONY_MARKER_RE,
+    _HARMONY_MARKERS,
+    _HARMONY_MAX_MARKER_LEN,
+    _VISIBLE_CHAT_TEMPLATE_ARTIFACT_RE,
+    _DegenerateStreamGuard,
+    _HarmonyStreamRouter,
+    _harmony_suffix_hold_len,
+    _stream_delta_event,
+    _strip_visible_chat_template_artifacts,
+)
 
 logger = logging.getLogger(__name__)
+
+
+class LLMConfig:
+    """Configuration constants for LLM operations."""
+    DEFAULT_TIMEOUT = 30
+    DEFAULT_TEMPERATURE = 1.0
+    DEFAULT_MAX_TOKENS = 0
+    MAX_RETRIES = 3
+    RETRY_DELAY = 0.5
+    STREAM_TIMEOUT = 300
+    # TCP+TLS connect budget for a SINGLE attempt. The old hard-coded 3.0s
+    # assumed LAN/Tailscale peers ('SYN in <100ms'); it is too tight for public
+    # cloud endpoints (offshore APIs take ~0.5-1.5s cold, with jitter), so a
+    # brief blip on the first connect of an idle chat surfaced as a 503 on the
+    # streaming path (which, unlike llm_call, does not retry the connect). A
+    # genuinely dead upstream stays bounded by the dead-host cooldown. Override
+    # with env LLM_CONNECT_TIMEOUT (seconds).
+    CONNECT_TIMEOUT = float(os.getenv('LLM_CONNECT_TIMEOUT', '10') or '10')
+
+
+def _call_timeout(read_timeout) -> httpx.Timeout:
+    """Per-request timeout for non-streaming LLM calls (connect from config)."""
+    return httpx.Timeout(connect=LLMConfig.CONNECT_TIMEOUT, read=float(read_timeout), write=10.0, pool=5.0)
+
+
+def _stream_timeout(read_timeout) -> httpx.Timeout:
+    """Per-request timeout for streaming LLM calls (connect from config)."""
+    return httpx.Timeout(connect=LLMConfig.CONNECT_TIMEOUT, read=float(read_timeout), write=30.0, pool=5.0)
+
 
 _LOCAL_MODEL_LOCK = asyncio.Lock()
 _LOCAL_MODEL_WAITING_FOREGROUND = 0
@@ -90,32 +195,10 @@ async def _local_model_slot(target_url: str, model: str, workload: Optional[str]
                 _LOCAL_MODEL_CURRENT.clear()
             _LOCAL_MODEL_LOCK.release()
 
-class LLMConfig:
-    """Configuration constants for LLM operations."""
-    DEFAULT_TIMEOUT = 30
-    DEFAULT_TEMPERATURE = 1.0
-    DEFAULT_MAX_TOKENS = 0
-    MAX_RETRIES = 3
-    RETRY_DELAY = 0.5
-    STREAM_TIMEOUT = 300
-    # TCP+TLS connect budget for a SINGLE attempt. The old hard-coded 3.0s
-    # assumed LAN/Tailscale peers ('SYN in <100ms'); it is too tight for public
-    # cloud endpoints (offshore APIs take ~0.5-1.5s cold, with jitter), so a
-    # brief blip on the first connect of an idle chat surfaced as a 503 on the
-    # streaming path (which, unlike llm_call, does not retry the connect). A
-    # genuinely dead upstream stays bounded by the dead-host cooldown. Override
-    # with env LLM_CONNECT_TIMEOUT (seconds).
-    CONNECT_TIMEOUT = float(os.getenv('LLM_CONNECT_TIMEOUT', '10') or '10')
 
 
-def _call_timeout(read_timeout) -> httpx.Timeout:
-    """Per-request timeout for non-streaming LLM calls (connect from config)."""
-    return httpx.Timeout(connect=LLMConfig.CONNECT_TIMEOUT, read=float(read_timeout), write=10.0, pool=5.0)
 
 
-def _stream_timeout(read_timeout) -> httpx.Timeout:
-    """Per-request timeout for streaming LLM calls (connect from config)."""
-    return httpx.Timeout(connect=LLMConfig.CONNECT_TIMEOUT, read=float(read_timeout), write=30.0, pool=5.0)
 
 
 # Cache for LLM responses
@@ -163,186 +246,19 @@ _host_fails: Dict[str, int] = {}
 _host_health_lock = threading.Lock()
 _model_activity: Dict[str, float] = {}
 
-_HARMONY_MARKER_RE = re.compile(
-    r"<\|channel\|>(analysis|commentary|final)"
-    r"|<\|start\|>(?:assistant|system|user|tool)?"
-    r"|<\|message\|>"
-    r"|<\|end\|>"
-    r"|<\|return\|>"
-    r"|<\|call\|>"
-)
-_HARMONY_MARKERS = (
-    "<|channel|>analysis",
-    "<|channel|>commentary",
-    "<|channel|>final",
-    "<|start|>assistant",
-    "<|start|>system",
-    "<|start|>user",
-    "<|start|>tool",
-    "<|start|>",
-    "<|message|>",
-    "<|end|>",
-    "<|return|>",
-    "<|call|>",
-)
-_HARMONY_MAX_MARKER_LEN = max(len(marker) for marker in _HARMONY_MARKERS)
-
-_VISIBLE_CHAT_TEMPLATE_ARTIFACT_RE = re.compile(
-    r"(?:\|end\|)+\|?assistan(?:t)?\|?"
-    r"|\|assistan(?:t)?\|"
-    r"|<\|im_start\|>\s*assistant"
-    r"|<\|im_end\|>",
-    re.IGNORECASE,
-)
 
 
-def _strip_visible_chat_template_artifacts(text: str) -> str:
-    return _VISIBLE_CHAT_TEMPLATE_ARTIFACT_RE.sub("", text or "")
 
 
-def _harmony_suffix_hold_len(text: str) -> int:
-    """Return how many trailing chars could be the start of a harmony marker."""
-    limit = min(len(text), _HARMONY_MAX_MARKER_LEN - 1)
-    for n in range(limit, 0, -1):
-        suffix = text[-n:]
-        if any(marker.startswith(suffix) for marker in _HARMONY_MARKERS):
-            return n
-    return 0
 
 
-class _HarmonyStreamRouter:
-    """Route OpenAI harmony analysis/final channels without leaking markers."""
-
-    def __init__(self) -> None:
-        self._buf = ""
-        self._seen_harmony = False
-        self._channel: Optional[str] = None
-        self._in_message = False
-
-    def feed(self, text: str) -> List[Tuple[str, bool]]:
-        if not text:
-            return []
-        self._buf += text
-        return self._drain(final=False)
-
-    def flush(self) -> List[Tuple[str, bool]]:
-        return self._drain(final=True)
-
-    def _append_text(self, out: List[Tuple[str, bool]], text: str) -> None:
-        if not text:
-            return
-        if not self._seen_harmony:
-            out.append((text, False))
-            return
-        if self._in_message:
-            # analysis + commentary (tool-call preambles / function-arg bodies)
-            # are internal, not user-facing — route them to thinking so they
-            # don't leak into the visible answer; only `final` is visible.
-            out.append((text, self._channel in ("analysis", "commentary")))
-
-    def _handle_marker(self, match: re.Match[str]) -> None:
-        marker = match.group(0)
-        self._seen_harmony = True
-        if marker.startswith("<|channel|>"):
-            self._channel = match.group(1)
-            self._in_message = False
-        elif marker == "<|message|>":
-            self._in_message = True
-        else:
-            self._in_message = False
-            if marker in {"<|end|>", "<|return|>", "<|call|>"}:
-                self._channel = None
-
-    def _drain(self, *, final: bool) -> List[Tuple[str, bool]]:
-        out: List[Tuple[str, bool]] = []
-        while True:
-            match = _HARMONY_MARKER_RE.search(self._buf)
-            if not match:
-                break
-            self._append_text(out, self._buf[:match.start()])
-            self._handle_marker(match)
-            self._buf = self._buf[match.end():]
-
-        hold = 0 if final else _harmony_suffix_hold_len(self._buf)
-        emit = self._buf if hold == 0 else self._buf[:-hold]
-        self._buf = "" if hold == 0 else self._buf[-hold:]
-        self._append_text(out, emit)
-        return out
 
 
-def _stream_delta_event(text: str, *, thinking: bool = False) -> str:
-    payload = {"delta": text}
-    if thinking:
-        payload["thinking"] = True
-    return f"data: {json.dumps(payload)}\n\n"
 
 
-_DEGENERATE_WORD_RE = re.compile(r"[A-Za-z0-9_\u0370-\u03ff\u0400-\u04ff]+")
 
 
-class _DegenerateStreamGuard:
-    """Detect local-model token collapse before it floods the UI.
 
-    Some self-hosted models fail by repeating one token forever ("Var Var Var",
-    "Summer Summer ..."). This is not a useful response and can burn context,
-    browser memory, and GPU time. Keep the guard conservative: only fire on long
-    same-token runs or a very dominant repeated token in the recent window.
-    """
-
-    def __init__(self, model: str):
-        self.model = model or "model"
-        self.last_token = ""
-        self.same_run = 0
-        self.recent_tokens: List[str] = []
-        self.total_chars = 0
-
-    def check(self, text: str) -> Optional[str]:
-        if not text:
-            return None
-        self.total_chars += len(text)
-        tokens = [t.lower() for t in _DEGENERATE_WORD_RE.findall(text) if len(t) >= 2]
-        if not tokens:
-            return None
-        for token in tokens:
-            if token == self.last_token:
-                self.same_run += 1
-            else:
-                self.last_token = token
-                self.same_run = 1
-            self.recent_tokens.append(token)
-        if len(self.recent_tokens) > 96:
-            self.recent_tokens = self.recent_tokens[-96:]
-
-        reason = None
-        if self.same_run >= 28 and self.total_chars >= 100:
-            reason = f"repeated '{self.last_token}' {self.same_run} times"
-        elif len(self.recent_tokens) >= 72:
-            top = max(set(self.recent_tokens), key=self.recent_tokens.count)
-            count = self.recent_tokens.count(top)
-            if count >= 60 and count / max(len(self.recent_tokens), 1) >= 0.78:
-                reason = f"repeated '{top}' {count}/{len(self.recent_tokens)} recent tokens"
-        if not reason and len(self.recent_tokens) >= 80:
-            # Phrase loops are common on some local quantized MLX/MoE models:
-            # "Also be a software developer mode?" repeated forever will not
-            # trip the single-token guard above, but it is still a wedged
-            # generation. Require many repeats of the same 4-gram so normal
-            # prose/list formatting is not interrupted.
-            grams = [tuple(self.recent_tokens[i:i + 4]) for i in range(0, len(self.recent_tokens) - 3)]
-            if grams:
-                top_gram = max(set(grams), key=grams.count)
-                gram_count = grams.count(top_gram)
-                if gram_count >= 10:
-                    reason = f"repeated phrase '{' '.join(top_gram)}' {gram_count} times"
-
-        if not reason:
-            return None
-
-        logger.warning("[degenerate-stream] aborting model=%s reason=%s", self.model, reason)
-        message = (
-            f"Stopped generation: {self.model} started repeating tokens "
-            f"({reason}). Try a different model or lower temperature."
-        )
-        return f'event: error\ndata: {json.dumps({"status": 502, "text": message, "error": message})}\n\n'
 
 
 def _model_activity_key(url: str, model: str) -> str:
@@ -434,416 +350,48 @@ def _set_cached_response(cache_key: str, response: str) -> None:
 
 # ── Anthropic native API adapter ──
 
-ANTHROPIC_MODELS = [
-    "claude-opus-4-20250514", "claude-opus-4",
-    "claude-sonnet-4-20250514", "claude-sonnet-4", "claude-sonnet-4-5-20250929", "claude-sonnet-4-5",
-    "claude-haiku-4-20250514", "claude-haiku-4", "claude-haiku-3-5-20241022", "claude-haiku-3-5",
-]
 
 
-def _is_ollama_native_url(url: str) -> bool:
-    """Return True for native Ollama API URLs, including Ollama Cloud."""
-    try:
-        parsed = urlparse(url or "")
-    except Exception as e:
-        logger.warning("Failed to parse URL for Ollama detection", exc_info=e)
-        return False
-    host = parsed.hostname or ""
-    path = (parsed.path or "").rstrip("/")
-    if _host_match(url, "ollama.com"):
-        return True
-    if path.startswith("/v1"):
-        return False
-    local_ollama_host = host in {"localhost", "127.0.0.1", "0.0.0.0", "::1"} or parsed.port == 11434
-    return local_ollama_host and (path == "" or path == "/api" or path.startswith("/api/"))
 
 
-def _is_ollama_openai_compat_url(url: str) -> bool:
-    """Return True for local Ollama's OpenAI-compatible /v1 surface.
-
-    Mirrors the host detection used by ``_is_ollama_native_url`` so that the
-    two helpers stay in lockstep: a localhost Ollama on a non-default port
-    (custom ``OLLAMA_HOST``, reverse proxy, container port remap) is treated
-    the same way here as it is on the native ``/api`` path.
-    """
-    try:
-        parsed = urlparse(url or "")
-    except Exception:
-        return False
-    host = parsed.hostname or ""
-    path = (parsed.path or "").rstrip("/")
-    local_ollama_host = host in {"localhost", "127.0.0.1", "0.0.0.0", "::1"} or parsed.port == 11434
-    return local_ollama_host and (path == "/v1" or path.startswith("/v1/"))
 
 
-def _ollama_api_root(url: str) -> str:
-    """Return a native Ollama API root such as https://ollama.com/api."""
-    url = (url or "").strip().rstrip("/")
-    parsed = urlparse(url)
-    path = (parsed.path or "").rstrip("/")
-    if path.endswith("/api/chat"):
-        return url[: -len("/chat")]
-    if path.endswith("/api/tags"):
-        return url[: -len("/tags")]
-    if path.endswith("/api/generate"):
-        return url[: -len("/generate")]
-    if path.endswith("/api"):
-        return url
-    if path == "":
-        return url + "/api"
-    if _host_match(url, "ollama.com"):
-        root = f"{parsed.scheme}://{parsed.netloc}" if parsed.scheme and parsed.netloc else "https://ollama.com"
-        return root.rstrip("/") + "/api"
-    return url
 
 
-def _normalize_ollama_url(url: str) -> str:
-    """Ensure a native Ollama URL points at /api/chat."""
-    base = _ollama_api_root(url)
-    return base.rstrip("/") + "/chat"
 
 
-def _normalize_openai_chat_url(url: str) -> str:
-    """Ensure an OpenAI-compatible base URL points at /chat/completions."""
-    base = (url or "").strip().rstrip("/")
-    if not base:
-        return base
-    if base.endswith("/chat/completions") or base.endswith("/completions"):
-        return base
-    if base.endswith("/models"):
-        base = base[: -len("/models")].rstrip("/")
-    return base + "/chat/completions"
 
 
-def _ollama_normalize_messages(messages: List[Dict]) -> List[Dict]:
-    """Adapt Zephyrus' canonical OpenAI-style messages to native Ollama /api/chat.
-
-    Two shape mismatches silently break requests:
-
-    1. Tool calls: Zephyrus carries `function.arguments` as a JSON *string*.
-       Native Ollama expects a JSON *object* and rejects the string form with
-       HTTP 400 ("Value looks like object, but can't find closing '}' symbol"),
-       aborting every follow-up (tool-result) round. Parse the arguments back
-       into an object here, on a shallow copy, leaving non-tool messages
-       untouched. The opaque Gemini `extra_content` (thought_signature) is
-       dropped — it is meaningless to Ollama and only matters when the
-       conversation is replayed to Gemini.
-
-    2. Images (issue #4723): Zephyrus carries multimodal user content as an
-       OpenAI-style list ``[{type: "text", ...}, {type: "image_url",
-       image_url: {url: "data:image/...;base64,XXX"}}, ...]``. Native Ollama
-       does not accept a list for ``content`` — it wants ``content`` as a
-       string plus a separate ``images`` array of raw base64 strings (no
-       ``data:`` prefix). Without this conversion the image blocks pass
-       through untouched, the vision-capable model never sees the picture,
-       and the user gets "I can't see any image" even though the request
-       succeeded.
-    """
-    out: List[Dict] = []
-    for m in messages or []:
-        if not isinstance(m, dict):
-            out.append(m)
-            continue
-
-        nm = dict(m)
-
-        # 1. Tool-call argument strings -> objects.
-        tcs = nm.get("tool_calls")
-        if tcs:
-            new_calls = []
-            for tc in tcs:
-                fn = tc.get("function") or {}
-                args = fn.get("arguments")
-                if isinstance(args, str):
-                    try:
-                        args = json.loads(args) if args.strip() else {}
-                    except (json.JSONDecodeError, TypeError):
-                        args = {}
-                call: Dict = {"function": {"name": fn.get("name", ""), "arguments": args or {}}}
-                if tc.get("id"):
-                    call["id"] = tc["id"]
-                new_calls.append(call)
-            nm["tool_calls"] = new_calls
-
-        # 2. Multimodal content list -> native content string + images array.
-        content = nm.get("content")
-        if isinstance(content, list):
-            text_parts: List[str] = []
-            images: List[str] = list(nm.get("images") or [])
-            for block in content:
-                if not isinstance(block, dict):
-                    continue
-                btype = block.get("type")
-                if btype == "text":
-                    t = block.get("text")
-                    if t:
-                        text_parts.append(str(t))
-                elif btype == "image_url":
-                    url = (block.get("image_url") or {}).get("url", "")
-                    if not url:
-                        continue
-                    if url.startswith("data:"):
-                        # Strip the ``data:[...];base64,`` prefix — native
-                        # Ollama wants only the base64 bytes.
-                        _, _, b64 = url.partition(",")
-                        if b64:
-                            images.append(b64)
-                    else:
-                        # Native Ollama images[] is base64-only; it does
-                        # not fetch HTTP URLs.  Skip unsupported schemes
-                        # rather than sending a non-base64 string that the
-                        # model silently ignores.
-                        logger.warning(
-                            "Skipping non-data image_url (Ollama images[] "
-                            "requires base64): %s",
-                            url[:80],
-                        )
-            nm["content"] = "\n".join(text_parts).strip()
-            if images:
-                nm["images"] = images
-
-        out.append(nm)
-    return out
 
 
-# Backward-compatible alias for callers/tests that imported the older name
-# (it only handled tool messages originally — issue #4723 broadened scope).
-_ollama_normalize_tool_messages = _ollama_normalize_messages
 
 
-def _build_ollama_payload(
-    model: str,
-    messages: List[Dict],
-    temperature: float,
-    max_tokens: int,
-    stream: bool = False,
-    tools: Optional[List[Dict]] = None,
-    num_ctx: Optional[int] = None,
-) -> Dict:
-    """Build the JSON payload for Ollama's /api/chat endpoint.
-
-    ``num_ctx`` sets the input context window. Ollama defaults to 2048
-    when the option is omitted, so a model with a larger advertised
-    window is silently truncated there, and a model with a smaller one
-    gets an oversized window it can't service. Pass the discovered
-    context length through ``num_ctx``; this builder only emits it when
-    the value is trusted (not the ``DEFAULT_CONTEXT`` fallback), so we
-    don't guess for unknown models but do tell Ollama the real window
-    when we know it — even if it's smaller than 2048.
-    """
-    payload: Dict = {
-        "model": model,
-        "messages": _ollama_normalize_messages(messages),
-        "stream": stream,
-    }
-    options: Dict = {}
-    if temperature is not None:
-        options["temperature"] = temperature
-    if max_tokens and max_tokens > 0:
-        options["num_predict"] = max_tokens
-    if num_ctx is not None and num_ctx > 0 and num_ctx != DEFAULT_CONTEXT:
-        options["num_ctx"] = num_ctx
-    if options:
-        payload["options"] = options
-    if tools:
-        payload["tools"] = tools
-    return payload
 
 
-def _parse_ollama_response(data: dict) -> str:
-    message = data.get("message") or {}
-    return message.get("content") or data.get("response") or ""
 
 
-def _host_match(url: str, *domains: str) -> bool:
-    """Return True if url's hostname equals any of `domains` or is a subdomain of one.
-
-    Used by helpers that want "is this Anthropic?" / "is this OpenRouter?"
-    style checks. Prefer this over substring matching on the URL: the
-    substring form gives wrong answers for unrelated paths or query strings
-    that happen to contain the domain text.
-    """
-    if not url:
-        return False
-    try:
-        # rstrip(".") so a fully-qualified host with a trailing dot
-        # ("api.anthropic.com.") still matches "anthropic.com".
-        host = (urlparse(url).hostname or "").lower().rstrip(".")
-    except Exception:
-        return False
-    if not host:
-        return False
-    return any(host == d or host.endswith("." + d) for d in domains)
 
 
-# Kimi Code subscription keys (api.kimi.com/coding/v1) require a whitelisted
-# coding-agent User-Agent; otherwise the API returns 403 access_terminated_error.
-# Tried in order; first success is cached per base URL for later requests.
-KIMI_CODE_USER_AGENTS: tuple[str, ...] = (
-    "claude-code/0.1.0",
-    "claude-code/1.0.0",
-    "KimiCLI/1.0",
-    "Kilo-Code/1.0",
-    "Roo-Code/1.0",
-    "Cursor/1.0",
-)
-KIMI_CODE_USER_AGENT = KIMI_CODE_USER_AGENTS[0]
-_kimi_code_ua_cache: dict[str, str] = {}
 
 
-def _is_kimi_code_url(url: str) -> bool:
-    if not url or not _host_match(url, "kimi.com"):
-        return False
-    try:
-        return "/coding" in (urlparse(url).path or "")
-    except Exception:
-        return False
 
 
-def _kimi_code_base_key(url: str) -> str:
-    """Normalize a Kimi Code chat/models URL to its OpenAI base (.../coding/v1)."""
-    parsed = urlparse(url)
-    path = (parsed.path or "").rstrip("/")
-    for suffix in ("/chat/completions", "/models", "/completions"):
-        if path.endswith(suffix):
-            path = path[: -len(suffix)]
-    path = path.rstrip("/") or "/coding/v1"
-    return f"{parsed.scheme}://{parsed.netloc}{path}"
 
 
-def _is_kimi_code_access_denied(status: int, body: bytes | str) -> bool:
-    if status != 403:
-        return False
-    text = body.decode("utf-8", errors="replace") if isinstance(body, bytes) else (body or "")
-    lower = text.lower()
-    return (
-        "access_terminated_error" in lower
-        or "coding agents" in lower
-        or "only available for coding" in lower
-    )
 
 
-def _kimi_code_ua_candidates(url: str) -> list[str]:
-    if not _is_kimi_code_url(url):
-        return []
-    base_key = _kimi_code_base_key(url)
-    cached = _kimi_code_ua_cache.get(base_key)
-    if cached:
-        return [cached] + [ua for ua in KIMI_CODE_USER_AGENTS if ua != cached]
-    return list(KIMI_CODE_USER_AGENTS)
 
 
-def _remember_kimi_code_user_agent(url: str, user_agent: str) -> None:
-    _kimi_code_ua_cache[_kimi_code_base_key(url)] = user_agent
 
 
-def apply_kimi_code_headers(headers: Optional[Dict], url: str) -> Dict[str, str]:
-    """Pick a Kimi Code User-Agent (cached probe when possible)."""
-    h = dict(headers or {})
-    if not _is_kimi_code_url(url):
-        return h
-    base_key = _kimi_code_base_key(url)
-    cached = _kimi_code_ua_cache.get(base_key)
-    if cached:
-        h["User-Agent"] = cached
-        return h
-    models_url = base_key.rstrip("/") + "/models"
-    from src.tls_overrides import llm_verify
-    for ua in KIMI_CODE_USER_AGENTS:
-        trial = dict(h)
-        trial["User-Agent"] = ua
-        try:
-            r = httpx.get(models_url, headers=trial, timeout=8, verify=llm_verify())
-        except Exception:
-            continue
-        if _is_kimi_code_access_denied(r.status_code, r.content):
-            logger.debug("Kimi Code rejected User-Agent %s (403), trying next", ua)
-            continue
-        if r.status_code < 400:
-            _remember_kimi_code_user_agent(url, ua)
-            h["User-Agent"] = ua
-            return h
-        break
-    h.setdefault("User-Agent", KIMI_CODE_USER_AGENT)
-    return h
 
 
-async def apply_kimi_code_headers_async(client, headers: Optional[Dict], url: str) -> Dict[str, str]:
-    """Pick a Kimi Code User-Agent without blocking the event loop."""
-    h = dict(headers or {})
-    if not _is_kimi_code_url(url):
-        return h
-    base_key = _kimi_code_base_key(url)
-    cached = _kimi_code_ua_cache.get(base_key)
-    if cached:
-        h["User-Agent"] = cached
-        return h
-    models_url = base_key.rstrip("/") + "/models"
-    for ua in KIMI_CODE_USER_AGENTS:
-        trial = dict(h)
-        trial["User-Agent"] = ua
-        try:
-            r = await client.get(models_url, headers=trial, timeout=8)
-        except Exception:
-            continue
-        if _is_kimi_code_access_denied(r.status_code, r.content):
-            logger.debug("Kimi Code rejected User-Agent %s (403), trying next", ua)
-            continue
-        if r.status_code < 400:
-            _remember_kimi_code_user_agent(url, ua)
-            h["User-Agent"] = ua
-            return h
-        break
-    h.setdefault("User-Agent", KIMI_CODE_USER_AGENT)
-    return h
 
 
-def httpx_get_kimi_aware(url: str, headers: Optional[Dict], **kwargs):
-    h = apply_kimi_code_headers(headers, url)
-    if not _is_kimi_code_url(url):
-        return httpx.get(url, headers=h, **kwargs)
-    last = None
-    for ua in _kimi_code_ua_candidates(url):
-        trial = dict(h)
-        trial["User-Agent"] = ua
-        last = httpx.get(url, headers=trial, **kwargs)
-        if not _is_kimi_code_access_denied(last.status_code, last.content):
-            if last.status_code < 400:
-                _remember_kimi_code_user_agent(url, ua)
-            return last
-    return last
 
 
-def httpx_post_kimi_aware(url: str, headers: Optional[Dict], **kwargs):
-    h = apply_kimi_code_headers(headers, url)
-    if not _is_kimi_code_url(url):
-        return httpx.post(url, headers=h, **kwargs)
-    last = None
-    for ua in _kimi_code_ua_candidates(url):
-        trial = dict(h)
-        trial["User-Agent"] = ua
-        last = httpx.post(url, headers=trial, **kwargs)
-        if not _is_kimi_code_access_denied(last.status_code, last.content):
-            if last.status_code < 400:
-                _remember_kimi_code_user_agent(url, ua)
-            return last
-    return last
 
 
-async def httpx_post_kimi_aware_async(client, url: str, headers: Optional[Dict], **kwargs):
-    h = await apply_kimi_code_headers_async(client, headers, url)
-    if not _is_kimi_code_url(url):
-        return await client.post(url, headers=h, **kwargs)
-    last = None
-    for ua in _kimi_code_ua_candidates(url):
-        trial = dict(h)
-        trial["User-Agent"] = ua
-        last = await client.post(url, headers=trial, **kwargs)
-        if not _is_kimi_code_access_denied(last.status_code, last.content):
-            if last.status_code < 400:
-                _remember_kimi_code_user_agent(url, ua)
-            return last
-    return last
 
 
 def _detect_provider(url: str) -> str:
@@ -977,657 +525,58 @@ def _apply_local_generation_stability(payload: Dict, url: str, model: str) -> No
         payload["max_tokens"] = 2048
 
 
-def _provider_headers(provider: str, headers: Optional[Dict] = None) -> Dict[str, str]:
-    h = {"Content-Type": "application/json"}
-    if isinstance(headers, dict):
-        h.update(headers)
-    if provider == "openrouter":
-        h.setdefault("HTTP-Referer", "https://github.com/yash-dev007/zephyrus")
-        h.setdefault("X-OpenRouter-Title", "Zephyrus")
-    if provider == "copilot":
-        # Ensure the Copilot-required headers are present even when the caller
-        # didn't pass pre-built headers (e.g. model listing). build_headers()
-        # already injects these for the live chat path; setdefault keeps any
-        # request-specific values (x-initiator/vision) the caller set.
-        from src.copilot import copilot_headers
-        for k, v in copilot_headers(None).items():
-            h.setdefault(k, v)
-    return h
 
 
-def _provider_label(url: str) -> str:
-    """Human-friendly provider name for error messages."""
-    if not url:
-        return "provider"
-    if _host_match(url, "anthropic.com"): return "Anthropic"
-    if _host_match(url, "ollama.com"): return "Ollama Cloud"
-    if _host_match(url, "x.ai"): return "xAI"
-    if _host_match(url, "openai.com"): return "OpenAI"
-    if _host_match(url, "openrouter.ai"): return "OpenRouter"
-    if _host_match(url, "opencode.ai/zen/go"): return "OpenCode Go"
-    if _host_match(url, "opencode.ai/zen"): return "OpenCode Zen"
-    if _host_match(url, "groq.com"): return "Groq"
-    from src.chatgpt_subscription import is_chatgpt_subscription_base
-    if is_chatgpt_subscription_base(url): return "ChatGPT Subscription"
-    from src.copilot import is_copilot_base
-    if is_copilot_base(url): return "GitHub Copilot"
-    if _host_match(url, "cerebras.ai"):
-        return "cerebras"
-    if _host_match(url, "mistral.ai"): return "Mistral"
-    if _host_match(url, "deepseek.com"): return "DeepSeek"
-    if _host_match(url, "nvidia.com"): return "NVIDIA"
-    if _host_match(url, "googleapis.com"): return "Google"
-    if _host_match(url, "together.xyz", "together.ai"): return "Together"
-    if _host_match(url, "fireworks.ai"): return "Fireworks"
-    if _host_match(url, "kimi.com"):
-        try:
-            if "/coding" in (urlparse(url).path or ""):
-                return "Kimi Code"
-        except Exception:
-            pass
-    if _is_ollama_native_url(url): return "Ollama"
-    try:
-        _parsed_local = urlparse(url)
-        host = (_parsed_local.hostname or "").lower()
-        port = _parsed_local.port
-    except Exception:
-        return "provider"
-    if host in {"localhost", "127.0.0.1", "::1", "0.0.0.0"}:
-        # A port alone is not authoritative: vLLM, SGLang, llama.cpp and plain
-        # OpenAI-compatible servers all routinely share 8000/8080, so naming the
-        # serving tool from the port here would mislabel real setups. The tool is
-        # identified by probing llama-server's native /props endpoint during
-        # discovery (see ModelDiscovery._fingerprint_provider); this stays neutral.
-        return "local endpoint"
-    return host or "provider"
 
 
-def _normalize_chatgpt_subscription_url(url: str) -> str:
-    base = (url or "").strip().rstrip("/")
-    if base.endswith("/responses"):
-        return base
-    return base + "/responses"
 
 
-def _message_content_as_text(content) -> str:
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        parts: list[str] = []
-        for part in content:
-            if not isinstance(part, dict):
-                if part:
-                    parts.append(str(part))
-                continue
-            if isinstance(part.get("text"), str):
-                parts.append(part["text"])
-                continue
-            if isinstance(part.get("content"), str):
-                parts.append(part["content"])
-        return "\n".join(parts)
-    return "" if content is None else str(content)
 
 
-def _chatgpt_subscription_instructions(messages: List[Dict]) -> str:
-    instructions = [
-        _message_content_as_text(msg.get("content")).strip()
-        for msg in messages or []
-        if (msg.get("role") or "") == "system"
-    ]
-    instructions = [part for part in instructions if part]
-    if instructions:
-        return "\n\n".join(instructions)
-    return "You are a helpful AI assistant."
 
 
-def _build_chatgpt_responses_payload(
-    model: str,
-    messages: List[Dict],
-    temperature: float,
-    max_tokens: int,
-    *,
-    stream: bool = False,
-) -> Dict:
-    from src.chatgpt_subscription import build_responses_input
-
-    conversation = [msg for msg in (messages or []) if (msg.get("role") or "") != "system"]
-    payload: Dict = {
-        "model": model,
-        "instructions": _chatgpt_subscription_instructions(messages),
-        "input": build_responses_input(conversation),
-        "stream": stream,
-        "store": False,
-    }
-    if not _restricts_temperature(model):
-        payload["temperature"] = temperature
-    # ChatGPT Subscription Codex API does not support max_output_tokens —
-    # passing it returns HTTP 400 "Unsupported parameter: max_output_tokens".
-    # Do not include it in the payload.
-    return payload
 
 
-def _format_chatgpt_subscription_error(status_code: int, text: str) -> str:
-    if status_code in (401, 403):
-        return "ChatGPT Subscription credentials expired or were rejected. Reconnect the provider."
-    if status_code == 429:
-        return "ChatGPT Subscription quota or rate limit was reached. Retry after the upstream limit resets."
-    return _format_upstream_error(status_code, text, "https://chatgpt.com/backend-api/codex")
 
 
-def _format_upstream_error(status: int, body: bytes | str, url: str) -> str:
-    """Turn an upstream HTTP error into a user-readable sentence.
-
-    Auth failures (401/403) become 'xAI rejected the API key' etc., so the UI
-    stops showing raw JSON like '{"error":{"message":"User not found."}}'.
-    """
-    if isinstance(body, bytes):
-        try:
-            body = body.decode("utf-8", errors="replace")
-        except Exception:
-            body = str(body)
-    provider = _provider_label(url)
-    # Try to pull a message out of the body
-    detail = ""
-    try:
-        j = json.loads(body) if body else {}
-        if isinstance(j, dict):
-            err = j.get("error") or j
-            if isinstance(err, dict):
-                detail = (err.get("message") or err.get("detail") or "").strip()
-            elif isinstance(err, str):
-                detail = err.strip()
-    except Exception:
-        detail = (body or "").strip()[:240]
-
-    if status in (401, 403):
-        msg = f"{provider} rejected the API key"
-        if status == 403:
-            msg = f"{provider} denied access (403)"
-        if detail:
-            msg += f" — {detail}"
-        msg += ". Check Model Endpoints → {} and re-paste the key.".format(provider)
-        return msg
-    if status == 404:
-        return f"{provider} returned 404 — check the base URL and model name." + (f" ({detail})" if detail else "")
-    if status == 429:
-        return f"{provider} rate-limited the request (429)." + (f" {detail}" if detail else "")
-    if status >= 500:
-        return f"{provider} is having an outage (HTTP {status})." + (f" {detail}" if detail else "")
-    return f"{provider} returned HTTP {status}" + (f": {detail}" if detail else "")
-
-# Models that require max_completion_tokens instead of max_tokens
-_MAX_COMPLETION_TOKENS_MODELS = {"o1", "o3", "o4", "gpt-4.5", "gpt-5"}
-
-def _uses_max_completion_tokens(model: str) -> bool:
-    """Check if a model requires max_completion_tokens instead of max_tokens."""
-    if not model:
-        return False
-    m = model.lower()
-    return any(m.startswith(p) or f"/{p}" in m for p in _MAX_COMPLETION_TOKENS_MODELS)
-
-# OpenAI reasoning models (o1, o3, o4, gpt-5 families) only accept the default
-# temperature. Sending any explicit value — even 0.0 — returns HTTP 400
-# ("Only the default (1) value is supported"). That otherwise breaks chat when a
-# preset sets a non-default temperature, and makes endpoint probing report a
-# perfectly good model as failing. For these models we omit the field and let
-# the API use its required default. (gpt-4.5 is intentionally excluded — it is
-# not a reasoning model and accepts temperature normally.)
-_FIXED_TEMPERATURE_MODELS = ("o1", "o3", "o4", "gpt-5", "kimi-for-coding")
-
-def _restricts_temperature(model: str) -> bool:
-    """Check if a model rejects any non-default temperature."""
-    if not model:
-        return False
-    m = model.lower()
-    return any(m.startswith(p) or f"/{p}" in m for p in _FIXED_TEMPERATURE_MODELS)
 
 
-# The official Moonshot API fixes temperature at 1.0 in thinking mode and 0.6
-# when thinking is explicitly disabled for Kimi K2.5/K2.6. Any other explicit
-# value returns HTTP 400. Zephyrus does not currently send the `thinking` mode
-# control, so omit temperature and let Moonshot use its default thinking mode.
-# Keep the gate provider-specific: self-hosted Kimi deployments may accept
-# custom sampling values, and older Moonshot models have different defaults.
-def _moonshot_rejects_custom_temperature(provider: str, model: str) -> bool:
-    """Check if the official Moonshot API fixes temperature for this model."""
-    if provider != "moonshot" or not isinstance(model, str):
-        return False
-    model_id = model.lower().rsplit("/", 1)[-1]
-    return bool(re.match(r"^kimi-k2\.(?:5|6)(?:$|[-_:])", model_id))
 
 
-def _omit_temperature(provider: str, model: str) -> bool:
-    """Check if a request should use the provider's default temperature."""
-    return _restricts_temperature(model) or _moonshot_rejects_custom_temperature(
-        provider, model
-    )
 
 
-# Anthropic removed the sampling parameters (temperature, top_p, top_k) starting
-# with Claude Opus 4.7. On Opus 4.7 and later, sending `temperature` at all —
-# even 0.0 — returns HTTP 400. Earlier Claude models (Opus 4.6 and below, every
-# Sonnet/Haiku) still accept temperature in [0.0, 1.0], so the omission must be
-# version-gated rather than applied to all `claude-*` models.
-def _anthropic_rejects_temperature(model: str) -> bool:
-    """Check if a native-Anthropic model rejects the temperature field (Opus 4.7+)."""
-    if not isinstance(model, str) or not model:
-        return False
-    # `(?<![a-z])` anchors "opus" to a word boundary so a substring match like
-    # `oct-opus`/`octopus-4-8` can't be read as Opus (it would otherwise strip
-    # temperature). Cap the minor at 1-2 digits and forbid a trailing digit so a
-    # dated id like `claude-opus-4-20250514` (Opus 4.0) parses as major-only (no
-    # minor match, kept) instead of reading the date `20250514` as a giant minor
-    # that would falsely test >= 4.7. Dated 4.7+ snapshots (`claude-opus-4-7-
-    # 20260201`) keep their explicit minor and are still matched.
-    match = re.search(r"(?<![a-z])opus[-_]?(\d+)[-_.](\d{1,2})(?!\d)", model.lower())
-    if not match:
-        return False
-    return (int(match.group(1)), int(match.group(2))) >= (4, 7)
-
-# Reasoning effort level sent to Mistral thinking-capable models. Mistral's
-# API accepts "high", "medium", "low", "none" — see
-# https://docs.mistral.ai/capabilities/reasoning/. Override via env var
-# ZEPHYRUS_MISTRAL_REASONING_EFFORT (e.g. set to "medium" for cheaper chat).
-_MISTRAL_REASONING_EFFORT = os.getenv("ZEPHYRUS_MISTRAL_REASONING_EFFORT", "high")
-
-# Models that support structured thinking — may output </think> without opening tag
-_THINKING_MODEL_PATTERNS = (
-    "qwen3", "qwq", "deepseek-r1", "deepseek-reasoner", "minimax",
-    "m2-reap", "gemma", "stepfun", "step-3", "step3",
-    "magistral", "mistral-small", "mistral-medium",
-)
-
-def _supports_thinking(model: str) -> bool:
-    """Check if model supports structured thinking output."""
-    if not model:
-        return False
-    m = model.lower()
-    return any(p in m for p in _THINKING_MODEL_PATTERNS)
-
-def _normalize_mistral_content(content):
-    """Mistral returns content as a structured array when reasoning is on:
-        [{"type": "thinking", "thinking": [{"type": "text", "text": "..."}], "closed": true},
-         {"type": "text", "text": "...final answer..."}]
-    Convert to (text, thinking) tuple of plain strings. Pass through strings
-    unchanged so non-Mistral OpenAI-compat endpoints are unaffected.
-    """
-    if isinstance(content, str):
-        return content, ""
-    if not isinstance(content, list):
-        return "", ""
-    text_parts = []
-    thinking_parts = []
-    for block in content:
-        if not isinstance(block, dict):
-            continue
-        btype = block.get("type")
-        if btype == "text":
-            t = block.get("text", "")
-            if t:
-                text_parts.append(t)
-        elif btype == "thinking":
-            inner = block.get("thinking", [])
-            if isinstance(inner, list):
-                for tb in inner:
-                    if isinstance(tb, dict) and tb.get("text"):
-                        thinking_parts.append(tb["text"])
-            elif isinstance(inner, str):
-                thinking_parts.append(inner)
-    return "".join(text_parts), "".join(thinking_parts)
 
 
-def _convert_openai_content_to_anthropic(content):
-    """Convert OpenAI multimodal content blocks to Anthropic format.
-
-    Converts image_url blocks (data URI) → Anthropic image blocks.
-    Passes text blocks through unchanged.
-    """
-    if not isinstance(content, list):
-        return content
-    converted = []
-    for block in content:
-        if not isinstance(block, dict):
-            converted.append(block)
-            continue
-        if block.get("type") == "image_url":
-            url = (block.get("image_url") or {}).get("url", "")
-            # Parse data URI: data:image/<fmt>;base64,<data>
-            if url.startswith("data:"):
-                try:
-                    header, b64_data = url.split(",", 1)
-                    media_type = header.split(";")[0].replace("data:", "")
-                except (ValueError, IndexError):
-                    continue
-                converted.append({
-                    "type": "image",
-                    "source": {
-                        "type": "base64",
-                        "media_type": media_type,
-                        "data": b64_data,
-                    },
-                })
-            else:
-                # External URL — use Anthropic's URL source
-                converted.append({
-                    "type": "image",
-                    "source": {"type": "url", "url": url},
-                })
-        elif block.get("type") == "text":
-            converted.append(block)
-        else:
-            converted.append(block)
-    return converted
 
 
-def _build_anthropic_payload(model, messages, temperature, max_tokens, stream=False, tools=None):
-    """Convert OpenAI-style messages to Anthropic format."""
-    system_parts = []
-    chat_messages = []
-    for m in messages:
-        if m.get("role") == "system":
-            system_parts.append(m.get("content") or "")
-        elif m.get("role") == "tool":
-            # Convert OpenAI tool result to Anthropic format
-            chat_messages.append({
-                "role": "user",
-                "content": [{
-                    "type": "tool_result",
-                    "tool_use_id": m.get("tool_call_id", ""),
-                    "content": m.get("content", ""),
-                }],
-            })
-        elif m.get("role") == "assistant" and isinstance(m.get("tool_calls"), list):
-            # Convert OpenAI assistant tool_calls to Anthropic format
-            content = []
-            if m.get("content"):
-                content.append({"type": "text", "text": m["content"]})
-            for tc in m["tool_calls"]:
-                fn = tc.get("function") or {}
-                args_str = fn.get("arguments") or "{}"
-                try:
-                    args = json.loads(args_str) if isinstance(args_str, str) else args_str
-                except (json.JSONDecodeError, TypeError):
-                    args = {}
-                content.append({
-                    "type": "tool_use",
-                    "id": tc.get("id", ""),
-                    "name": fn.get("name", ""),
-                    "input": args,
-                })
-            chat_messages.append({"role": "assistant", "content": content})
-        else:
-            # Convert multimodal content (image_url → image) for Anthropic
-            content = _convert_openai_content_to_anthropic(m["content"])
-            chat_messages.append({"role": m["role"], "content": content})
-    # Anthropic only accepts temperature in [0.0, 1.0] and 400s on anything above
-    # 1.0. Clamp here (in the Anthropic builder only) so presets/sliders that use
-    # the wider OpenAI 0.0-2.0 range — e.g. the shipped "Nietzsche" preset at 1.2
-    # — don't hard-break every Claude request. OpenAI's own path is left untouched.
-    if temperature is not None:
-        temperature = max(0.0, min(temperature, 1.0))
-    payload = {
-        "model": model,
-        "messages": chat_messages,
-        "max_tokens": max_tokens if max_tokens and max_tokens > 0 else 4096,
-    }
-    # Opus 4.7+ removed the sampling parameters — sending `temperature` (even 0.0)
-    # returns HTTP 400. Omit it for those models; older Claude models still take it.
-    if not _anthropic_rejects_temperature(model):
-        payload["temperature"] = temperature
-    if system_parts:
-        system_text = "\n\n".join(system_parts)
-        # Send `system` as a structured text block so we can attach a prompt-cache
-        # breakpoint. The agent loop re-sends this same large prefix every round;
-        # caching it makes Anthropic re-read it from cache (~90% cheaper, lower TTFB)
-        # instead of re-billing it. Skip caching tiny one-off prompts, where the
-        # cache-WRITE premium wouldn't pay back (no reuse). Presence of `tools`
-        # means an agentic/multi-round call, where the prefix is always reused.
-        system_block = {"type": "text", "text": system_text}
-        if tools or len(system_text) > 4000:
-            system_block["cache_control"] = {"type": "ephemeral"}
-        payload["system"] = [system_block]
-    if stream:
-        payload["stream"] = True
-    # Convert OpenAI-format tools to Anthropic format
-    if tools:
-        anthropic_tools = []
-        for t in tools:
-            if t.get("type") == "function":
-                fn = t["function"]
-                anthropic_tools.append({
-                    "name": fn["name"],
-                    "description": fn.get("description", ""),
-                    "input_schema": fn.get("parameters", {"type": "object", "properties": {}}),
-                })
-        if anthropic_tools:
-            # Cache the tool schemas too — they're stable for the whole agent run.
-            # The breakpoint caches all tool defs preceding it in the request.
-            anthropic_tools[-1]["cache_control"] = {"type": "ephemeral"}
-            payload["tools"] = anthropic_tools
-    return payload
-
-def _build_anthropic_headers(headers):
-    """Convert Bearer auth to x-api-key for Anthropic."""
-    h = {"Content-Type": "application/json", "anthropic-version": "2023-06-01"}
-    if headers:
-        for k, v in headers.items():
-            if k.lower() == "authorization" and isinstance(v, str) and v.startswith("Bearer "):
-                h["x-api-key"] = v[7:]
-            else:
-                h[k] = v
-    return h
-
-def _parse_anthropic_response(data: dict) -> str:
-    """Extract text from an Anthropic response.
-
-    The Messages API `content` is an array that can hold more than one text
-    block (e.g. text split around a tool_use block, or citation-segmented
-    text). Concatenate them all instead of returning only the first, which
-    silently dropped the rest of the reply.
-    """
-    return "".join(
-        block.get("text", "")
-        for block in data.get("content", [])
-        if isinstance(block, dict) and block.get("type") == "text"
-    )
 
 
-def _as_content_blocks(content) -> List[Dict]:
-    """Coerce a message `content` into a list of content blocks.
-
-    A list (multimodal: text + image parts) passes through; a non-empty string
-    becomes a single text block; None/empty yields no blocks. Used when merging
-    consecutive user messages so multimodal content isn't str()-ed away.
-    """
-    if isinstance(content, list):
-        return content
-    if content:
-        return [{"type": "text", "text": str(content)}]
-    return []
 
 
-def _is_untrusted_context_content(content) -> bool:
-    if isinstance(content, str):
-        return (
-            content.startswith("UNTRUSTED SOURCE DATA\n")
-            or "<<<UNTRUSTED_SOURCE_DATA>>>" in content
-        )
-    if isinstance(content, list):
-        return any(
-            isinstance(block, dict)
-            and block.get("type") == "text"
-            and _is_untrusted_context_content(block.get("text") or "")
-            for block in content
-        )
-    return False
 
 
-_REFERENCE_CONTEXT_BOUNDARY = "Reference context received."
 
 
-def _sanitize_llm_messages(messages: List[Dict]) -> List[Dict]:
-    """Strip Zephyrus-only metadata before sending messages to providers.
-
-    Per the OpenAI chat format: user/system messages must have content; a tool
-    message needs content + tool_call_id; an assistant message may carry content,
-    tool_calls, or both. The old guard required content on every message, which
-    dropped a valid assistant message that has only tool_calls — e.g. the
-    follow-up message _append_tool_results builds for a no-prose native tool call
-    (content=None, since Gemini/Ollama reject tool_calls alongside ""). Dropping
-    it leaves the tool result dangling and breaks the next round.
-    """
-    allowed = {"role", "content", "name", "tool_call_id", "tool_calls", "function_call", "reasoning_content"}
-    cleaned = []
-    for msg in messages or []:
-        if not isinstance(msg, dict):
-            continue
-        item = {k: v for k, v in msg.items() if k in allowed and v is not None}
-        role = item.get("role")
-        if not role:
-            continue
-        if role == "assistant":
-            # Re-add an explicit content=None when the message is tool-calls-only
-            # (the None was stripped above) so the provider gets the spec-correct
-            # `content: null`, not an omitted key.
-            if "content" not in item and item.get("tool_calls"):
-                item["content"] = None
-            if "content" in item or item.get("tool_calls"):
-                cleaned.append(item)
-        elif role == "tool":
-            if "content" in item and "tool_call_id" in item:
-                cleaned.append(item)
-        elif "content" in item:
-            cleaned.append(item)
-
-    # Repair tool-call adjacency before sending to any OpenAI-compatible
-    # provider. Trimming/compaction/retries can leave `role:"tool"` messages
-    # without their immediately-preceding assistant `tool_calls` parent, which
-    # DeepSeek rejects with:
-    # "Messages with role 'tool' must be a response to a preceding message with
-    # 'tool_calls'". Also strip unanswered assistant tool_calls; some providers
-    # reject those as incomplete conversations.
-    repaired: List[Dict] = []
-    i = 0
-    while i < len(cleaned):
-        msg = cleaned[i]
-        role = msg.get("role")
-
-        if role == "tool":
-            # Orphan tool result. There is no valid assistant tool_calls parent
-            # immediately before this batch, so it cannot be sent.
-            logger.debug("Dropping orphan tool message before provider request")
-            i += 1
-            continue
-
-        tool_calls = msg.get("tool_calls") if role == "assistant" else None
-        if not tool_calls:
-            repaired.append(msg)
-            i += 1
-            continue
-
-        call_ids = [
-            str(tc.get("id"))
-            for tc in tool_calls
-            if isinstance(tc, dict) and tc.get("id")
-        ]
-        expected = set(call_ids)
-        answered_ids = []
-        tool_batch = []
-        j = i + 1
-        while j < len(cleaned) and cleaned[j].get("role") == "tool":
-            tid = str(cleaned[j].get("tool_call_id") or "")
-            if tid in expected and tid not in answered_ids:
-                answered_ids.append(tid)
-                tool_batch.append(cleaned[j])
-            else:
-                logger.debug("Dropping unmatched/duplicate tool message before provider request")
-            j += 1
-
-        if not tool_batch:
-            plain = {k: v for k, v in msg.items() if k != "tool_calls"}
-            if (plain.get("content") or "").strip():
-                repaired.append(plain)
-            else:
-                logger.debug("Dropping unanswered assistant tool_calls before provider request")
-            i = j
-            continue
-
-        answered = set(answered_ids)
-        pruned_calls = [
-            tc for tc in tool_calls
-            if isinstance(tc, dict) and str(tc.get("id")) in answered
-        ]
-        fixed = dict(msg)
-        fixed["tool_calls"] = pruned_calls
-        if "content" not in fixed:
-            fixed["content"] = None
-        repaired.append(fixed)
-        repaired.extend(tool_batch)
-        if len(pruned_calls) != len(tool_calls):
-            logger.debug("Pruned unanswered assistant tool_calls before provider request")
-        i = j
-
-    # Merge consecutive user messages to satisfy strict role alternation
-    # requirements after invalid tool-call fragments have been removed.
-    merged: List[Dict] = []
-    for item in repaired:
-        if not merged:
-            merged.append(item)
-            continue
-
-        last = merged[-1]
-        if last.get("role") == "user" and item.get("role") == "user":
-            if _is_untrusted_context_content(last.get("content")):
-                merged.append({"role": "assistant", "content": _REFERENCE_CONTEXT_BOUNDARY})
-                merged.append(item)
-                continue
-            last_copy = dict(last)
-            lc = last_copy.get("content")
-            ic = item.get("content")
-            if isinstance(lc, list) or isinstance(ic, list):
-                # Preserve multimodal content blocks (e.g. an image part) by
-                # concatenating the block lists. str()-ing a list turned an
-                # image message into its Python repr and dropped the image.
-                merged_blocks = _as_content_blocks(lc) + _as_content_blocks(ic)
-                if merged_blocks:
-                    last_copy["content"] = merged_blocks
-                else:
-                    last_copy.pop("content", None)
-            else:
-                last_str = str(lc) if lc is not None else ""
-                item_str = str(ic) if ic is not None else ""
-                new_content = "\n\n".join(part for part in (last_str, item_str) if part)
-                if new_content:
-                    last_copy["content"] = new_content
-                else:
-                    last_copy.pop("content", None)
-            merged[-1] = last_copy
-        else:
-            merged.append(item)
-
-    return merged
 
 
-def _normalize_anthropic_url(url: str) -> str:
-    """Ensure Anthropic URL points to /v1/messages."""
-    url = url.rstrip("/")
-    if url.endswith("/v1/messages"):
-        return url
-    if url.endswith("/v1"):
-        return url + "/messages"
-    return url + "/v1/messages"
 
 
-def _model_list_base(url: str) -> str:
-    """Normalize model/chat URLs to the configured endpoint base."""
-    base = (url or "").strip().rstrip("/")
-    for suffix in ("/models", "/chat/completions", "/completions", "/v1/messages", "/responses"):
-        if base.endswith(suffix):
-            base = base[: -len(suffix)].rstrip("/")
-    for suffix in ("/chat", "/tags", "/generate"):
-        if base.endswith("/api" + suffix):
-            base = base[: -len(suffix)].rstrip("/")
-    return base
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 def _parse_model_cache(raw) -> List[str]:
@@ -1761,72 +710,215 @@ def normalize_model_id(
             return a
     return None
 
+# ── Request building ──────────────────────────────────────────────────────
+def _build_openai_chat_payload(
+    model: str,
+    messages: List[Dict],
+    temperature: float,
+    max_tokens: int,
+    *,
+    provider: str,
+    url: str,
+    target_url: str,
+    response_format: Optional[Dict] = None,
+    session_id: Optional[str] = None,
+    suppress_ollama_thinking: bool = False,
+    apply_cache_affinity: bool = False,
+) -> Dict:
+    """Build an OpenAI-compatible chat payload with provider-specific tweaks."""
+    payload: Dict = {
+        "model": model,
+        "messages": messages,
+        "temperature": temperature,
+    }
+    if _omit_temperature(provider, model):
+        payload.pop("temperature", None)
+    if max_tokens and max_tokens > 0:
+        tok_key = "max_completion_tokens" if _uses_max_completion_tokens(model) else "max_tokens"
+        payload[tok_key] = max_tokens
+    if suppress_ollama_thinking and _is_ollama_openai_compat_url(url) and _supports_thinking(model):
+        payload["think"] = False
+    if provider == "mistral" and _supports_thinking(model):
+        payload["reasoning_effort"] = _MISTRAL_REASONING_EFFORT
+    if response_format:
+        payload["response_format"] = response_format
+    if apply_cache_affinity:
+        _apply_local_cache_affinity(payload, url, session_id)
+    _apply_local_generation_stability(payload, target_url, model)
+    return payload
+
+
+def _build_nonstream_request(
+    url: str,
+    model: str,
+    messages: List[Dict],
+    temperature: float,
+    max_tokens: int,
+    headers: Optional[Dict],
+    *,
+    response_format: Optional[Dict] = None,
+    session_id: Optional[str] = None,
+    async_path: bool = False,
+) -> Tuple[str, str, Dict[str, str], Dict]:
+    """Return ``(provider, target_url, headers, payload)`` for a non-stream call."""
+    headers = _coerce_headers(headers)
+    provider = _detect_provider(url)
+
+    if provider == "anthropic":
+        target_url = _normalize_anthropic_url(url)
+        h = _build_anthropic_headers(headers)
+        payload = _build_anthropic_payload(model, messages, temperature, max_tokens)
+    elif provider == "ollama":
+        target_url = _normalize_ollama_url(url)
+        h = {"Content-Type": "application/json"}
+        if headers:
+            h.update(headers)
+        payload = _build_ollama_payload(
+            model, messages, temperature, max_tokens,
+            stream=False, num_ctx=get_context_length(url, model),
+        )
+    else:
+        target_url = _normalize_openai_chat_url(url)
+        h = _provider_headers(provider, headers)
+        if provider == "copilot":
+            from src.copilot import apply_request_headers
+            apply_request_headers(h, messages)
+        payload = _build_openai_chat_payload(
+            model, messages, temperature, max_tokens,
+            provider=provider, url=url, target_url=target_url,
+            response_format=response_format,
+            session_id=session_id,
+            suppress_ollama_thinking=async_path,
+            apply_cache_affinity=async_path,
+        )
+    return provider, target_url, h, payload
+
+
+def _build_stream_request(
+    url: str,
+    model: str,
+    messages: List[Dict],
+    temperature: float,
+    max_tokens: int,
+    headers: Optional[Dict],
+    tools: Optional[List[Dict]],
+    session_id: Optional[str],
+    tool_choice_none: bool,
+) -> Tuple[str, str, Dict[str, str], Dict]:
+    """Return ``(provider, target_url, headers, payload)`` for a streaming call."""
+    headers = _coerce_headers(headers)
+    provider = _detect_provider(url)
+
+    if provider == "anthropic":
+        target_url = _normalize_anthropic_url(url)
+        h = _build_anthropic_headers(headers)
+        payload = _build_anthropic_payload(
+            model, messages, temperature, max_tokens, stream=True, tools=tools
+        )
+    elif provider == "ollama":
+        target_url = _normalize_ollama_url(url)
+        h = {"Content-Type": "application/json"}
+        if headers:
+            h.update(headers)
+        payload = _build_ollama_payload(
+            model, messages, temperature, max_tokens,
+            stream=True, tools=tools, num_ctx=get_context_length(url, model),
+        )
+    elif provider == "chatgpt-subscription":
+        target_url = _normalize_chatgpt_subscription_url(url)
+        h = _provider_headers(provider, headers)
+        payload = _build_chatgpt_responses_payload(
+            model, messages, temperature, max_tokens, stream=True
+        )
+    else:
+        target_url = _normalize_openai_chat_url(url)
+        payload = {
+            "model": model,
+            "messages": messages,
+            "temperature": temperature,
+            "stream": True,
+        }
+        if _omit_temperature(provider, model):
+            payload.pop("temperature", None)
+        if provider not in {"openrouter", "groq"}:
+            payload["stream_options"] = {"include_usage": True}
+        if max_tokens and max_tokens > 0:
+            tok_key = "max_completion_tokens" if _uses_max_completion_tokens(model) else "max_tokens"
+            payload[tok_key] = max_tokens
+        if tools:
+            payload["tools"] = tools
+        elif tool_choice_none:
+            payload["tool_choice"] = "none"
+        # Mistral thinking-capable models — send reasoning_effort so Mistral
+        # activates thinking mode and returns structured reasoning_content.
+        if provider == "mistral" and _supports_thinking(model):
+            payload["reasoning_effort"] = _MISTRAL_REASONING_EFFORT
+        # Ollama's OpenAI-compat /v1 endpoint swallows tool calls inside
+        # <think> blocks for thinking models; suppress thinking there.
+        if _is_ollama_openai_compat_url(url) and _supports_thinking(model):
+            payload["think"] = False
+        _apply_local_cache_affinity(payload, url, session_id)
+        _apply_local_generation_stability(payload, target_url, model)
+        h = _provider_headers(provider, headers)
+        if provider == "copilot":
+            from src.copilot import apply_request_headers
+            apply_request_headers(h, messages)
+    return provider, target_url, h, payload
+
+
+# ── Response parsing ──────────────────────────────────────────────────────
+def _parse_provider_response(provider: str, data: dict) -> str:
+    """Extract assistant text from a provider response payload."""
+    if provider == "anthropic":
+        return _parse_anthropic_response(data)
+    if provider == "ollama":
+        return _parse_ollama_response(data)
+    msg = data["choices"][0]["message"]
+    content = msg.get("content")
+    if isinstance(content, list):
+        # Mistral structured content — extract thinking + text
+        text_part, thinking_part = _normalize_mistral_content(content)
+        if thinking_part:
+            return thinking_part + "\n\n" + (text_part or "")
+        return text_part or msg.get("reasoning_content") or ""
+    return content or msg.get("reasoning_content") or ""
+
+
+def _extract_usage(provider: str, data: dict) -> Dict[str, int]:
+    """Normalize provider usage counters to prompt/completion tokens."""
+    if provider == "anthropic":
+        usage = data.get("usage") or {}
+        return {
+            "prompt_tokens": usage.get("input_tokens", 0),
+            "completion_tokens": usage.get("output_tokens", 0),
+        }
+    if provider == "ollama":
+        return {
+            "prompt_tokens": data.get("prompt_eval_count", 0),
+            "completion_tokens": data.get("eval_count", 0),
+        }
+    usage = data.get("usage") or {}
+    return {
+        "prompt_tokens": usage.get("prompt_tokens", 0),
+        "completion_tokens": usage.get("completion_tokens", 0),
+    }
+
+
 def llm_call(url: str, model: str, messages: List[Dict], temperature: float = LLMConfig.DEFAULT_TEMPERATURE,
              max_tokens: int = LLMConfig.DEFAULT_MAX_TOKENS, headers: Optional[Dict] = None, 
              timeout: int = LLMConfig.DEFAULT_TIMEOUT, prompt_type: Optional[str] = None) -> str:
     """Synchronous LLM call with optional prompt type enhancement."""
-    h = _provider_headers(_detect_provider(url))
-    # Tolerate headers that arrive as a JSON string (some sessions stored them
-    # double-encoded) — otherwise h.update() throws "dictionary update sequence
-    # element #0 has length 1; 2 is required".
-    if isinstance(headers, str):
-        try:
-            headers = json.loads(headers)
-        except Exception:
-            headers = None
-    if isinstance(headers, dict):
-        h.update(headers)
+    messages_copy = _prepare_messages(messages)
 
-    messages_copy = _sanitize_llm_messages(messages)
-
-    # Consolidate multiple system messages into one at the start.
-    sys_parts = []
-    non_sys = []
-    for m in messages_copy:
-        if m.get("role") == "system":
-            sys_parts.append(m.get('content') or '')
-        else:
-            non_sys.append(m)
-    if sys_parts:
-        messages_copy = [{"role": "system", "content": "\n\n".join(sys_parts)}] + non_sys
-    else:
-        messages_copy = non_sys
-
-    provider = _detect_provider(url)
     cache_key = _get_cache_key(url, model, messages_copy, temperature, max_tokens)
     cached_response = _get_cached_response(cache_key)
     if cached_response:
         logger.debug(f"Returning cached response for key: {cache_key}")
         return cached_response
 
-    if provider == "anthropic":
-        target_url = _normalize_anthropic_url(url)
-        h = _build_anthropic_headers(headers)
-        payload = _build_anthropic_payload(model, messages_copy, temperature, max_tokens)
-    elif provider == "ollama":
-        target_url = _normalize_ollama_url(url)
-        payload = _build_ollama_payload(
-            model, messages_copy, temperature, max_tokens,
-            stream=False, num_ctx=get_context_length(url, model),
-        )
-    else:
-        target_url = _normalize_openai_chat_url(url)
-        if provider == "copilot":
-            from src.copilot import apply_request_headers
-            apply_request_headers(h, messages_copy)
-        payload = {
-            "model": model,
-            "messages": messages_copy,
-            "temperature": temperature,
-        }
-        if _omit_temperature(provider, model):
-            payload.pop("temperature", None)
-        if max_tokens and max_tokens > 0:
-            tok_key = "max_completion_tokens" if _uses_max_completion_tokens(model) else "max_tokens"
-            payload[tok_key] = max_tokens
-        _apply_local_generation_stability(payload, target_url, model)
-        if provider == "mistral" and _supports_thinking(model):
-            payload["reasoning_effort"] = _MISTRAL_REASONING_EFFORT
+    provider, target_url, h, payload = _build_nonstream_request(
+        url, model, messages_copy, temperature, max_tokens, headers,
+    )
     try:
         note_model_activity(target_url, model)
         r = httpx_post_kimi_aware(target_url, h, json=payload, timeout=timeout)
@@ -1836,22 +928,7 @@ def llm_call(url: str, model: str, messages: List[Dict], temperature: float = LL
         raise HTTPException(502, f"Upstream {target_url} -> {r.status_code}: {r.text}")
     data = r.json()
     try:
-        if provider == "anthropic":
-            response = _parse_anthropic_response(data)
-        elif provider == "ollama":
-            response = _parse_ollama_response(data)
-        else:
-            msg = data["choices"][0]["message"]
-            content = msg.get("content")
-            if isinstance(content, list):
-                # Mistral structured content — extract thinking + text
-                text_part, thinking_part = _normalize_mistral_content(content)
-                if thinking_part:
-                    response = thinking_part + "\n\n" + (text_part or "")
-                else:
-                    response = text_part or msg.get("reasoning_content") or ""
-            else:
-                response = content or msg.get("reasoning_content") or ""
+        response = _parse_provider_response(provider, data)
         _set_cached_response(cache_key, response)
         return response
     except Exception:
@@ -1940,20 +1017,7 @@ async def llm_call_async(
 ) -> str:
     """Asynchronous LLM call using httpx with connection pooling, timeout, retry logic, and performance logging."""
     provider = _detect_provider(url)
-    messages_copy = _sanitize_llm_messages(messages)
-
-    # Consolidate multiple system messages into one at the start.
-    sys_parts = []
-    non_sys = []
-    for m in messages_copy:
-        if m.get("role") == "system":
-            sys_parts.append(m.get('content') or '')
-        else:
-            non_sys.append(m)
-    if sys_parts:
-        messages_copy = [{"role": "system", "content": "\n\n".join(sys_parts)}] + non_sys
-    else:
-        messages_copy = non_sys
+    messages_copy = _prepare_messages(messages)
 
     cache_key = _get_cache_key(
         url, model, messages_copy, temperature, max_tokens, response_format
@@ -2017,44 +1081,12 @@ async def llm_call_async(
         _set_cached_response(cache_key, response)
         return response
 
-    if provider == "anthropic":
-        target_url = _normalize_anthropic_url(url)
-        h = _build_anthropic_headers(headers)
-        payload = _build_anthropic_payload(model, messages_copy, temperature, max_tokens)
-    elif provider == "ollama":
-        target_url = _normalize_ollama_url(url)
-        h = {"Content-Type": "application/json"}
-        if headers:
-            h.update(headers)
-        payload = _build_ollama_payload(
-            model, messages_copy, temperature, max_tokens,
-            stream=False, num_ctx=get_context_length(url, model),
-        )
-    else:
-        target_url = _normalize_openai_chat_url(url)
-        h = _provider_headers(provider, headers)
-        if provider == "copilot":
-            from src.copilot import apply_request_headers
-            apply_request_headers(h, messages_copy)
-        payload = {
-            "model": model,
-            "messages": messages_copy,
-            "temperature": temperature,
-        }
-        if _omit_temperature(provider, model):
-            payload.pop("temperature", None)
-        if max_tokens and max_tokens > 0:
-            tok_key = "max_completion_tokens" if _uses_max_completion_tokens(model) else "max_tokens"
-            payload[tok_key] = max_tokens
-        # Suppress thinking for qwen3/gemma4 on Ollama /v1 — same as stream_llm.
-        if _is_ollama_openai_compat_url(url) and _supports_thinking(model):
-            payload["think"] = False
-        if provider == "mistral" and _supports_thinking(model):
-            payload["reasoning_effort"] = _MISTRAL_REASONING_EFFORT
-        if response_format:
-            payload["response_format"] = response_format
-        _apply_local_cache_affinity(payload, url, session_id)
-        _apply_local_generation_stability(payload, target_url, model)
+    provider, target_url, h, payload = _build_nonstream_request(
+        url, model, messages_copy, temperature, max_tokens, headers,
+        response_format=response_format,
+        session_id=session_id,
+        async_path=True,
+    )
 
     if _is_host_dead(target_url):
         raise HTTPException(503, f"Upstream {_host_key(target_url)} marked unreachable (cooldown active)")
@@ -2084,27 +1116,8 @@ async def llm_call_async(
             _clear_host_dead(target_url)
             data = r.json()
             try:
-                if provider == "anthropic":
-                    response = _parse_anthropic_response(data)
-                    _usage = data.get("usage") or {}
-                    _usage = {
-                        "prompt_tokens": _usage.get("input_tokens", 0),
-                        "completion_tokens": _usage.get("output_tokens", 0),
-                    }
-                elif provider == "ollama":
-                    response = _parse_ollama_response(data)
-                    _usage = {
-                        "prompt_tokens": data.get("prompt_eval_count", 0),
-                        "completion_tokens": data.get("eval_count", 0),
-                    }
-                else:
-                    msg = data["choices"][0]["message"]
-                    response = msg.get("content") or msg.get("reasoning_content") or ""
-                    _usage = data.get("usage") or {}
-                    _usage = {
-                        "prompt_tokens": _usage.get("prompt_tokens", 0),
-                        "completion_tokens": _usage.get("completion_tokens", 0),
-                    }
+                response = _parse_provider_response(provider, data)
+                _usage = _extract_usage(provider, data)
                 if usage_callback and any(_usage.values()):
                     try:
                         usage_callback(_usage)
@@ -2163,339 +1176,275 @@ async def stream_llm(url: str, model: str, messages: List[Dict], temperature: fl
             yield chunk
 
 
-async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperature: float = LLMConfig.DEFAULT_TEMPERATURE,
-                            max_tokens: int = LLMConfig.DEFAULT_MAX_TOKENS, headers: Optional[Dict] = None,
-                            timeout: int = LLMConfig.STREAM_TIMEOUT, prompt_type: Optional[str] = None,
-                            tools: Optional[List[Dict]] = None, session_id: Optional[str] = None,
-                            tool_choice_none: bool = False):
-    """Stream LLM responses with improved error handling.
-
-    Yields SSE chunks:
-      - data: {"delta": "text"}           — text content
-      - data: {"type": "tool_calls", ...}  — accumulated native tool calls (before DONE)
-      - event: error                       — errors
-      - data: [DONE]                       — end of stream
-    """
-    provider = _detect_provider(url)
-    messages_copy = _sanitize_llm_messages(messages)
-
-    # Consolidate multiple system messages into one at the start.
-    # Some models (e.g. Qwen3.5) reject system messages that aren't first.
-    sys_parts = []
-    non_sys = []
-    for m in messages_copy:
-        if m.get("role") == "system":
-            sys_parts.append(m.get('content') or '')
-        else:
-            non_sys.append(m)
-    if sys_parts:
-        messages_copy = [{"role": "system", "content": "\n\n".join(sys_parts)}] + non_sys
-    else:
-        messages_copy = non_sys
-
-    if provider == "anthropic":
-        target_url = _normalize_anthropic_url(url)
-        h = _build_anthropic_headers(headers)
-        payload = _build_anthropic_payload(model, messages_copy, temperature, max_tokens, stream=True, tools=tools)
-    elif provider == "ollama":
-        target_url = _normalize_ollama_url(url)
-        h = {"Content-Type": "application/json"}
-        if headers:
-            h.update(headers)
-        payload = _build_ollama_payload(
-            model, messages_copy, temperature, max_tokens,
-            stream=True, tools=tools, num_ctx=get_context_length(url, model),
-        )
-    elif provider == "chatgpt-subscription":
-        target_url = _normalize_chatgpt_subscription_url(url)
-        h = _provider_headers(provider, headers)
-        payload = _build_chatgpt_responses_payload(model, messages_copy, temperature, max_tokens, stream=True)
-    else:
-        target_url = _normalize_openai_chat_url(url)
-        payload = {
-            "model": model,
-            "messages": messages_copy,
-            "temperature": temperature,
-            "stream": True,
-        }
-        if _omit_temperature(provider, model):
-            payload.pop("temperature", None)
-        if provider not in {"openrouter", "groq"}:
-            payload["stream_options"] = {"include_usage": True}
-        if max_tokens and max_tokens > 0:
-            tok_key = "max_completion_tokens" if _uses_max_completion_tokens(model) else "max_tokens"
-            payload[tok_key] = max_tokens
-        if tools:
-            payload["tools"] = tools
-        elif tool_choice_none:
-            payload["tool_choice"] = "none"
-        # Mistral thinking-capable models — send reasoning_effort so Mistral
-        # activates thinking mode and returns structured reasoning_content.
-        # Effort level is configurable via ZEPHYRUS_MISTRAL_REASONING_EFFORT
-        # (high / medium / low / none); default "high".
-        if provider == "mistral" and _supports_thinking(model):
-            payload["reasoning_effort"] = _MISTRAL_REASONING_EFFORT
-        # For Ollama's OpenAI-compat /v1 endpoint with thinking models (qwen3,
-        # gemma4, etc.), suppress thinking so tool calls aren't swallowed inside
-        # <think> blocks. Ollama /v1 accepts "think": false as a top-level param.
-        if _is_ollama_openai_compat_url(url) and _supports_thinking(model):
-            payload["think"] = False
-        _apply_local_cache_affinity(payload, url, session_id)
-        _apply_local_generation_stability(payload, target_url, model)
-        h = _provider_headers(provider, headers)
-        if provider == "copilot":
-            from src.copilot import apply_request_headers
-            apply_request_headers(h, messages_copy)
-
-    # Connect budget from LLMConfig.CONNECT_TIMEOUT (env LLM_CONNECT_TIMEOUT).
-    # The dead-host cooldown still bounds a genuinely unreachable upstream, so a
-    # wider connect budget only affects first contact and stops a brief cold
-    # connect blip (offshore/public endpoints) surfacing as a 503 on this stream
-    # path, which -- unlike llm_call -- does not retry the connect.
-    stream_timeout = _stream_timeout(timeout)
-
-    if _is_host_dead(target_url):
-        yield f'event: error\ndata: {json.dumps({"error": f"Upstream {_host_key(target_url)} unreachable (cooldown active)", "status": 503})}\n\n'
-        return
-    note_model_activity(target_url, model)
-    degenerate_guard = _DegenerateStreamGuard(model)
-
-    # ── ChatGPT Subscription / Codex Responses streaming ──
-    if provider == "chatgpt-subscription":
-        event_name = ""
-        input_tokens = 0
-        output_tokens = 0
-        try:
-            client = _get_http_client()
-            async with client.stream('POST', target_url, json=payload, headers=h, timeout=stream_timeout) as r:
-                _clear_host_dead(target_url)
-                if r.status_code != 200:
-                    raw = (await r.aread()).decode(errors="replace")
-                    friendly = _format_chatgpt_subscription_error(r.status_code, raw)
-                    yield f'event: error\ndata: {json.dumps({"status": r.status_code, "text": friendly, "raw": raw[:500]})}\n\n'
+async def _stream_chatgpt_subscription(
+    url: str,
+    model: str,
+    target_url: str,
+    headers: Dict,
+    payload: Dict,
+    stream_timeout: httpx.Timeout,
+    degenerate_guard: "_DegenerateStreamGuard",
+):
+    """Stream the ChatGPT Subscription / Codex Responses protocol."""
+    event_name = ""
+    input_tokens = 0
+    output_tokens = 0
+    try:
+        client = _get_http_client()
+        async with client.stream('POST', target_url, json=payload, headers=headers, timeout=stream_timeout) as r:
+            _clear_host_dead(target_url)
+            if r.status_code != 200:
+                raw = (await r.aread()).decode(errors="replace")
+                friendly = _format_chatgpt_subscription_error(r.status_code, raw)
+                yield f'event: error\ndata: {json.dumps({"status": r.status_code, "text": friendly, "raw": raw[:500]})}\n\n'
+                return
+            async for line in r.aiter_lines():
+                if not line:
+                    continue
+                if line.startswith("event:"):
+                    event_name = line[6:].strip()
+                    continue
+                if not line.startswith("data:"):
+                    continue
+                raw = line[5:].strip()
+                if not raw:
+                    continue
+                try:
+                    data = json.loads(raw)
+                except json.JSONDecodeError:
+                    continue
+                evt = data.get("type") or event_name
+                if evt == "response.output_text.delta":
+                    delta = data.get("delta") or ""
+                    if delta:
+                        _degenerate = degenerate_guard.check(delta)
+                        if _degenerate:
+                            yield _degenerate
+                            return
+                        yield f'data: {json.dumps({"delta": delta})}\n\n'
+                elif evt == "response.completed":
+                    usage = (data.get("response") or {}).get("usage") or data.get("usage") or {}
+                    input_tokens = usage.get("input_tokens") or usage.get("prompt_tokens") or input_tokens
+                    output_tokens = usage.get("output_tokens") or usage.get("completion_tokens") or output_tokens
+                    if input_tokens or output_tokens:
+                        yield f'data: {json.dumps({"type": "usage", "data": {"input_tokens": input_tokens, "output_tokens": output_tokens}})}\n\n'
+                    yield "data: [DONE]\n\n"
                     return
-                async for line in r.aiter_lines():
-                    if not line:
-                        continue
-                    if line.startswith("event:"):
-                        event_name = line[6:].strip()
-                        continue
-                    if not line.startswith("data:"):
-                        continue
-                    raw = line[5:].strip()
-                    if not raw:
-                        continue
-                    try:
-                        data = json.loads(raw)
-                    except json.JSONDecodeError:
-                        continue
-                    evt = data.get("type") or event_name
-                    if evt == "response.output_text.delta":
-                        delta = data.get("delta") or ""
-                        if delta:
-                            _degenerate = degenerate_guard.check(delta)
-                            if _degenerate:
-                                yield _degenerate
-                                return
-                            yield f'data: {json.dumps({"delta": delta})}\n\n'
-                    elif evt == "response.completed":
-                        usage = (data.get("response") or {}).get("usage") or data.get("usage") or {}
-                        input_tokens = usage.get("input_tokens") or usage.get("prompt_tokens") or input_tokens
-                        output_tokens = usage.get("output_tokens") or usage.get("completion_tokens") or output_tokens
-                        if input_tokens or output_tokens:
-                            yield f'data: {json.dumps({"type": "usage", "data": {"input_tokens": input_tokens, "output_tokens": output_tokens}})}\n\n'
+                elif evt in ("response.failed", "error"):
+                    err = data.get("error") or (data.get("response") or {}).get("error") or {}
+                    text = err.get("message") if isinstance(err, dict) else str(err or "ChatGPT Subscription request failed")
+                    yield f'event: error\ndata: {json.dumps({"status": 502, "text": text})}\n\n'
+                    return
+            yield "data: [DONE]\n\n"
+    except (httpx.ConnectError, httpx.ConnectTimeout) as e:
+        _cooled = _mark_host_dead(target_url)
+        _tail = f" — host cooled for {DEAD_HOST_COOLDOWN:.0f}s" if _cooled else " — transient, will retry"
+        logger.warning(f"ChatGPT Subscription stream connect to {target_url} failed: {e}{_tail}")
+        yield f'event: error\ndata: {json.dumps({"error": f"Cannot reach {_host_key(target_url)}", "status": 503})}\n\n'
+    except httpx.ReadTimeout:
+        yield f'event: error\ndata: {json.dumps({"error": "Read timeout", "status": 504})}\n\n'
+    except httpx.NetworkError:
+        yield f'event: error\ndata: {json.dumps({"error": "Network error", "status": 502})}\n\n'
+    except Exception as e:
+        logger.error(f"ChatGPT Subscription stream error: {e}")
+        yield f'event: error\ndata: {json.dumps({"error": str(e), "status": 502})}\n\n'
+
+
+async def _stream_ollama(
+    url: str,
+    model: str,
+    target_url: str,
+    headers: Dict,
+    payload: Dict,
+    stream_timeout: httpx.Timeout,
+    degenerate_guard: "_DegenerateStreamGuard",
+):
+    """Stream the native Ollama /api/chat NDJSON protocol."""
+    _ollama_tool_calls: List[Dict] = []
+    _harmony_router = _HarmonyStreamRouter()
+    try:
+        client = _get_http_client()
+        async with client.stream('POST', target_url, json=payload, headers=headers, timeout=stream_timeout) as r:
+            _clear_host_dead(target_url)
+            if r.status_code != 200:
+                raw = (await r.aread()).decode(errors="replace")
+                friendly = _format_upstream_error(r.status_code, raw, target_url)
+                yield f'event: error\ndata: {json.dumps({"status": r.status_code, "text": friendly, "raw": raw[:500]})}\n\n'
+                return
+            async for line in r.aiter_lines():
+                if not line:
+                    continue
+                try:
+                    j = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                message = j.get("message") or {}
+                thinking = message.get("thinking") or ""
+                if thinking:
+                    yield _stream_delta_event(thinking, thinking=True)
+                content = message.get("content") or ""
+                if content:
+                    for part, is_thinking in _harmony_router.feed(content):
+                        yield _stream_delta_event(part, thinking=is_thinking)
+                for tc in message.get("tool_calls") or []:
+                    fn = tc.get("function") or {}
+                    if fn.get("name"):
+                        _ollama_tool_calls.append({
+                            "id": tc.get("id") or f"call_{len(_ollama_tool_calls)}",
+                            "name": fn.get("name") or "",
+                            "arguments": json.dumps(fn.get("arguments") or {}),
+                        })
+                if j.get("done"):
+                    for part, is_thinking in _harmony_router.flush():
+                        yield _stream_delta_event(part, thinking=is_thinking)
+                    if _ollama_tool_calls:
+                        yield f'data: {json.dumps({"type": "tool_calls", "calls": _ollama_tool_calls})}\n\n'
+                    if j.get("prompt_eval_count") is not None or j.get("eval_count") is not None:
+                        yield f'data: {json.dumps({"type": "usage", "data": {"input_tokens": j.get("prompt_eval_count", 0), "output_tokens": j.get("eval_count", 0)}})}\n\n'
+                    yield "data: [DONE]\n\n"
+                    return
+            for part, is_thinking in _harmony_router.flush():
+                yield _stream_delta_event(part, thinking=is_thinking)
+            yield "data: [DONE]\n\n"
+    except (httpx.ConnectError, httpx.ConnectTimeout) as e:
+        _cooled = _mark_host_dead(target_url)
+        _tail = f" — host cooled for {DEAD_HOST_COOLDOWN:.0f}s" if _cooled else " — transient, will retry"
+        logger.warning(f"Ollama stream connect to {target_url} failed: {e}{_tail}")
+        yield f'event: error\ndata: {json.dumps({"error": f"Cannot reach {_host_key(target_url)}", "status": 503})}\n\n'
+    except httpx.ReadTimeout:
+        yield f'event: error\ndata: {json.dumps({"error": "Read timeout", "status": 504})}\n\n'
+    except httpx.NetworkError:
+        yield f'event: error\ndata: {json.dumps({"error": "Network error", "status": 502})}\n\n'
+    except Exception as e:
+        logger.error(f"Ollama stream error: {e}")
+        yield f'event: error\ndata: {json.dumps({"error": str(e), "status": 502})}\n\n'
+
+
+async def _stream_anthropic(
+    url: str,
+    model: str,
+    target_url: str,
+    headers: Dict,
+    payload: Dict,
+    stream_timeout: httpx.Timeout,
+    degenerate_guard: "_DegenerateStreamGuard",
+):
+    """Stream the native Anthropic Messages protocol."""
+    _anth_input_tokens = 0
+    _anth_output_tokens = 0
+    # Track tool_use blocks: {index: {id, name, arguments_json}}
+    _anth_tool_blocks: Dict[int, Dict] = {}
+    _anth_block_idx = -1
+    _anth_block_type = ""
+    try:
+        client = _get_http_client()
+        async with client.stream('POST', target_url, json=payload, headers=headers, timeout=stream_timeout) as r:
+            _clear_host_dead(target_url)
+            if r.status_code != 200:
+                raw = (await r.aread()).decode(errors="replace")
+                friendly = _format_upstream_error(r.status_code, raw, target_url)
+                yield f'event: error\ndata: {json.dumps({"status": r.status_code, "text": friendly, "raw": raw[:500]})}\n\n'
+                return
+            async for line in r.aiter_lines():
+                # SSE allows "data:value" with no space after the colon
+                # (the space is optional per the spec). Some gateways and
+                # local servers omit it; gating on "data: " dropped their
+                # entire stream.
+                if not line or not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if not data or not data.startswith("{"):
+                    continue
+                try:
+                    j = json.loads(data)
+                    evt = j.get("type", "")
+                    if evt == "content_block_start":
+                        _anth_block_idx = j.get("index", _anth_block_idx + 1)
+                        cb = j.get("content_block") or {}
+                        _anth_block_type = cb.get("type", "text")
+                        if _anth_block_type == "tool_use":
+                            _anth_tool_blocks[_anth_block_idx] = {
+                                "id": cb.get("id") or f"call_{_anth_block_idx}",
+                                "name": cb.get("name") or "",
+                                "arguments": "",
+                            }
+                    elif evt == "content_block_delta":
+                        delta = j.get("delta") or {}
+                        delta_type = delta.get("type", "")
+                        if delta_type == "text_delta":
+                            text = delta.get("text") or ""
+                            if text:
+                                yield f'data: {json.dumps({"delta": text})}\n\n'
+                        elif delta_type == "input_json_delta":
+                            # Accumulate tool arguments JSON
+                            idx = j.get("index", _anth_block_idx)
+                            if idx in _anth_tool_blocks:
+                                partial = delta.get("partial_json") or ""
+                                _anth_tool_blocks[idx]["arguments"] += partial
+                                # Stream tool arg deltas for doc tools
+                                if partial and _anth_tool_blocks[idx].get("name") in ("create_document", "update_document", "edit_document"):
+                                    yield f'data: {json.dumps({"type": "tool_call_delta", "index": idx, "name": _anth_tool_blocks[idx]["name"], "arg_delta": partial})}\n\n'
+                    elif evt == "message_start":
+                        _u = j.get("message", {}).get("usage", {})
+                        _anth_input_tokens = _u.get("input_tokens", 0)
+                        # Surface prompt-cache effectiveness: cache_read > 0 means the
+                        # stable system+tools prefix was served from cache this round.
+                        _c_read = _u.get("cache_read_input_tokens", 0)
+                        _c_write = _u.get("cache_creation_input_tokens", 0)
+                        if _c_read or _c_write:
+                            logger.info(
+                                "[anthropic-cache] read=%s write=%s fresh_input=%s",
+                                _c_read, _c_write, _anth_input_tokens,
+                            )
+                    elif evt == "message_delta":
+                        _anth_output_tokens = j.get("usage", {}).get("output_tokens", 0)
+                    elif evt == "message_stop":
+                        # Emit accumulated tool calls in OpenAI-compatible format
+                        if _anth_tool_blocks:
+                            calls = []
+                            for idx in sorted(_anth_tool_blocks):
+                                tb = _anth_tool_blocks[idx]
+                                calls.append({
+                                    "id": tb["id"],
+                                    "name": tb["name"],
+                                    "arguments": tb["arguments"],
+                                })
+                            yield f'data: {json.dumps({"type": "tool_calls", "calls": calls})}\n\n'
+                        if _anth_input_tokens or _anth_output_tokens:
+                            yield f'data: {json.dumps({"type": "usage", "data": {"input_tokens": _anth_input_tokens, "output_tokens": _anth_output_tokens}})}\n\n'
                         yield "data: [DONE]\n\n"
                         return
-                    elif evt in ("response.failed", "error"):
-                        err = data.get("error") or (data.get("response") or {}).get("error") or {}
-                        text = err.get("message") if isinstance(err, dict) else str(err or "ChatGPT Subscription request failed")
-                        yield f'event: error\ndata: {json.dumps({"status": 502, "text": text})}\n\n'
+                    elif evt == "error":
+                        err_msg = j.get("error", {}).get("message", "Unknown error")
+                        yield f'event: error\ndata: {json.dumps({"error": err_msg, "status": 400})}\n\n'
                         return
-                yield "data: [DONE]\n\n"
-        except (httpx.ConnectError, httpx.ConnectTimeout) as e:
-            _cooled = _mark_host_dead(target_url)
-            _tail = f" — host cooled for {DEAD_HOST_COOLDOWN:.0f}s" if _cooled else " — transient, will retry"
-            logger.warning(f"ChatGPT Subscription stream connect to {target_url} failed: {e}{_tail}")
-            yield f'event: error\ndata: {json.dumps({"error": f"Cannot reach {_host_key(target_url)}", "status": 503})}\n\n'
-        except httpx.ReadTimeout:
-            yield f'event: error\ndata: {json.dumps({"error": "Read timeout", "status": 504})}\n\n'
-        except httpx.NetworkError:
-            yield f'event: error\ndata: {json.dumps({"error": "Network error", "status": 502})}\n\n'
-        except Exception as e:
-            logger.error(f"ChatGPT Subscription stream error: {e}")
-            yield f'event: error\ndata: {json.dumps({"error": str(e), "status": 502})}\n\n'
-        return
+                except json.JSONDecodeError:
+                    continue
+            yield "data: [DONE]\n\n"
+    except (httpx.ConnectError, httpx.ConnectTimeout) as e:
+        _cooled = _mark_host_dead(target_url)
+        _tail = f" — host cooled for {DEAD_HOST_COOLDOWN:.0f}s" if _cooled else " — transient, will retry"
+        logger.warning(f"Anthropic stream connect to {target_url} failed: {e}{_tail}")
+        yield f'event: error\ndata: {json.dumps({"error": f"Cannot reach {_host_key(target_url)}", "status": 503})}\n\n'
+    except httpx.ReadTimeout:
+        yield f'event: error\ndata: {json.dumps({"error": "Read timeout", "status": 504})}\n\n'
+    except httpx.NetworkError:
+        yield f'event: error\ndata: {json.dumps({"error": "Network error", "status": 502})}\n\n'
+    except Exception as e:
+        logger.error(f"Anthropic stream error: {e}")
+        yield f'event: error\ndata: {json.dumps({"error": str(e), "status": 502})}\n\n'
 
-    # ── Native Ollama streaming ──
-    if provider == "ollama":
-        _ollama_tool_calls: List[Dict] = []
-        _harmony_router = _HarmonyStreamRouter()
-        try:
-            client = _get_http_client()
-            async with client.stream('POST', target_url, json=payload, headers=h, timeout=stream_timeout) as r:
-                _clear_host_dead(target_url)
-                if r.status_code != 200:
-                    raw = (await r.aread()).decode(errors="replace")
-                    friendly = _format_upstream_error(r.status_code, raw, target_url)
-                    yield f'event: error\ndata: {json.dumps({"status": r.status_code, "text": friendly, "raw": raw[:500]})}\n\n'
-                    return
-                async for line in r.aiter_lines():
-                    if not line:
-                        continue
-                    try:
-                        j = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-                    message = j.get("message") or {}
-                    thinking = message.get("thinking") or ""
-                    if thinking:
-                        yield _stream_delta_event(thinking, thinking=True)
-                    content = message.get("content") or ""
-                    if content:
-                        for part, is_thinking in _harmony_router.feed(content):
-                            yield _stream_delta_event(part, thinking=is_thinking)
-                    for tc in message.get("tool_calls") or []:
-                        fn = tc.get("function") or {}
-                        if fn.get("name"):
-                            _ollama_tool_calls.append({
-                                "id": tc.get("id") or f"call_{len(_ollama_tool_calls)}",
-                                "name": fn.get("name") or "",
-                                "arguments": json.dumps(fn.get("arguments") or {}),
-                            })
-                    if j.get("done"):
-                        for part, is_thinking in _harmony_router.flush():
-                            yield _stream_delta_event(part, thinking=is_thinking)
-                        if _ollama_tool_calls:
-                            yield f'data: {json.dumps({"type": "tool_calls", "calls": _ollama_tool_calls})}\n\n'
-                        if j.get("prompt_eval_count") is not None or j.get("eval_count") is not None:
-                            yield f'data: {json.dumps({"type": "usage", "data": {"input_tokens": j.get("prompt_eval_count", 0), "output_tokens": j.get("eval_count", 0)}})}\n\n'
-                        yield "data: [DONE]\n\n"
-                        return
-                for part, is_thinking in _harmony_router.flush():
-                    yield _stream_delta_event(part, thinking=is_thinking)
-                yield "data: [DONE]\n\n"
-        except (httpx.ConnectError, httpx.ConnectTimeout) as e:
-            _cooled = _mark_host_dead(target_url)
-            _tail = f" — host cooled for {DEAD_HOST_COOLDOWN:.0f}s" if _cooled else " — transient, will retry"
-            logger.warning(f"Ollama stream connect to {target_url} failed: {e}{_tail}")
-            yield f'event: error\ndata: {json.dumps({"error": f"Cannot reach {_host_key(target_url)}", "status": 503})}\n\n'
-        except httpx.ReadTimeout:
-            yield f'event: error\ndata: {json.dumps({"error": "Read timeout", "status": 504})}\n\n'
-        except httpx.NetworkError:
-            yield f'event: error\ndata: {json.dumps({"error": "Network error", "status": 502})}\n\n'
-        except Exception as e:
-            logger.error(f"Ollama stream error: {e}")
-            yield f'event: error\ndata: {json.dumps({"error": str(e), "status": 502})}\n\n'
-        return
 
-    # ── Anthropic streaming ──
-    if provider == "anthropic":
-        _anth_input_tokens = 0
-        _anth_output_tokens = 0
-        # Track tool_use blocks: {index: {id, name, arguments_json}}
-        _anth_tool_blocks: Dict[int, Dict] = {}
-        _anth_block_idx = -1
-        _anth_block_type = ""
-        try:
-            client = _get_http_client()
-            async with client.stream('POST', target_url, json=payload, headers=h, timeout=stream_timeout) as r:
-                _clear_host_dead(target_url)
-                if r.status_code != 200:
-                    raw = (await r.aread()).decode(errors="replace")
-                    friendly = _format_upstream_error(r.status_code, raw, target_url)
-                    yield f'event: error\ndata: {json.dumps({"status": r.status_code, "text": friendly, "raw": raw[:500]})}\n\n'
-                    return
-                async for line in r.aiter_lines():
-                    # SSE allows "data:value" with no space after the colon
-                    # (the space is optional per the spec). Some gateways and
-                    # local servers omit it; gating on "data: " dropped their
-                    # entire stream.
-                    if not line or not line.startswith("data:"):
-                        continue
-                    data = line[5:].strip()
-                    if not data or not data.startswith("{"):
-                        continue
-                    try:
-                        j = json.loads(data)
-                        evt = j.get("type", "")
-                        if evt == "content_block_start":
-                            _anth_block_idx = j.get("index", _anth_block_idx + 1)
-                            cb = j.get("content_block") or {}
-                            _anth_block_type = cb.get("type", "text")
-                            if _anth_block_type == "tool_use":
-                                _anth_tool_blocks[_anth_block_idx] = {
-                                    "id": cb.get("id") or f"call_{_anth_block_idx}",
-                                    "name": cb.get("name") or "",
-                                    "arguments": "",
-                                }
-                        elif evt == "content_block_delta":
-                            delta = j.get("delta") or {}
-                            delta_type = delta.get("type", "")
-                            if delta_type == "text_delta":
-                                text = delta.get("text") or ""
-                                if text:
-                                    yield f'data: {json.dumps({"delta": text})}\n\n'
-                            elif delta_type == "input_json_delta":
-                                # Accumulate tool arguments JSON
-                                idx = j.get("index", _anth_block_idx)
-                                if idx in _anth_tool_blocks:
-                                    partial = delta.get("partial_json") or ""
-                                    _anth_tool_blocks[idx]["arguments"] += partial
-                                    # Stream tool arg deltas for doc tools
-                                    if partial and _anth_tool_blocks[idx].get("name") in ("create_document", "update_document", "edit_document"):
-                                        yield f'data: {json.dumps({"type": "tool_call_delta", "index": idx, "name": _anth_tool_blocks[idx]["name"], "arg_delta": partial})}\n\n'
-                        elif evt == "message_start":
-                            _u = j.get("message", {}).get("usage", {})
-                            _anth_input_tokens = _u.get("input_tokens", 0)
-                            # Surface prompt-cache effectiveness: cache_read > 0 means the
-                            # stable system+tools prefix was served from cache this round.
-                            _c_read = _u.get("cache_read_input_tokens", 0)
-                            _c_write = _u.get("cache_creation_input_tokens", 0)
-                            if _c_read or _c_write:
-                                logger.info(
-                                    "[anthropic-cache] read=%s write=%s fresh_input=%s",
-                                    _c_read, _c_write, _anth_input_tokens,
-                                )
-                        elif evt == "message_delta":
-                            _anth_output_tokens = j.get("usage", {}).get("output_tokens", 0)
-                        elif evt == "message_stop":
-                            # Emit accumulated tool calls in OpenAI-compatible format
-                            if _anth_tool_blocks:
-                                calls = []
-                                for idx in sorted(_anth_tool_blocks):
-                                    tb = _anth_tool_blocks[idx]
-                                    calls.append({
-                                        "id": tb["id"],
-                                        "name": tb["name"],
-                                        "arguments": tb["arguments"],
-                                    })
-                                yield f'data: {json.dumps({"type": "tool_calls", "calls": calls})}\n\n'
-                            if _anth_input_tokens or _anth_output_tokens:
-                                yield f'data: {json.dumps({"type": "usage", "data": {"input_tokens": _anth_input_tokens, "output_tokens": _anth_output_tokens}})}\n\n'
-                            yield "data: [DONE]\n\n"
-                            return
-                        elif evt == "error":
-                            err_msg = j.get("error", {}).get("message", "Unknown error")
-                            yield f'event: error\ndata: {json.dumps({"error": err_msg, "status": 400})}\n\n'
-                            return
-                    except json.JSONDecodeError:
-                        continue
-                yield "data: [DONE]\n\n"
-        except (httpx.ConnectError, httpx.ConnectTimeout) as e:
-            _cooled = _mark_host_dead(target_url)
-            _tail = f" — host cooled for {DEAD_HOST_COOLDOWN:.0f}s" if _cooled else " — transient, will retry"
-            logger.warning(f"Anthropic stream connect to {target_url} failed: {e}{_tail}")
-            yield f'event: error\ndata: {json.dumps({"error": f"Cannot reach {_host_key(target_url)}", "status": 503})}\n\n'
-        except httpx.ReadTimeout:
-            yield f'event: error\ndata: {json.dumps({"error": "Read timeout", "status": 504})}\n\n'
-        except httpx.NetworkError:
-            yield f'event: error\ndata: {json.dumps({"error": "Network error", "status": 502})}\n\n'
-        except Exception as e:
-            logger.error(f"Anthropic stream error: {e}")
-            yield f'event: error\ndata: {json.dumps({"error": str(e), "status": 502})}\n\n'
-        return
-
-    # ── OpenAI-compatible streaming ──
+async def _stream_openai_compatible(
+    url: str,
+    model: str,
+    target_url: str,
+    headers: Dict,
+    payload: Dict,
+    stream_timeout: httpx.Timeout,
+    degenerate_guard: "_DegenerateStreamGuard",
+):
+    """Stream the OpenAI-compatible SSE protocol (the default provider path)."""
     # Accumulate native tool_calls across streaming chunks
     _tc_acc: Dict[int, Dict] = {}  # index -> {id, name, arguments}
     _finish_reason = None
@@ -2536,8 +1485,8 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
 
     try:
         client = _get_http_client()
-        h = await apply_kimi_code_headers_async(client, h, target_url)
-        async with client.stream('POST', target_url, json=payload, headers=h, timeout=stream_timeout) as r:
+        headers = await apply_kimi_code_headers_async(client, headers, target_url)
+        async with client.stream('POST', target_url, json=payload, headers=headers, timeout=stream_timeout) as r:
             _clear_host_dead(target_url)
             if r.status_code != 200:
                 raw = (await r.aread()).decode(errors="replace")
@@ -2793,6 +1742,58 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
     except Exception as e:
         logger.error(f"Stream error: {e}")
         yield f'event: error\ndata: {json.dumps({"error": str(e), "status": 502})}\n\n'
+
+
+_STREAM_HANDLERS = {
+    "chatgpt-subscription": _stream_chatgpt_subscription,
+    "ollama": _stream_ollama,
+    "anthropic": _stream_anthropic,
+}
+
+
+async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperature: float = LLMConfig.DEFAULT_TEMPERATURE,
+                            max_tokens: int = LLMConfig.DEFAULT_MAX_TOKENS, headers: Optional[Dict] = None,
+                            timeout: int = LLMConfig.STREAM_TIMEOUT, prompt_type: Optional[str] = None,
+                            tools: Optional[List[Dict]] = None, session_id: Optional[str] = None,
+                            tool_choice_none: bool = False):
+    """Stream LLM responses with improved error handling.
+
+    Yields SSE chunks:
+      - data: {"delta": "text"}           — text content
+      - data: {"type": "tool_calls", ...}  — accumulated native tool calls (before DONE)
+      - event: error                       — errors
+      - data: [DONE]                       — end of stream
+    """
+    messages_copy = _prepare_messages(messages)
+    provider, target_url, h, payload = _build_stream_request(
+        url, model, messages_copy, temperature, max_tokens, headers,
+        tools, session_id, tool_choice_none,
+    )
+
+    # Connect budget from LLMConfig.CONNECT_TIMEOUT (env LLM_CONNECT_TIMEOUT).
+    # The dead-host cooldown still bounds a genuinely unreachable upstream, so a
+    # wider connect budget only affects first contact and stops a brief cold
+    # connect blip (offshore/public endpoints) surfacing as a 503 on this stream
+    # path, which -- unlike llm_call -- does not retry the connect.
+    stream_timeout = _stream_timeout(timeout)
+
+    if _is_host_dead(target_url):
+        yield f'event: error\ndata: {json.dumps({"error": f"Upstream {_host_key(target_url)} unreachable (cooldown active)", "status": 503})}\n\n'
+        return
+    note_model_activity(target_url, model)
+    degenerate_guard = _DegenerateStreamGuard(model)
+
+    handler = _STREAM_HANDLERS.get(provider, _stream_openai_compatible)
+    async for chunk in handler(
+        url,
+        model,
+        target_url,
+        h,
+        payload,
+        stream_timeout,
+        degenerate_guard,
+    ):
+        yield chunk
 
 
 def _summarize_stream_error(err_chunk: Optional[str]) -> str:

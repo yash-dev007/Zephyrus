@@ -6,22 +6,76 @@ The admin manage_* tools (endpoints, mcp, webhooks, tokens, settings) live in
 ``src.agent_tools.admin_tools`` after the upstream registry migration (#3629);
 ``src.tool_implementations`` re-exports both sets for backward compatibility.
 """
+import asyncio
 import json
 import logging
-import os
-import re
+import math
 from typing import Any, Dict, List, Optional
+from urllib.parse import unquote
 
 from src.tools._common import _parse_tool_args
 
 logger = logging.getLogger(__name__)
 
 
+def _object_args(content: str) -> Dict:
+    args = _parse_tool_args(content)
+    if not isinstance(args, dict):
+        raise ValueError("Expected a JSON object")
+    return args
+
+
+def _disabled_names(disabled_tools):
+    if isinstance(disabled_tools, str):
+        return {disabled_tools}
+    return set(disabled_tools or ())
+
+
+def _reader_active_tools(disabled_tools: Optional[set] = None) -> List[str]:
+    """Effective executable tool names for catalog toolset gating."""
+    disabled = _disabled_names(disabled_tools)
+    try:
+        from src.tool_policy import known_tool_names
+
+        return list(known_tool_names() - disabled)
+    except Exception:
+        try:
+            from src.agent_loop import TOOL_SECTIONS
+
+            names = {
+                name for key in TOOL_SECTIONS
+                for name in (key if isinstance(key, tuple) else (key,))
+                if isinstance(name, str)
+            }
+            return list(names - disabled)
+        except Exception:
+            return []
+
+
+def _safe_int(value: Any, default: int) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def _clean_str(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value.strip()
+    return str(value).strip()
+
+
 # ---------------------------------------------------------------------------
 # Skills management tool
 # ---------------------------------------------------------------------------
 
-async def do_manage_skills(content: str, owner: Optional[str] = None) -> Dict:
+async def do_manage_skills(
+    content: str,
+    owner: Optional[str] = None,
+    disabled_tools: Optional[set] = None,
+) -> Dict:
     """Handle manage_skills tool calls.
 
     SKILL.md-backed CRUD with progressive disclosure (Hermes-style). Actions:
@@ -42,18 +96,24 @@ async def do_manage_skills(content: str, owner: Optional[str] = None) -> Dict:
       search {query}             — Relevance match on published skills.
     """
     try:
-        args = _parse_tool_args(content)
+        args = _object_args(content)
     except ValueError:
         return {"error": "Invalid JSON arguments", "exit_code": 1}
 
-    action = (args.get("action") or "").lower()
+    action = _clean_str(args.get("action")).lower()
     from services.memory.skills import SkillsManager
     from services.memory.skill_format import Skill, slugify
     from src.constants import DATA_DIR
     sm = SkillsManager(DATA_DIR)
 
+    if not owner and sm.catalog.requires_owner():
+        return {
+            "error": "An authenticated owner is required for skill management.",
+            "exit_code": 1,
+        }
+
     # Accept legacy `skill_id` as an alias for `name`.
-    name = (args.get("name") or args.get("skill_id") or "").strip()
+    name = _clean_str(args.get("name") or args.get("skill_id"))
 
     if action in ("list", "index", ""):
         all_skills = sm.load(owner=owner)
@@ -72,34 +132,20 @@ async def do_manage_skills(content: str, owner: Optional[str] = None) -> Dict:
                 lines.append(f"- **{s['name']}** [draft]: {s.get('description','')}")
         return {"results": "\n".join(lines) if lines else "No skills yet."}
 
-    if action == "view":
+    if action in ("view", "view_ref"):
         if not name:
-            return {"error": "name is required for view", "exit_code": 1}
-        md = sm.read_skill_md(name, owner=owner)
-        if md is None:
-            return {"error": f"Skill {name!r} not found", "exit_code": 1}
-        # Opening the procedure is real consumption — this is what `uses`
-        # means. Prompt-time matching is tracked separately as `matched`.
-        try:
-            sm.record_use(name, owner=owner)
-        except Exception as _e:
-            logger.debug("record_use(view) failed for %s: %s", name, _e)
-        return {"results": md}
-
-    if action == "view_ref":
-        if not name:
-            return {"error": "name is required for view_ref", "exit_code": 1}
-        ref = (args.get("path") or "").strip()
-        if not ref:
+            return {"error": f"name is required for {action}", "exit_code": 1}
+        reference = _clean_str(args.get("path")) if action == "view_ref" else None
+        if reference == "":
             return {"error": "path is required for view_ref", "exit_code": 1}
-        text = sm.read_skill_reference(name, ref, owner=owner)
-        if text is None:
-            return {"error": f"Reference {ref!r} not found under {name!r}", "exit_code": 1}
-        try:
-            sm.record_use(name, owner=owner)
-        except Exception as _e:
-            logger.debug("record_use(view_ref) failed for %s: %s", name, _e)
-        return {"results": text}
+        loaded = _read_skill_page(sm, name, reference, owner, _reader_active_tools(disabled_tools), args)
+        if loaded is None:
+            message = (f"Skill {name!r} not found" if reference is None
+                       else f"Reference {reference!r} not found under {name!r}")
+            return {"error": message, "exit_code": 1}
+        return {key: loaded[key] for key in (
+            "results", "offset", "limit", "total_chars", "truncated", "next_offset",
+        )}
 
     if action == "add":
         if not name:
@@ -124,8 +170,8 @@ async def do_manage_skills(content: str, owner: Optional[str] = None) -> Dict:
             except Exception:
                 _status_arg = "draft"
         entry = sm.add_skill(
-            name=args.get("name"),
-            description=(args.get("description") or args.get("title") or "").strip(),
+            name=name,
+            description=_clean_str(args.get("description") or args.get("title")),
             category=args.get("category") or "general",
             tags=args.get("tags") or [],
             platforms=args.get("platforms") or [],
@@ -144,7 +190,7 @@ async def do_manage_skills(content: str, owner: Optional[str] = None) -> Dict:
             owner=owner,
             title=args.get("title", ""),
             problem=args.get("problem", ""),
-            solution=args.get("solution", ""),
+            solution=args.get("solution") or args.get("body_extra") or "",
             steps=args.get("steps") or [],
         )
         if entry.get("_deduped"):
@@ -180,8 +226,7 @@ async def do_manage_skills(content: str, owner: Optional[str] = None) -> Dict:
         match = next((s for s in existing if s.get("name") == name), None)
         if not match:
             return {"error": f"Skill {name!r} not found", "exit_code": 1}
-        if not sk_new.owner:
-            sk_new.owner = match.get("owner") or owner
+        sk_new.owner = match.get("owner") or owner
         ok = sm.update_skill(name, _skill_dump(sk_new), owner=owner)
         return {"results": f"Edited skill `{sk_new.name}`."} if ok else {"error": "Update failed", "exit_code": 1}
 
@@ -192,6 +237,8 @@ async def do_manage_skills(content: str, owner: Optional[str] = None) -> Dict:
         new_str = args.get("new_string", "")
         if not isinstance(old, str) or not old:
             return {"error": "old_string is required and must be non-empty", "exit_code": 1}
+        if not isinstance(new_str, str):
+            return {"error": "new_string must be a string", "exit_code": 1}
         md = sm.read_skill_md(name, owner=owner)
         if md is None:
             return {"error": f"Skill {name!r} not found", "exit_code": 1}
@@ -206,7 +253,9 @@ async def do_manage_skills(content: str, owner: Optional[str] = None) -> Dict:
         except Exception as e:
             return {"error": f"Patched content is not valid SKILL.md: {e}", "exit_code": 1}
         sk_new.name = slugify(sk_new.name or name)
-        ok = sm.update_skill(name, _skill_dump(sk_new), owner=owner)
+        updates = _skill_dump(sk_new)
+        updates.pop("owner")  # A content patch cannot transfer a skill to another account.
+        ok = sm.update_skill(name, updates, owner=owner)
         return {"results": f"Patched skill `{sk_new.name}`."} if ok else {"error": "Patch update failed", "exit_code": 1}
 
     if action == "publish":
@@ -218,8 +267,15 @@ async def do_manage_skills(content: str, owner: Optional[str] = None) -> Dict:
             return {"error": f"Skill {name!r} not found", "exit_code": 1}
         updates = {"status": "published"}
         if args.get("confidence") is not None:
-            updates["confidence"] = max(0.0, min(1.0, float(args["confidence"])))
-        sm.update_skill(name, updates, owner=owner)
+            try:
+                confidence = float(args["confidence"])
+            except (TypeError, ValueError, OverflowError):
+                confidence = math.nan
+            if not math.isfinite(confidence):
+                return {"error": "confidence must be a finite number", "exit_code": 1}
+            updates["confidence"] = max(0.0, min(1.0, confidence))
+        if not sm.update_skill(name, updates, owner=owner):
+            return {"error": f"Could not publish {name!r}", "exit_code": 1}
         return {"results": f"✅ Published `{name}`. It now appears in the skills index for future turns."}
 
     if action == "delete":
@@ -229,17 +285,19 @@ async def do_manage_skills(content: str, owner: Optional[str] = None) -> Dict:
         return {"results": f"Deleted skill `{name}`."} if ok else {"error": f"Skill {name!r} not found", "exit_code": 1}
 
     if action == "search":
-        query = (args.get("query") or "").strip()
+        query = _clean_str(args.get("query"))
         if not query:
             return {"error": "query is required for search", "exit_code": 1}
-        results = sm.get_relevant_skills(query, sm.load(owner=owner), max_items=5)
+        results = sm.search_for_reader(
+            query,
+            owner=owner,
+            active_toolsets=_reader_active_tools(disabled_tools),
+        )
         if not results:
             return {"results": "No matching skills found."}
         lines = []
         for sk in results:
-            proc = sk.get("procedure") or sk.get("steps") or []
-            steps_str = " → ".join(proc[:5])
-            lines.append(f"**{sk['name']}**: {sk.get('description','')}\n  When: {sk.get('when_to_use','')}\n  Steps: {steps_str}")
+            lines.append(f"**{sk['name']}**: {sk.get('description','')}")
         return {"results": "\n\n".join(lines)}
 
     return {
@@ -276,27 +334,144 @@ def _skill_dump(sk) -> Dict:
 
 
 # ---------------------------------------------------------------------------
+# Read-only skill reader tool (Release 2)
+# ---------------------------------------------------------------------------
+
+def _read_skill_page(sm, name, reference, owner, active_tools, args):
+    options = {
+        "owner": owner,
+        "active_toolsets": active_tools,
+        "offset": _safe_int(args.get("offset"), 0),
+        "limit": (_safe_int(args["limit"], sm.SKILL_READ_MAX_CHARS)
+                  if args.get("limit") is not None else None),
+    }
+    if reference is None:
+        page = sm.load_for_reader(name, **options)
+    else:
+        page = sm.read_reference_for_reader(name, reference, **options)
+    if page is not None and page.get("offset") == 0:
+        try:
+            sm.record_use(name, owner=owner)
+        except Exception:
+            logger.debug("Could not record skill use for %s", name, exc_info=True)
+    return page
+
+
+async def do_skill(
+    content: str,
+    owner: Optional[str] = None,
+    disabled_tools: Optional[set] = None,
+) -> Dict:
+    """Read-only skill discovery: search, load-by-name, and relative reference.
+
+    The mixed ``manage_skills`` tool remains the authoring path. This one never
+    writes, publishes, edits, or deletes. It respects the same owner, catalogue
+    eligibility, toolset, and explicit-disable rules as the prompt path.
+    """
+    return await asyncio.to_thread(_read_skill, content, owner, disabled_tools)
+
+
+def _read_skill(content, owner, disabled_tools) -> Dict:
+    try:
+        args = _object_args(content) if (content or "").strip() else {}
+    except ValueError:
+        return {"error": "Invalid JSON arguments", "exit_code": 1}
+
+    disabled = _disabled_names(disabled_tools)
+    # Honor an explicit user/admin setting disabling the mixed skills tool for
+    # this reader, and let a direct disable of the reader win as well. Plan
+    # mode also disables manage_skills, but that is a restriction on authoring,
+    # not an explicit denial of read-only skill access.
+    from src.skill_rollout import skill_reader_available
+
+    if not skill_reader_available(owner, disabled):
+        return {
+            "error": "The skill reader is disabled for this request.",
+            "exit_code": 1,
+        }
+
+    action = _clean_str(args.get("action") or "search").lower()
+    from services.memory.skills import SkillsManager
+    from src.constants import DATA_DIR
+
+    sm = SkillsManager(DATA_DIR)
+    active_tools = _reader_active_tools(disabled)
+    name = _clean_str(args.get("name") or args.get("skill_id"))
+    if action == "search":
+        query = _clean_str(args.get("query"))
+        max_items = _safe_int(args.get("max_items"), sm.SKILL_SEARCH_MAX_ITEMS)
+        results = sm.search_for_reader(
+            query,
+            owner=owner,
+            active_toolsets=active_tools,
+            max_items=max_items,
+        )
+        return {"skills": results, "count": len(results), "exit_code": 0}
+
+    if action in ("load", "reference"):
+        if not name:
+            return {"error": f"name is required for {action}", "exit_code": 1}
+        reference = _clean_str(args.get("path")) if action == "reference" else None
+        if reference == "":
+            return {"error": "path is required for reference", "exit_code": 1}
+        loaded = _read_skill_page(sm, name, reference, owner, active_tools, args)
+        if loaded is None:
+            message = (f"Skill {name!r} is not available." if reference is None
+                       else f"Reference {reference!r} is not available under {name!r}.")
+            return {"error": message, "exit_code": 1}
+        result = {**loaded, "exit_code": 0}
+        if reference is None:
+            result["references"] = sm.references_for_reader(
+                name, owner=owner, active_toolsets=active_tools,
+            )
+        return result
+
+    return {
+        "error": (
+            f"Unknown action: {action!r}. Use one of: search, load, reference."
+        ),
+        "exit_code": 1,
+    }
+
+
+# ---------------------------------------------------------------------------
 # Task management tool
 # ---------------------------------------------------------------------------
 
 async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
     """Handle manage_tasks tool calls: CRUD on scheduled tasks."""
+    try:
+        args = _object_args(content)
+    except ValueError:
+        return {"error": "Invalid JSON arguments", "exit_code": 1}
+
+    try:
+        result = await asyncio.to_thread(_manage_tasks, args, owner)
+        if args.get("action") != "run" or result.get("exit_code") != 0:
+            return result
+
+        from src.event_bus import get_task_scheduler
+        scheduler = get_task_scheduler()
+        if scheduler is None:
+            return {"error": "Task scheduler not available", "exit_code": 1}
+        if await scheduler.run_task_now(args["task_id"]):
+            return {"response": f"Task '{result['name']}' triggered", "exit_code": 0}
+        return {"error": "Task is already running", "exit_code": 1}
+    except Exception as exc:
+        logger.exception("manage_tasks failed")
+        return {"error": str(exc), "exit_code": 1}
+
+
+def _manage_tasks(args: Dict, owner: Optional[str]) -> Dict:
     import uuid as _uuid
     from core.database import SessionLocal, ScheduledTask
     from src.task_scheduler import compute_next_run
-
-    try:
-        args = _parse_tool_args(content)
-    except ValueError:
-        return {"error": "Invalid JSON arguments", "exit_code": 1}
 
     action = args.get("action", "list")
     db = SessionLocal()
     try:
         if action == "list":
-            q = db.query(ScheduledTask)
-            if owner:
-                q = q.filter(ScheduledTask.owner == owner)
+            q = db.query(ScheduledTask).filter(ScheduledTask.owner == owner)
             tasks = q.order_by(ScheduledTask.created_at.desc()).all()
             task_list = []
             for t in tasks:
@@ -344,7 +519,7 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
                 prompt=args.get("prompt"),
                 task_type=task_type,
                 action=args.get("action_name"),
-                schedule=args.get("schedule") if trigger_type == "schedule" else None,
+                schedule=schedule if trigger_type == "schedule" else None,
                 scheduled_time=args.get("scheduled_time", "09:00") if trigger_type == "schedule" else None,
                 scheduled_day=args.get("scheduled_day"),
                 trigger_type=trigger_type,
@@ -359,80 +534,47 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
             db.commit()
             return {"response": f"Created task '{name}' (id: {task_id})", "task_id": task_id, "exit_code": 0}
 
-        elif action == "edit":
-            task_id = args.get("task_id")
-            if not task_id:
-                return {"error": "task_id is required for edit", "exit_code": 1}
-            task = db.query(ScheduledTask).filter(ScheduledTask.id == task_id).first()
-            if not task:
-                return {"error": f"Task {task_id} not found", "exit_code": 1}
-            # Strict ownership: the old `task.owner and task.owner != owner`
-            # skipped the check on an owner-less task (created in no-login mode
-            # or before the legacy-owner sweep), letting any authenticated user
-            # reach it. `list` already scopes to an exact owner match.
-            if owner and task.owner != owner:
-                return {"error": "Access denied", "exit_code": 1}
+        if action not in ("edit", "delete", "pause", "resume", "run"):
+            return {"error": f"Unknown action: {action}", "exit_code": 1}
+        task_id = args.get("task_id")
+        if not task_id:
+            return {"error": f"task_id is required for {action}", "exit_code": 1}
+        task = db.query(ScheduledTask).filter(ScheduledTask.id == task_id).first()
+        if not task:
+            return {"error": f"Task {task_id} not found", "exit_code": 1}
+        if task.owner != owner:
+            return {"error": "Access denied", "exit_code": 1}
 
+        if action == "edit":
             changed = []
-            for field in ("name", "prompt", "output_target"):
+            for field in (
+                "name", "prompt", "output_target", "task_type", "action_name",
+                "trigger_type", "trigger_event", "trigger_count", "schedule",
+                "scheduled_time", "scheduled_day",
+            ):
                 if args.get(field) is not None:
-                    setattr(task, field, args[field])
-                    changed.append(field)
-            if args.get("task_type") is not None:
-                task.task_type = args["task_type"]
-                changed.append("task_type")
-            if args.get("action_name") is not None:
-                task.action = args["action_name"]
-                changed.append("action")
-            if args.get("trigger_type") is not None:
-                task.trigger_type = args["trigger_type"]
-                changed.append("trigger_type")
-            if args.get("trigger_event") is not None:
-                task.trigger_event = args["trigger_event"]
-                changed.append("trigger_event")
-            if args.get("trigger_count") is not None:
-                task.trigger_count = args["trigger_count"]
-                changed.append("trigger_count")
+                    attr = "action" if field == "action_name" else field
+                    setattr(task, attr, args[field])
+                    changed.append(attr)
 
-            schedule_changed = False
-            for field in ("schedule", "scheduled_time", "scheduled_day"):
-                if args.get(field) is not None:
-                    setattr(task, field, args[field])
-                    changed.append(field)
-                    schedule_changed = True
-
-            if schedule_changed and (task.trigger_type or "schedule") == "schedule":
-                task.next_run = compute_next_run(
-                    task.schedule, task.scheduled_time, task.scheduled_day,
-                )
+            if any(field in changed for field in ("trigger_type", "schedule", "scheduled_time", "scheduled_day")):
+                if (task.trigger_type or "schedule") == "schedule":
+                    task.next_run = compute_next_run(
+                        task.schedule, task.scheduled_time, task.scheduled_day,
+                    )
+                else:
+                    task.next_run = None
 
             db.commit()
             return {"response": f"Updated task '{task.name}': {', '.join(changed)}", "exit_code": 0}
 
         elif action == "delete":
-            task_id = args.get("task_id")
-            if not task_id:
-                return {"error": "task_id is required for delete", "exit_code": 1}
-            task = db.query(ScheduledTask).filter(ScheduledTask.id == task_id).first()
-            if not task:
-                return {"error": f"Task {task_id} not found", "exit_code": 1}
-            if owner and task.owner != owner:
-                return {"error": "Access denied", "exit_code": 1}
             name = task.name
             db.delete(task)
             db.commit()
             return {"response": f"Deleted task '{name}'", "exit_code": 0}
 
         elif action in ("pause", "resume"):
-            task_id = args.get("task_id")
-            if not task_id:
-                return {"error": f"task_id is required for {action}", "exit_code": 1}
-            task = db.query(ScheduledTask).filter(ScheduledTask.id == task_id).first()
-            if not task:
-                return {"error": f"Task {task_id} not found", "exit_code": 1}
-            if owner and task.owner != owner:
-                return {"error": "Access denied", "exit_code": 1}
-
             if action == "pause":
                 task.status = "paused"
             else:
@@ -444,32 +586,8 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
             db.commit()
             return {"response": f"Task '{task.name}' {action}d", "exit_code": 0}
 
-        elif action == "run":
-            task_id = args.get("task_id")
-            if not task_id:
-                return {"error": "task_id is required for run", "exit_code": 1}
-            task = db.query(ScheduledTask).filter(ScheduledTask.id == task_id).first()
-            if not task:
-                return {"error": f"Task {task_id} not found", "exit_code": 1}
-            if owner and task.owner != owner:
-                return {"error": "Access denied", "exit_code": 1}
-
-            from src.event_bus import get_task_scheduler
-            scheduler = get_task_scheduler()
-            if scheduler:
-                started = await scheduler.run_task_now(task_id)
-                if started:
-                    return {"response": f"Task '{task.name}' triggered", "exit_code": 0}
-                else:
-                    return {"error": "Task is already running", "exit_code": 1}
-            return {"error": "Task scheduler not available", "exit_code": 1}
-
-        else:
-            return {"error": f"Unknown action: {action}", "exit_code": 1}
-
-    except Exception as e:
-        logger.error(f"manage_tasks error: {e}")
-        return {"error": str(e), "exit_code": 1}
+        # The async scheduler runs after the database session has closed.
+        return {"name": task.name, "exit_code": 0}
     finally:
         db.close()
 
@@ -495,10 +613,12 @@ async def do_api_call(content: str) -> Dict:
             try:
                 args["body"] = json.loads("\n".join(lines[2:]))
             except json.JSONDecodeError:
-                pass
+                return {"error": "Invalid JSON request body", "exit_code": 1}
 
-    integration_name = args.get("integration", "")
-    integrations = load_integrations()
+    if not isinstance(args, dict) or not isinstance(args.get("integration"), str):
+        return {"error": "integration must be a string", "exit_code": 1}
+    integration_name = args["integration"].strip()
+    integrations = await asyncio.to_thread(load_integrations)
     intg = next((i for i in integrations if i["id"] == integration_name
                  or i["name"].lower() == integration_name.lower()), None)
     if not intg:
@@ -595,39 +715,45 @@ async def do_app_api(content: str, owner: Optional[str] = None) -> Dict:
 
     import httpx
     try:
-        args = _parse_tool_args(content) if content.strip() else {}
+        args = _object_args(content) if content.strip() else {}
     except ValueError:
         return {"error": "Invalid JSON arguments", "exit_code": 1}
 
-    action = (args.get("action") or "call").lower()
+    action = _clean_str(args.get("action") or "call").lower()
+    if action not in ("call", "endpoints"):
+        return {"error": f"Unsupported action: {action}", "exit_code": 1}
     base = _INTERNAL_BASE
 
     if action == "endpoints":
         # Fetch FastAPI's OpenAPI schema so the agent can discover any
         # endpoint without us pre-listing them. Filter by an optional
         # `filter` keyword (substring match on path or summary).
-        kw = (args.get("filter") or "").lower()
+        kw = _clean_str(args.get("filter")).lower()
         try:
             async with httpx.AsyncClient(timeout=15) as client:
                 resp = await client.get(f"{base}/openapi.json",
                                         headers=_internal_headers())
+                resp.raise_for_status()
                 data = resp.json()
+                if not isinstance(data, dict) or not isinstance(data.get("paths"), dict):
+                    raise ValueError("Invalid OpenAPI paths")
         except Exception as e:
             return {"error": f"OpenAPI fetch failed: {e}", "exit_code": 1}
         rows: List[Dict[str, Any]] = []
         for path, methods in (data.get("paths") or {}).items():
             if not isinstance(methods, dict):
                 continue
-            if any(path.startswith(p) for p in _APP_API_BLOCKLIST_PREFIXES):
+            if path.startswith(_APP_API_BLOCKLIST_PREFIXES):
                 continue
             for method, op in methods.items():
                 if method.lower() not in ("get", "post", "put", "patch", "delete"):
                     continue
                 if any(method.upper() == m and path.startswith(p) for m, p in _APP_API_BLOCKLIST_METHOD_PATH):
                     continue
-                summary = (op or {}).get("summary") or (op or {}).get("description") or ""
-                if isinstance(summary, str):
-                    summary = summary.strip().split("\n")[0][:140]
+                if not isinstance(op, dict):
+                    continue
+                summary = _clean_str(op.get("summary") or op.get("description"))
+                summary = summary.split("\n", 1)[0][:140]
                 if kw and kw not in path.lower() and kw not in (summary or "").lower():
                     continue
                 rows.append({"method": method.upper(), "path": path, "summary": summary})
@@ -646,17 +772,24 @@ async def do_app_api(content: str, owner: Optional[str] = None) -> Dict:
 
     # action == "call"
     path = args.get("path") or ""
-    if not path:
+    if not isinstance(path, str) or not path:
         return {"error": "path is required (e.g. '/api/cookbook/gpus')", "exit_code": 1}
     if not path.startswith("/"):
         path = "/" + path
-    if any(path.startswith(p) for p in _APP_API_BLOCKLIST_PREFIXES):
+    route = path.partition("?")[0]
+    decoded = unquote(route)
+    if ("#" in path or "//" in decoded or "\\" in decoded or "%" in decoded
+            or any(ord(ch) < 32 or ord(ch) == 127 for ch in path + decoded)
+            or any(part in (".", "..") for part in decoded.split("/"))
+            or decoded.count("/") != route.count("/")):
+        return {"error": "A canonical internal API path is required", "exit_code": 1}
+    if decoded.startswith(_APP_API_BLOCKLIST_PREFIXES):
         return {"error": f"Path blocked for safety: {path}. Sensitive endpoints are off-limits via app_api.", "exit_code": 1}
 
-    method = (args.get("method") or "GET").upper()
+    method = _clean_str(args.get("method") or "GET").upper()
     if method not in ("GET", "POST", "PUT", "PATCH", "DELETE"):
         return {"error": f"Unsupported method: {method}", "exit_code": 1}
-    if any(method == m and path.startswith(p) for m, p in _APP_API_BLOCKLIST_METHOD_PATH):
+    if any(method == m and decoded.startswith(p) for m, p in _APP_API_BLOCKLIST_METHOD_PATH):
         if "/api/cookbook/packages/install" in path:
             return {"error": "Don't POST /api/cookbook/packages/install via app_api — package installation is host code execution. Use the dedicated Cookbook dependency UI/flow instead.", "exit_code": 1}
         if "/api/cookbook/rebuild-engine" in path:

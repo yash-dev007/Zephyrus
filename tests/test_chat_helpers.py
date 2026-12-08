@@ -473,7 +473,7 @@ async def _build_context_owner_probe(monkeypatch, request_state):
             character_name=None,
         )
 
-    def fake_add_user_message(sess, chat_handler, preprocessed, incognito=False):
+    def fake_add_user_message(sess, chat_handler, preprocessed, incognito=False, display_command=""):
         sess.messages.append({"role": "user", "content": preprocessed.user_content})
 
     def fake_load_prefs(owner):
@@ -564,3 +564,18 @@ async def test_build_chat_context_keeps_cookie_user_owner_scope(monkeypatch):
         "preface_owner": "bob",
         "compact_owner": "bob",
     }
+
+
+def test_composed_command_keeps_model_context_and_one_display_row():
+    from types import SimpleNamespace
+    from routes.chat_helpers import add_user_message
+    from routes.history.history_routes import _history_display_content
+
+    history = []
+    session = SimpleNamespace(add_message=history.append)
+    args = SimpleNamespace(user_content="Inspect the repository", text_for_context="Inspect the repository",
+                           attachment_meta=[])
+    add_user_message(session, None, args, incognito=True, display_command="/review")
+    assert len(history) == 1
+    assert history[0].content == "Inspect the repository"
+    assert _history_display_content(history[0].content, history[0].metadata) == "/review"

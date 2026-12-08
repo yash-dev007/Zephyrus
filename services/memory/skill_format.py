@@ -47,13 +47,11 @@ by skill name, so the SKILL.md file doesn't churn on every retrieval.
 from __future__ import annotations
 
 import json
-import logging
+import math
 import re
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
-
-logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Slugify
@@ -86,67 +84,85 @@ _FM_BLOCK_LIST_RE = re.compile(r"^\s*-\s*(.*)$")
 
 def _parse_scalar(raw: str) -> Any:
     raw = raw.strip()
-    if raw == "":
+    if "#" in raw:
+        raw = _split_top_level(raw, "#")[0].rstrip()
+    if not raw:
         return ""
+    if len(raw) >= 2 and raw[0] == raw[-1] == '"':
+        try:
+            return json.loads(raw)
+        except ValueError:
+            # Older, hand-written files can contain unescaped backslashes.
+            return raw[1:-1]
+    if len(raw) >= 2 and raw[0] == raw[-1] == "'":
+        return raw[1:-1].replace("''", "'")
     if raw.startswith("[") and raw.endswith("]"):
         inner = raw[1:-1].strip()
-        if not inner:
-            return []
-        return [_parse_scalar(p) for p in _split_top_level(inner, ",")]
-    if raw.lower() in ("true", "yes"):
+        return [_parse_scalar(part) for part in _split_top_level(inner, ",")] if inner else []
+    value = raw.lower()
+    if value in ("true", "yes"):
         return True
-    if raw.lower() in ("false", "no"):
+    if value in ("false", "no"):
         return False
-    if raw.lower() in ("null", "none", "~"):
+    if value in ("null", "none", "~"):
         return None
-    if (raw[0] == raw[-1]) and raw[0] in ("'", '"'):
-        return raw[1:-1]
-    # Try number
     try:
-        if "." in raw:
-            return float(raw)
-        return int(raw)
+        return float(raw) if "." in raw else int(raw)
     except ValueError:
-        pass
-    return raw
+        return raw
 
 
 def _split_top_level(s: str, sep: str) -> List[str]:
-    """Split `s` on `sep` ignoring separators inside [] or quotes."""
-    out, buf, depth, quote = [], [], 0, None
-    for ch in s:
+    """Find list separators or a trailing YAML comment outside quoted values."""
+    parts = []
+    start = depth = 0
+    quote = None
+    escaped = False
+    token_start = True
+    for i, ch in enumerate(s):
         if quote:
-            buf.append(ch)
-            if ch == quote:
+            if escaped:
+                escaped = False
+            elif ch == "\\" and quote == '"':
+                escaped = True
+            elif ch == quote:
                 quote = None
+                # A doubled apostrophe starts the rest of a single-quoted scalar.
+                token_start = ch == "'" and s[i + 1:i + 2] == "'"
             continue
-        if ch in ("'", '"'):
+        if token_start and ch in ("'", '"'):
             quote = ch
-            buf.append(ch)
-            continue
-        if ch == "[":
+        elif ch == "[":
             depth += 1
         elif ch == "]":
             depth = max(0, depth - 1)
-        if ch == sep and depth == 0:
-            out.append("".join(buf).strip())
-            buf = []
-            continue
-        buf.append(ch)
-    if buf:
-        out.append("".join(buf).strip())
-    return out
+        elif depth == 0 and ch == sep:
+            if sep == "#":
+                if i == 0 or s[i - 1].isspace():
+                    return [s[:i]]
+            else:
+                parts.append(s[start:i].strip())
+                start = i + 1
+        if not ch.isspace():
+            token_start = ch in "[,"
+    parts.append(s[start:].strip())
+    return parts
+
+
+_FM_OPEN = re.compile(r"\A\ufeff?---[ \t]*\r?\n")
+_FM_CLOSE = re.compile(r"^---[ \t]*(?:\r?\n|\Z)", re.MULTILINE)
 
 
 def parse_frontmatter(text: str) -> tuple[Dict[str, Any], str]:
     """Pull the YAML frontmatter out of a SKILL.md and return (fm, body)."""
-    if not text.startswith("---"):
+    opening = _FM_OPEN.match(text)
+    if opening is None:
         return {}, text
-    end = text.find("\n---", 3)
-    if end < 0:
+    closing = _FM_CLOSE.search(text, opening.end())
+    if closing is None:
         return {}, text
-    fm_text = text[3:end].lstrip("\n")
-    body = text[end + 4:].lstrip("\n")
+    fm_text = text[opening.end():closing.start()]
+    body = text[closing.end():].lstrip("\r\n")
     fm: Dict[str, Any] = {}
     pending_key: Optional[str] = None
     for line in fm_text.splitlines():
@@ -164,9 +180,6 @@ def parse_frontmatter(text: str) -> tuple[Dict[str, Any], str]:
             continue
         m2 = _FM_BLOCK_LIST_RE.match(line)
         if m2 and pending_key:
-            existing = fm.get(pending_key)
-            if not isinstance(existing, list):
-                fm[pending_key] = []
             fm[pending_key].append(_parse_scalar(m2.group(1)))
     return fm, body
 
@@ -181,9 +194,11 @@ def _emit_scalar(v: Any) -> str:
     if isinstance(v, list):
         return "[" + ", ".join(_emit_scalar(x) for x in v) + "]"
     s = str(v)
-    if any(c in s for c in (":", "#", "\n", "[", "]", "{", "}", ",", "&", "*", "!", "|", ">", "'", '"', "%", "@")):
+    special = any(c in ":#[]{},&*!|>'\"%@" for c in s)
+    if not s or s != s.strip() or not s.isprintable() or special:
         return json.dumps(s)
-    return s
+    # Preserve strings like "001" and "false" when the scalar parser reads them.
+    return s if isinstance(_parse_scalar(s), str) else json.dumps(s)
 
 
 def _as_list(v: Any) -> List[str]:
@@ -196,8 +211,10 @@ def _as_list(v: Any) -> List[str]:
 
 def _as_float(v: Any, default: float = 0.8) -> float:
     try:
-        return float(v)
-    except (TypeError, ValueError):
+        number = float(v)
+        # Non-finite values must not raise a skill above a confidence gate.
+        return number if math.isfinite(number) else 0.0
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
@@ -230,68 +247,89 @@ _KEY_TO_HEADING = {
 }
 
 
+_HEADING_RE = re.compile(r"^##\s+(.+?)\s*$")
+_LIST_ITEM_RE = re.compile(r"^(?:[-*]|\d+[.)])\s+(.*)$")
+_FENCE_RE = re.compile(r"^[ \t]*(?:`{3,}|~{3,})")
+
+
+def _fence_after(line: str, active: str) -> str:
+    """Track Markdown fences, including ones opened by a numbered step."""
+    if active:
+        stripped = line.strip()
+        if stripped.startswith(active) and not stripped.strip(active[0]):
+            return ""
+        return active
+    stripped = line.lstrip()
+    item = _LIST_ITEM_RE.match(stripped)
+    candidate = item.group(1) if item else stripped
+    fence = _FENCE_RE.match(candidate)
+    return fence.group().strip() if fence else ""
+
+
 def parse_body(body: str) -> Dict[str, Any]:
-    """Split a SKILL.md body into known sections.
+    """Read known H2 sections, keeping unrecognized headings and prose as extras."""
+    sections = {key: [] for key in (*_KNOWN_SECTIONS, "body_extra")}
+    key = "body_extra"
+    lines = []
+    fence = ""
 
-    Returns:
-        {
-            "when_to_use": str,
-            "procedure":   list[str],   # numbered/bulleted lines
-            "pitfalls":    list[str],
-            "verification": list[str],
-            "body_extra":  str,         # anything not under a known heading
-        }
-    """
-    out = {k: ([] if k != "when_to_use" else "") for k in _KNOWN_SECTIONS}
-    out["body_extra"] = ""
-    if not body or not body.strip():
-        return out
-
-    sections: List[tuple[Optional[str], List[str]]] = [(None, [])]
-    for line in body.splitlines():
-        m = re.match(r"^##\s+(.*?)\s*$", line)
-        if m:
-            heading = m.group(1).strip().lower()
-            key = _HEADING_TO_KEY.get(heading)
-            sections.append((key, []))
-            continue
-        sections[-1][1].append(line)
-
-    for key, lines in sections:
+    def finish_section():
         text = "\n".join(lines).strip("\n")
-        if key is None:
-            extras = text.strip()
-            if extras:
-                out["body_extra"] = (out["body_extra"] + "\n\n" + extras).strip()
-            continue
-        if key == "when_to_use":
-            out["when_to_use"] = text.strip()
-        else:
-            out[key] = _parse_list_lines(text)
-    return out
+        if key in ("procedure", "pitfalls", "verification"):
+            sections[key].extend(_parse_list_lines(text))
+        elif text.strip():
+            sections[key].append(text.strip())
+        lines.clear()
+
+    for line in (body or "").splitlines():
+        heading = None if fence else _HEADING_RE.match(line)
+        if heading:
+            finish_section()
+            key = _HEADING_TO_KEY.get(heading.group(1).strip().lower(), "body_extra")
+            if key != "body_extra":
+                continue
+        lines.append(line)
+        fence = _fence_after(line, fence)
+    finish_section()
+    return {
+        **sections,
+        "when_to_use": "\n\n".join(sections["when_to_use"]),
+        "body_extra": "\n\n".join(sections["body_extra"]),
+    }
 
 
 def _parse_list_lines(text: str) -> List[str]:
-    """Pull bullet/numbered lines out of a section body. Plain paragraphs are
-    treated as a single entry."""
-    items: List[str] = []
-    for line in (text or "").splitlines():
-        s = line.strip()
-        if not s:
+    """Join wrapped prose while preserving fenced examples inside a list item."""
+    items = []
+    parts = []
+    fence = ""
+    after_code = False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped and not fence:
             continue
-        m = re.match(r"^(?:[-*]|\d+[.)])\s+(.*)$", s)
-        if m:
-            items.append(m.group(1).strip())
-        elif items:
-            # continuation of previous bullet
-            items[-1] = items[-1] + " " + s
-        else:
-            items.append(s)
+        item = None if fence else _LIST_ITEM_RE.match(stripped)
+        if item and parts:
+            items.append("".join(parts))
+            parts = []
+        value = item.group(1).strip() if item else stripped
+        next_fence = _fence_after(line, fence)
+        literal = bool(fence or next_fence)
+        if parts:
+            parts.append("\n" if literal or after_code else " ")
+        parts.append(line if literal and not item else value)
+        after_code = literal
+        fence = next_fence
+    if parts:
+        items.append("".join(parts))
     return items
 
 
 def emit_body(sections: Dict[str, Any]) -> str:
-    parts: List[str] = []
+    # Unheaded extras must precede structured sections, or the next read
+    # would interpret them as a continuation of the final section.
+    extra = (sections.get("body_extra") or "").strip()
+    parts = [extra] if extra else []
     when = (sections.get("when_to_use") or "").strip()
     if when:
         parts.append(f"## {_KEY_TO_HEADING['when_to_use']}\n\n{when}")
@@ -305,9 +343,6 @@ def emit_body(sections: Dict[str, Any]) -> str:
         else:
             body = "\n".join(f"- {x}" for x in items)
         parts.append(f"## {heading}\n\n{body}")
-    extra = (sections.get("body_extra") or "").strip()
-    if extra:
-        parts.append(extra)
     return "\n\n".join(parts) + ("\n" if parts else "")
 
 
@@ -347,6 +382,10 @@ class Skill:
     # Serialization
     # ----------------------------------------------------------------------
 
+    def __post_init__(self) -> None:
+        if not self.created:
+            self.created = _now_iso()
+
     def to_frontmatter(self) -> Dict[str, Any]:
         fm: Dict[str, Any] = {
             "name": self.name,
@@ -359,11 +398,11 @@ class Skill:
         if self.requires_toolsets:     fm["requires_toolsets"] = list(self.requires_toolsets)
         if self.fallback_for_toolsets: fm["fallback_for_toolsets"] = list(self.fallback_for_toolsets)
         fm["status"] = self.status
-        fm["confidence"] = round(float(self.confidence), 3)
+        fm["confidence"] = round(_as_float(self.confidence), 3)
         fm["source"] = self.source
         if self.teacher_model: fm["teacher_model"] = self.teacher_model
         if self.owner:         fm["owner"] = self.owner
-        fm["created"] = self.created or _now_iso()
+        fm["created"] = self.created
         return fm
 
     def to_dict(self) -> Dict[str, Any]:
@@ -378,7 +417,7 @@ class Skill:
             "requires_toolsets": list(self.requires_toolsets),
             "fallback_for_toolsets": list(self.fallback_for_toolsets),
             "status": self.status,
-            "confidence": round(float(self.confidence), 3),
+            "confidence": round(_as_float(self.confidence), 3),
             "source": self.source,
             "teacher_model": self.teacher_model,
             "owner": self.owner,
@@ -395,7 +434,7 @@ class Skill:
         # Back-compat aliases for the old API/UI
         d["title"] = self.description or self.name.replace("-", " ").title()
         d["problem"] = self.when_to_use
-        d["solution"] = (self.procedure[0] if self.procedure else "") if not self.body_extra else self.body_extra
+        d["solution"] = self.body_extra or (self.procedure[0] if self.procedure else "")
         d["steps"] = list(self.procedure)
         return d
 
@@ -419,7 +458,7 @@ class Skill:
             source=str(fm.get("source", "learned") or "learned"),
             teacher_model=str(fm.get("teacher_model")) if fm.get("teacher_model") else None,
             owner=str(fm.get("owner")) if fm.get("owner") else None,
-            created=str(fm.get("created") or _now_iso()),
+            created=str(fm.get("created") or ""),
             when_to_use=sections["when_to_use"],
             procedure=list(sections["procedure"]),
             pitfalls=list(sections["pitfalls"]),
@@ -441,4 +480,4 @@ class Skill:
 
 
 def _now_iso() -> str:
-    return datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")

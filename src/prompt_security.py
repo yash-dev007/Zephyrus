@@ -40,25 +40,21 @@ def _escape_guard_markers(text: str) -> str:
     token prevents the breakout while preserving the original meaning
     for human review.
     """
-    text = text.replace(GUARD_OPEN, "<<<_UNTRUSTED_DATA>>>")
-    text = text.replace(GUARD_CLOSE, "<<<_END_UNTRUSTED_DATA>>>")
-    return text
+    return text.replace(GUARD_OPEN, "<<<_UNTRUSTED_DATA>>>").replace(
+        GUARD_CLOSE, "<<<_END_UNTRUSTED_DATA>>>"
+    )
 
 
 def _sanitize_label(label: str) -> str:
-    """Sanitize a label for safe inclusion *inside* the guarded block.
+    """Keep the display label on one line, including Unicode line breaks."""
+    return _escape_guard_markers(" ".join(label.strip().splitlines()))
 
-    Even though the label now lives inside the sandboxed region, we still
-    escape it for defence-in-depth:
-    1. Strips leading/trailing whitespace.
-    2. Replaces every CR/LF with a single space.
-    3. Escapes guard marker literals via _escape_guard_markers() so the
-       label cannot prematurely close the sandbox block.
-    """
-    label = label.strip()
-    label = label.replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
-    label = _escape_guard_markers(label)
-    return label
+
+def guarded_source_text(label: str, content: Any) -> str:
+    """Frame external text for model APIs that accept only role and content."""
+    safe_label = _sanitize_label(label)
+    text = _escape_guard_markers("" if content is None else str(content))
+    return f"{UNTRUSTED_CONTEXT_HEADER}\n{GUARD_OPEN}\nSource: {safe_label}\n{text}\n{GUARD_CLOSE}"
 
 
 def untrusted_context_message(label: str, content: Any) -> Dict[str, Any]:
@@ -70,17 +66,8 @@ def untrusted_context_message(label: str, content: Any) -> Dict[str, Any]:
     The source label and the body content are both placed *inside* the
     guarded block where the LLM treats them as untrusted data.
     """
-    safe_label = _sanitize_label(label)
-    text = "" if content is None else str(content)
-    text = _escape_guard_markers(text)
     return {
         "role": "user",
-        "content": (
-            f"{UNTRUSTED_CONTEXT_HEADER}\n"
-            f"{GUARD_OPEN}\n"
-            f"Source: {safe_label}\n"
-            f"{text}\n"
-            f"{GUARD_CLOSE}"
-        ),
+        "content": guarded_source_text(label, content),
         "metadata": {"trusted": False, "source": label},
     }
