@@ -1,9 +1,9 @@
 // static/js/workspace.js
 //
-// Workspace picker: browse server directories in a draggable modal, choose a
+// Prefer the native folder picker on a local desktop. Remote clients browse
+// the server filesystem in a modal. Both paths store a validated project
 // folder, and show it as a removable pill in the chat input bar. While set, the
-// chat request sends `workspace` so the agent's file/shell tools are confined
-// to that folder (see routes/chat_routes.py + src/tool_execution.py).
+// chat and agent requests use it for file access and as the shell's starting directory.
 
 import Storage, { KEYS } from './storage.js';
 import uiModule from './ui.js';
@@ -13,10 +13,14 @@ const API_BASE = window.location.origin;
 // Same folder glyph as the overflow menu item + pill (not an emoji).
 const _FOLDER_SVG = '<svg class="workspace-row-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>';
 let _modal = null;
-let _curPath = '';
+let _picking = false;
+
+// The visible selection is tab-local. A different tab changing localStorage
+// must not silently redirect a task, and storage may be unavailable.
+let _workspace = Storage.get(KEYS.WORKSPACE, '') || '';
 
 export function getWorkspace() {
-  return Storage.get(KEYS.WORKSPACE, '') || '';
+  return _workspace;
 }
 
 function _basename(p) {
@@ -62,6 +66,7 @@ export function applyMode(_mode) {
 }
 
 export function setWorkspace(path) {
+  _workspace = path || '';
   if (path) Storage.set(KEYS.WORKSPACE, path);
   else Storage.remove(KEYS.WORKSPACE);
   syncWorkspaceIndicator(path || '');
@@ -101,7 +106,6 @@ async function _load(path) {
 }
 
 function _render(data) {
-  _curPath = data.path;
   const body = _modal.querySelector('#workspace-body');
   const pathEl = _modal.querySelector('#workspace-cur-path');
   if (pathEl) {
@@ -146,6 +150,8 @@ function _getModal() {
   if (_modal) return _modal;
   _modal = document.createElement('div');
   _modal.id = 'workspace-modal';
+  _modal.style.zIndex = 'calc(var(--z-modal, 10000) + 100)';
+  _modal.style.pointerEvents = 'auto';
   _modal.className = 'modal';
   _modal.style.display = 'none';
   _modal.innerHTML = `
@@ -168,6 +174,9 @@ function _getModal() {
   _modal.querySelector('#workspace-close').addEventListener('click', closeWorkspaceBrowser);
   _modal.querySelector('#workspace-cancel').addEventListener('click', closeWorkspaceBrowser);
   // Editable path bar: Enter navigates to a typed/pasted folder.
+  _modal.querySelector('#workspace-cur-path').addEventListener('input', (event) => {
+    _modal.querySelector('#workspace-use').disabled = !event.target.value.trim();
+  });
   _modal.querySelector('#workspace-cur-path').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
       e.preventDefault();
@@ -175,9 +184,15 @@ function _getModal() {
       if (v) _navigate(v);
     }
   });
-  _modal.querySelector('#workspace-use').addEventListener('click', () => {
-    setWorkspace(_curPath);
-    if (uiModule && uiModule.showToast) uiModule.showToast(`Workspace set: ${_basename(_curPath)}`);
+  _modal.querySelector('#workspace-use').addEventListener('click', async () => {
+    const typed = _modal.querySelector('#workspace-cur-path').value.trim();
+    if (!typed) return;
+    const result = await vetAndSetWorkspace(typed);
+    if (!result.ok) {
+      uiModule.showError('Choose an existing, writable project folder.');
+      return;
+    }
+    uiModule.showToast?.(`Workspace set: ${_basename(result.path)}`);
     closeWorkspaceBrowser();
   });
   const content = _modal.querySelector('.modal-content');
@@ -187,7 +202,33 @@ function _getModal() {
 }
 
 export async function openWorkspaceBrowser() {
+  if (_picking) return;
+  _picking = true;
+  const initial = getWorkspace();
+  try {
+    const res = await fetch(`${API_BASE}/api/workspace/pick`, {
+      method: 'POST', credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: initial }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      uiModule.showError(data.detail || 'Could not choose a project folder.');
+      return;
+    }
+    if (initial !== getWorkspace()) return;
+    if (data.native) {
+      if (data.path) setWorkspace(data.path);
+      return; // Cancel keeps the existing selection.
+    }
+  } catch (_) {
+    uiModule.showError('Could not reach the workspace picker.');
+    return;
+  } finally {
+    _picking = false;
+  }
   const modal = _getModal();
+  modal.querySelector('#workspace-use').disabled = true;
   modal.style.display = 'flex';
   try {
     _render(await _load(getWorkspace() || ''));

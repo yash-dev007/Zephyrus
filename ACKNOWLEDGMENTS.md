@@ -107,7 +107,6 @@ Core (`requirements.txt`) and optional (`requirements-optional.txt`):
 | NumPy | BSD-3-Clause |
 | ChromaDB (chromadb-client) | Apache-2.0 |
 | fastembed | Apache-2.0 |
-| youtube-transcript-api | MIT |
 | markdown | BSD-3-Clause |
 | icalendar | BSD-2-Clause |
 | caldav | GPL-3.0-or-later OR Apache-2.0 (dual; used under Apache-2.0) |

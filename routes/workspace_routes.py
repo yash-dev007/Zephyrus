@@ -1,5 +1,11 @@
 """Workspace API - browse server directories to pick a tool workspace folder."""
+import json
 import os
+import shutil
+import subprocess
+import sys
+import threading
+from urllib.parse import urlsplit
 from fastapi import APIRouter, Request, HTTPException, Query
 
 from src.auth_helpers import get_current_user
@@ -11,8 +17,124 @@ from src.tool_security import owner_is_admin_or_single_user
 _MAX_BROWSE_DIRS = 500
 
 
+_picker_lock = threading.Lock()
+_LOOPBACK = {"localhost", "127.0.0.1", "::1"}
+
+# Tk uses the Windows shell folder dialog on Windows. Keep its UI thread
+# isolated from the ASGI event loop and from other requests.
+_PICKER_SCRIPT = """
+import json, sys, tkinter
+from tkinter import filedialog
+root = tkinter.Tk()
+root.withdraw()
+try:
+    root.attributes("-topmost", True)
+    folder = filedialog.askdirectory(parent=root, title="Choose project folder",
+                                     initialdir=json.load(sys.stdin), mustexist=True)
+    print(json.dumps(folder or ""))
+finally:
+    root.destroy()
+"""
+
+
+def _pick_windows_folder(initial: str) -> str:
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", _PICKER_SCRIPT],
+        input=json.dumps(initial), capture_output=True, text=True,
+        creationflags=subprocess.CREATE_NO_WINDOW, timeout=300, check=True,
+    )
+    return json.loads(result.stdout)
+
+
+_MAC_PICKER = """
+on run argv
+    try
+        set startFolder to POSIX file (item 1 of argv) as alias
+        return POSIX path of (choose folder with prompt "Choose project folder" default location startFolder)
+    on error number -128
+        return ""
+    end try
+end run
+"""
+
+
+def _pick_folder(initial: str):
+    """A path means selected, empty means cancelled, None requests server browsing."""
+    if sys.platform == "win32":
+        if getattr(sys, "frozen", False) or os.environ.get("SESSIONNAME", "").lower() == "services":
+            return None
+        return _pick_windows_folder(initial)
+    if sys.platform == "darwin":
+        if os.environ.get("SSH_CONNECTION"):
+            return None
+        command = ["/usr/bin/osascript", "-e", _MAC_PICKER, initial]
+    elif sys.platform.startswith("linux"):
+        if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+            return None
+        zenity = shutil.which("zenity")
+        kdialog = shutil.which("kdialog")
+        if kdialog and ("KDE" in os.environ.get("XDG_CURRENT_DESKTOP", "").upper() or not zenity):
+            command = [kdialog, "--getexistingdirectory", initial, "--title", "Choose project folder"]
+        elif zenity:
+            command = [zenity, "--file-selection", "--directory", "--title=Choose project folder",
+                       "--filename=" + os.path.join(initial, "")]
+        else:
+            return None
+    else:
+        return None
+    result = subprocess.run(command, capture_output=True, timeout=300)
+    if result.returncode:
+        # Linux dialogs use exit 1 for Cancel. A missing display or broken
+        # installation should still let the user browse the server.
+        if sys.platform.startswith("linux") and result.returncode == 1 and not result.stderr:
+            return ""
+        return None
+    return result.stdout.decode("utf-8").removesuffix("\n")
+
+
+def _local_desktop(request: Request) -> bool:
+    return (
+        request.client is not None and request.client.host in _LOOPBACK
+        and request.url.hostname in _LOOPBACK
+        and not any(header in request.headers for header in ("forwarded", "x-forwarded-for"))
+    )
+
+
 def setup_workspace_routes():
     router = APIRouter(prefix="/api/workspace", tags=["workspace"])
+
+    @router.post("/pick")
+    def pick(request: Request, options: dict):
+        """Open a desktop dialog only for a same-origin local user."""
+        if not owner_is_admin_or_single_user(get_current_user(request)):
+            raise HTTPException(403, "Workspace selection is admin-only")
+        if not _local_desktop(request):
+            return {"native": False}
+        origin = urlsplit(request.headers.get("origin", ""))
+        if (origin.scheme, origin.netloc) != (request.url.scheme, request.url.netloc):
+            raise HTTPException(403, "Open the folder picker from Zephyrus.")
+        if not _picker_lock.acquire(blocking=False):
+            raise HTTPException(409, "A folder dialog is already open.")
+        try:
+            initial = options.get("path")
+            if not isinstance(initial, str) or not os.path.isdir(initial):
+                initial = os.path.expanduser("~")
+            try:
+                selected = _pick_folder(initial)
+            except (OSError, subprocess.SubprocessError, ValueError):
+                return {"native": False}
+            if selected is None:
+                return {"native": False}
+            if not selected:
+                return {"native": True, "path": None}
+            from src.tool_execution import vet_workspace
+            # Never silently bind a different folder when a POSIX name ends in whitespace.
+            path = vet_workspace(selected) if selected == selected.strip() else None
+            if not path:
+                raise HTTPException(400, "Choose a writable project folder, not a drive root or protected folder.")
+            return {"native": True, "path": path}
+        finally:
+            _picker_lock.release()
 
     @router.get("/browse")
     def browse(request: Request, path: str = Query(default="")):

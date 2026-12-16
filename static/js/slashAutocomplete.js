@@ -1,3 +1,4 @@
+import { positionComposerPopup } from './composerPopup.js';
 // static/js/slashAutocomplete.js
 // Lightweight popup that surfaces the existing /command registry as users
 // type. Reads COMMANDS from slashCommands.js — no command logic lives here.
@@ -89,6 +90,7 @@ function _skillEntries(skills) {
     const token = skillCommandToken(s.name);
     return {
       token,
+      skill: true,
       aliases: [],
       category: s.category || 'Skills',
       help: s.help || 'Run skill',
@@ -135,33 +137,6 @@ function _ensurePopup(textarea) {
   el.setAttribute('aria-label', 'Slash commands');
   document.body.appendChild(el);
   return el;
-}
-
-function _position(popup, textarea) {
-  const r = textarea.getBoundingClientRect();
-  const vh = window.innerHeight || document.documentElement.clientHeight;
-  const vw = window.innerWidth || document.documentElement.clientWidth;
-  // Prefer above — the composer sits at the bottom — but only when at least
-  // a few rows fit; otherwise drop below. Either way the height is capped
-  // by the REAL room on that side (minus edge clearance + anchor gap), so
-  // the dialog can never run off-screen on short viewports.
-  const aboveSpace = r.top;
-  const belowSpace = vh - r.bottom;
-  const placeAbove = aboveSpace >= 200 || aboveSpace > belowSpace;
-  const avail = (placeAbove ? aboveSpace : belowSpace) - 18;
-  const maxH = Math.max(160, Math.min(vh * 0.4, 320, avail));
-  popup.style.maxHeight = maxH + 'px';
-  // Width follows the composer but stays inside the viewport (375px safe).
-  const w = Math.min(Math.max(280, Math.round(Math.min(r.width, 520))), vw - 24);
-  popup.style.width = w + 'px';
-  popup.style.left = Math.max(12, Math.min(Math.round(r.left), vw - w - 12)) + 'px';
-  if (placeAbove) {
-    popup.style.bottom = (vh - r.top + 6) + 'px';
-    popup.style.top = '';
-  } else {
-    popup.style.top = (r.bottom + 6) + 'px';
-    popup.style.bottom = '';
-  }
 }
 
 function _render(popup, items, selectedIdx, query) {
@@ -222,7 +197,7 @@ export function initSlashAutocomplete(textarea, submitCommand) {
     visible = true;
     textarea.setAttribute('aria-controls', POPUP_ID);
     popup.style.display = 'block';
-    _position(popup, textarea);
+    positionComposerPopup(popup, textarea);
   };
 
   const refresh = () => {
@@ -292,8 +267,9 @@ export function initSlashAutocomplete(textarea, submitCommand) {
       _render(popup, items, selectedIdx, textarea.value);
     } else if (e.key === 'Tab' || e.key === 'Enter') {
       e.preventDefault();
-      insert(items[selectedIdx].token);
-      if (e.key === 'Enter') submitCommand();
+      const selected = items[selectedIdx];
+      insert(selected.token);
+      if (e.key === 'Enter' && !selected.skill) submitCommand();
     } else if (e.key === 'Escape') {
       e.preventDefault();
       hide();
@@ -307,7 +283,7 @@ export function initSlashAutocomplete(textarea, submitCommand) {
   }, true);
 
   // Re-position on window resize / scroll
-  window.addEventListener('resize', () => { if (visible) _position(popup, textarea); });
+  window.addEventListener('resize', () => { if (visible) positionComposerPopup(popup, textarea); });
 
   // Click handler on the popup (delegated)
   document.addEventListener('mousedown', (e) => {

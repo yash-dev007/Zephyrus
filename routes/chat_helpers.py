@@ -83,7 +83,7 @@ class PreprocessedMessage:
     enhanced_message: str
     user_content: Any  # str or list (multimodal)
     text_for_context: str
-    youtube_transcripts: list
+    youtube_comments: list
     attachment_meta: list
 
 
@@ -425,7 +425,7 @@ async def preprocess(
     allow_document_creation: bool = True,
 ) -> PreprocessedMessage:
     """Run chat_handler.preprocess_message and wrap the result."""
-    enhanced, user_content, text_ctx, yt_transcripts, att_meta = (
+    enhanced, user_content, text_ctx, yt_comments, att_meta = (
         await chat_handler.preprocess_message(
             message,
             att_ids,
@@ -439,7 +439,7 @@ async def preprocess(
         enhanced_message=enhanced,
         user_content=user_content,
         text_for_context=text_ctx,
-        youtube_transcripts=yt_transcripts,
+        youtube_comments=yt_comments,
         attachment_meta=att_meta,
     )
 
@@ -817,9 +817,9 @@ async def build_chat_context(
     if search_context and allow_tool_preprocessing and not casual_low_signal:
         preface.append(untrusted_context_message("prefetched search context", search_context))
 
-    # YouTube transcripts
-    for transcript in preprocessed.youtube_transcripts:
-        preface.append(untrusted_context_message("youtube transcript", transcript))
+    # YouTube comments
+    for comment in preprocessed.youtube_comments:
+        preface.append(untrusted_context_message("youtube comments", comment))
 
     # Normalize model ID. Prefer cached endpoint models so group chat does not
     # re-hit slow local /models endpoints on every participant turn.
@@ -908,120 +908,18 @@ def accumulate_token_usage(session_id: str, metrics: dict):
 
 
 def _normalize_thinking(text: str) -> str:
-    """Wrap inline thinking patterns in <think> tags so they persist on reload.
-
-    Handles:
-    - "Thinking Process:" (Qwen3.5)
-    - Gemma-style inline reasoning ("The user said/asked...", "I should/need to...")
-    - Garbled <think> tags (reasoning before the tag, unclosed tags)
-    """
+    """Only split a labelled reasoning preamble, never ordinary answer prose."""
     import re
     if not text:
         return text
-    from src.text_helpers import normalize_thinking_markup
-    text = normalize_thinking_markup(text)
-    reasoning_prefix_re = re.compile(
-        r'^\s*(?:thinking(?:\s+process)?\s*:|the user |i need |i should |i will |they are |the question |i can )',
-        re.IGNORECASE,
-    )
-    thinking_prefix_re = re.compile(r'^thinking(?:\s+process)?\s*:\s*', re.IGNORECASE)
-
-    # Handle garbled <think> tags: reasoning text followed by <think> as separator
-    # e.g. "The user said...I should respond.\n<think>Hey! What's up?"
-    garbled = re.match(
-        r'^([\s\S]+?)\n*<think(?:ing)?>\s*([\s\S]*?)(?:</think(?:ing)?>)?\s*$',
-        text, re.IGNORECASE
-    )
-    if garbled:
-        before = garbled.group(1).strip()
-        after = garbled.group(2).strip()
-        # Only treat as garbled if the part before <think> looks like reasoning
-        reasoning_starts = (
-            'The user ', 'I need ', 'I should ', 'I will ',
-            'They are ', 'The question ', 'I can ',
-            'Thinking Process', 'Thinking:',
-        )
-        stripped_before = before.lstrip()
-        if any(stripped_before.startswith(p) for p in reasoning_starts) or reasoning_prefix_re.match(stripped_before):
-            # Strip "Thinking:" prefix from the thinking content
-            stripped_before = thinking_prefix_re.sub('', stripped_before)
-            return '<think>' + stripped_before + '</think>\n' + after
-
-    if '<think' in text.lower():
-        return text  # already has proper think tags
-
-    # Qwen3.5: "Thinking Process:" or "Thinking:" prefix
-    if thinking_prefix_re.match(text.lstrip()):
-        # Try clean boundary first
-        m = re.match(
-            r'^(Thinking(?:\s+Process)?:[\s\S]*?)(\n\n(?=[A-Z]|Hey|Yo|Hi|Sure|I |What|Here|Let|The |This |OK|Ok|Yes|No |So |Well |Thank|Alright|Of course|Absolutely|Great|Hello|As ))',
-            text, re.IGNORECASE | re.MULTILINE
-        )
-        if m:
-            think = thinking_prefix_re.sub('', m.group(1)).strip()
-            return '<think>' + think + '</think>' + text[m.end()-2:]
-        # Fallback: find last non-indented paragraph as reply
-        parts = text.split('\n\n')
-        for i in range(len(parts) - 1, 0, -1):
-            line = parts[i].strip()
-            if line and not re.match(r'^[\d*\-\s(]', line) and len(line) > 5:
-                think = thinking_prefix_re.sub('', '\n\n'.join(parts[:i])).strip()
-                reply = '\n\n'.join(parts[i:])
-                return '<think>' + think + '</think>\n\n' + reply
-        # Last resort: look for a quoted final response inside the thinking
-        # Qwen often drafts the reply as "Option: ..." or * "reply text"
-        last_quote = re.findall(r'["\u201c]([^"\u201d]{10,})["\u201d]', text)
-        if last_quote:
-            reply = last_quote[-1].strip()
-            think = thinking_prefix_re.sub('', text).strip()
-            return '<think>' + think + '</think>\n\n' + reply
-        # Truly no reply found
-        think = thinking_prefix_re.sub('', text).strip()
-        return '<think>' + think + '</think>'
-
-    # Gemma-style: starts with reasoning ("The user", "I need", "I should", etc.)
-    stripped_text = text.lstrip()
-    first_line = stripped_text.split('\n')[0].strip()
-    reasoning_starts = (
-        'The user ', 'I need ', 'I should ', 'I will ',
-        'They are ', 'The question ', 'I can ',
-    )
-    reply_starts = (
-        'Hey', 'Hi ', 'Hi!', 'Hello', 'Sure', 'Yes', 'No ', 'No,', 'Yo', 'OK',
-        'Here', 'Absolutely', 'Of course', 'Great', 'Alright',
-        'Thanks', 'Welcome', 'Good ', "I'm happy", "I'd be",
-    )
-    if any(first_line.startswith(p) for p in reasoning_starts):
-        # Try line-by-line split first
-        lines = stripped_text.split('\n')
-        for i, line in enumerate(lines):
-            stripped = line.strip()
-            if not stripped:
-                continue
-            if i > 0 and any(stripped.startswith(p) for p in reply_starts):
-                think = '\n'.join(lines[:i])
-                reply = '\n'.join(lines[i:])
-                return '<think>' + think + '</think>\n' + reply
-
-        # Try within-line split — model mashed thinking + reply on one line
-        # Look for reply pattern after a period or sentence end
-        for p in reply_starts:
-            # Match: "...reasoning text.Reply text" or "...reasoning text. Reply text"
-            pattern = r'([.!?])\s*(' + re.escape(p) + r')'
-            m = re.search(pattern, stripped_text)
-            if m and m.start() > 20:  # at least 20 chars of reasoning before
-                think = stripped_text[:m.start() + 1]  # include the period
-                reply = stripped_text[m.start() + 1:].lstrip()
-                return '<think>' + think + '</think>\n' + reply
-
-        # Last resort: find last non-reasoning line
-        for i in range(len(lines) - 1, 0, -1):
-            stripped = lines[i].strip()
-            if stripped and not any(stripped.startswith(p) for p in reasoning_starts) and not stripped.startswith('*') and len(stripped) > 3:
-                think = '\n'.join(lines[:i])
-                reply = '\n'.join(lines[i:])
-                return '<think>' + think + '</think>\n' + reply
-
+    labelled = re.match(r'^\s*Thinking(?: Process)?:\s*(.+?)\n\s*(?:Final Answer|Answer):[ \t]*(.+)$',
+                        text, re.IGNORECASE | re.DOTALL)
+    if not labelled:
+        # Legacy Qwen replies put a short greeting after a blank line.
+        labelled = re.match(r'^\s*Thinking Process:\s*(.+?)\n\n((?:hi|hello|hey)\b.*)$',
+                            text, re.IGNORECASE | re.DOTALL)
+    if labelled:
+        return f"<think>{labelled[1].strip()}</think>\n\n{labelled[2].strip()}"
     return text
 
 
@@ -1032,6 +930,9 @@ def _extract_thinking_meta(text: str) -> dict | None:
         return None
     from src.text_helpers import normalize_thinking_markup
     original_text = text
+    # Code samples mentioning model tags must survive persistence verbatim.
+    if not re.match(r'^\s*(?:<(?:think|thought|mm:think|\|channel>)|thinking(?: process)?:)', text, re.I):
+        return None
     text = normalize_thinking_markup(text)
     normalized_changed = text != original_text
 

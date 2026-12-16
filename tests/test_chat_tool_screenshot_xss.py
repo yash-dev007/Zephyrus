@@ -74,7 +74,8 @@ def _tool_node_source() -> str:
         r"export function buildToolNodeInnerHtml\(ev\) \{.*?\n\}",
         renderer, "buildToolNodeInnerHtml",
     )
-    return "\n".join([labels, helper, fn])
+    target = _extract(r"export function toolTarget\(ev\) \{.*?\n\}", renderer, "toolTarget")
+    return "\n".join([labels, helper, target, fn])
 
 
 def _markdown_source() -> str:

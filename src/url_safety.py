@@ -39,6 +39,8 @@ ALLOWED_SCHEMES = ("http", "https")
 
 IPAddress = Union[ipaddress.IPv4Address, ipaddress.IPv6Address]
 
+_NAT64_WELL_KNOWN = ipaddress.IPv6Network("64:ff9b::/96")
+
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
 
 
@@ -75,6 +77,12 @@ def _classify(ip: IPAddress, *, block_private: bool) -> Optional[str]:
     # IPv4-mapped IPv6 (e.g. ::ffff:169.254.169.254) — judge the embedded v4.
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         ip = ip.ipv4_mapped
+    elif isinstance(ip, ipaddress.IPv6Address) and ip in _NAT64_WELL_KNOWN:
+        # DNS64 can synthesize a public AAAA record alongside a valid A
+        # record. Only permit global v4 destinations in this exact prefix.
+        ip = ipaddress.IPv4Address(ip.packed[-4:])
+        if not ip.is_global:
+            return f"non-public NAT64 destination blocked: {ip}"
     if ip.is_link_local:
         return f"link-local address blocked (SSRF metadata risk): {ip}"
     if ip.is_multicast or ip.is_reserved or ip.is_unspecified:

@@ -11,6 +11,7 @@ from src.agent.config import AgentRunConfig
 from src.agent.events import sse
 from src.agent.intent import (
     _classify_agent_request,
+    requests_agent_team,
     _detect_admin_intent,
     _insert_before_latest_user,
     _is_casual_low_signal,
@@ -32,6 +33,7 @@ logger = logging.getLogger(__name__)
 @dataclass
 class PreparedRun:
     direct_low_signal: bool = False
+    team_requested: bool = False
     messages: list = field(default_factory=list)
     last_user: str = ""
     ody_qwen_finetune_model: bool = False
@@ -122,6 +124,14 @@ async def prepare_run(config: AgentRunConfig, deps: PrepareDeps) -> PreparedRun:
         if tool_policy.disable_mcp:
             mcp_mgr = None
     guide_only = bool(tool_policy and tool_policy.mode == "guide_only")
+    # Subagent orchestration is opt-in. Filter the schemas when the admin has
+    # not enabled it so the model is never told about a tool it cannot call.
+    try:
+        from src.settings import is_feature_enabled as _feature_enabled
+        if not _feature_enabled("subagents", False):
+            disabled_tools.update({"spawn_agent", "manage_agents", "propose_plan"})
+    except Exception:
+        logger.debug("subagent feature check skipped", exc_info=True)
     public_blocked_tools = deps.blocked_tools_for_owner(owner)
     if public_blocked_tools:
         disabled_tools.update(public_blocked_tools)
@@ -143,6 +153,10 @@ async def prepare_run(config: AgentRunConfig, deps: PrepareDeps) -> PreparedRun:
     _needs_admin = _detect_admin_intent(messages)
     _last_user = _extract_last_user_message(messages)
     _ody_qwen_finetune_model = (model or "").lower().startswith("zephyrus-qwen3")
+    team_requested = (
+        not plan_mode and not guide_only and not approved_plan and not is_teacher_run
+        and requests_agent_team(_last_user)
+    )
     _intent = _classify_agent_request(messages, _last_user)
     _low_signal_turn = bool(_intent.get("low_signal"))
     _casual_low_signal_turn = _is_casual_low_signal(_last_user)
@@ -151,6 +165,7 @@ async def prepare_run(config: AgentRunConfig, deps: PrepareDeps) -> PreparedRun:
     _prompt_active_document = active_document if _active_document_relevant else None
     _direct_low_signal = (
         _low_signal_turn
+        and not team_requested
         and not _existing_conversation
         and not bool(_intent.get("continuation"))
         and not plan_mode
@@ -181,6 +196,17 @@ async def prepare_run(config: AgentRunConfig, deps: PrepareDeps) -> PreparedRun:
     _mcp_disabled_map = (
         await asyncio.to_thread(deps.load_mcp_disabled_map) if mcp_mgr else {}
     )
+
+    if mcp_mgr:
+        # Apply both server and per-action restrictions to descriptions, schemas
+        # and execution, including calls generated without a schema.
+        for server, names in _mcp_disabled_map.items():
+            disabled_tools.update(f"mcp__{server}__{name}" for name in names)
+        if "builtin_browser" in disabled_tools:
+            for tool in mcp_mgr.get_all_tools():
+                if tool["server_id"] == "builtin_browser":
+                    _mcp_disabled_map.setdefault("builtin_browser", set()).add(tool["name"])
+                    disabled_tools.add(tool["qualified_name"])
 
     if _direct_low_signal:
         return PreparedRun(
@@ -229,6 +255,8 @@ async def prepare_run(config: AgentRunConfig, deps: PrepareDeps) -> PreparedRun:
         relevant_tools=relevant_tools,
     )
     _relevant_tools = _selection.relevant_tools
+    if team_requested and _relevant_tools is not None:
+        _relevant_tools.update({"spawn_agent", "manage_agents"} - disabled_tools)
     _skill_selection = _selection.skill_selection
     _ody_doc_finetune_mode = _selection.ody_doc_finetune_mode
     _ody_notes_finetune_mode = _selection.ody_notes_finetune_mode
@@ -441,10 +469,11 @@ async def prepare_run(config: AgentRunConfig, deps: PrepareDeps) -> PreparedRun:
         context_length,
         {k: round(v, 3) for k, v in prep_timings.items()},
     )
-    prep_event = sse({'type': 'agent_prep', 'data': {k: round(v, 3) for k, v in prep_timings.items()}})
+    prep_event = sse({'type': 'agent_prep', 'team_requested': team_requested and 'spawn_agent' not in disabled_tools, 'data': {k: round(v, 3) for k, v in prep_timings.items()}})
 
     return PreparedRun(
         direct_low_signal=False,
+        team_requested=team_requested,
         messages=messages,
         last_user=_last_user,
         ody_qwen_finetune_model=_ody_qwen_finetune_model,

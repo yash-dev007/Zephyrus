@@ -31,8 +31,7 @@ Key properties:
 | Calendar / Contacts | CalDAV / CardDAV sync, `.ics` import/export | `src/caldav_sync.py`, `routes/calendar_routes.py`, `routes/contacts/` |
 | Tasks / Notes | Scheduled tasks, event bus, assistant log, Keep-style notes | `src/task_scheduler.py`, `routes/task_routes.py`, `routes/note_routes.py` |
 | Documents | Artifacts/canvas editor, Office/PDF extraction | `routes/document_routes.py`, `src/document_processor.py` |
-| Gallery / Media | Image library, generation, transforms, YouTube transcripts | `routes/gallery/`, `services/youtube/` |
-| Voice | TTS + STT (local `faster-whisper` or remote) | `services/tts/`, `services/stt/`, `routes/tts_routes.py`, `routes/stt_routes.py` |
+| Gallery / Media | Image library, generation, transforms, YouTube comments | `routes/gallery/`, `services/youtube/` |
 | Cookbook | Download/serve local models, hw fit check, dependency installs | `routes/cookbook_routes.py`, `routes/hwfit_routes.py`, `services/hwfit/` |
 | Model compare | Side-by-side A/B comparison | `routes/compare_routes.py` |
 | MCP | MCP manager, built-in servers, OAuth, browser via Playwright | `src/mcp_manager.py`, `routes/mcp_routes.py` |
@@ -99,7 +98,7 @@ powershell -ExecutionPolicy Bypass -File .\launch-windows.ps1
 
 Manual equivalent uses `py -3.11 -m venv venv`, `pip install -r requirements.txt`, `python setup.py`, `python -m uvicorn app:app --host 127.0.0.1 --port 7000`. Cookbook background jobs also want Git for Windows (`bash.exe`). Local GPU serving needs Linux/WSL2; on Windows use Ollama at `http://localhost:11434/v1`.
 
-Full install, troubleshooting, Outlook limits, optional deps (`faster-whisper`, `ddgs`, `PyMuPDF`, `markitdown`), and `uv` notes: [`docs/setup.md`](docs/setup.md).
+Full install, troubleshooting, Outlook limits, optional deps (`ddgs`, `PyMuPDF`, `markitdown`), and `uv` notes: [`docs/setup.md`](docs/setup.md).
 
 ## Configuration
 
@@ -185,7 +184,7 @@ data/
   personal_docs/         # RAG source docs
   chroma/                # local vector persistence
   gallery/ gallery_uploads/ generated_images/
-  tts_cache/ fastembed_cache/
+  fastembed_cache/
   skills/                # disk-backed skills
   mail-attachments/
   ssh/                   # Cookbook remote-server key
@@ -201,7 +200,7 @@ app.py               # FastAPI entrypoint, middleware, router wiring, lifespan
 core/                # auth, database/models, middleware, constants re-export
 src/                 # agent loop, chat, memory, RAG, research, scheduler, tools
 routes/              # one module per feature area (chat, cookbook, MCP...)
-services/            # docs, memory, search, hwfit, shell, stt, tts, youtube
+services/            # docs, memory, search, hwfit, shell, youtube
 static/              # index.html, login.html, style.css, app.js, js/ modules
 integrations/        # codex/, claude/ bridges
 mcp_servers/         # MCP server implementations
@@ -233,7 +232,7 @@ docker compose logs --tail=120 zephyrus
 
 Conventions that matter for review:
 
-- Paths: use named constants from `src/constants.py` (`AUTH_FILE`, `SETTINGS_FILE`, `TTS_CACHE_DIR`, ...). Never hardcode `/app/...` or relative `data/...`.
+- Paths: use named constants from `src/constants.py` (`AUTH_FILE`, `SETTINGS_FILE`, `PERSONAL_DIR`, ...). Never hardcode `/app/...` or relative `data/...`.
 - Loopback URLs: use `internal_api_base()` (honors `ZEPHYRUS_INTERNAL_BASE` / `APP_PORT`), not `http://localhost:7000`.
 - Commits: Conventional Commits (`fix(search): ...`, `feat(notes): ...`).
 - Visual changes: run the app, attach desktop + 375px screenshots/clips, reuse CSS variables and existing components, no emoji in UI. One theme (Ice / Arctic: black surfaces, ice-blue accent) on a design system of CSS variables — surfaces `--bg`/`--surface-1`…`--surface-4`/`--elevated`, type `--text-xs`…`--text-3xl`, 4px spacing, `--radius-*`, two-layer `--shadow-*`, `--border-control` for control edges.

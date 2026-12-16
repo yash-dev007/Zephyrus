@@ -50,9 +50,6 @@ MEMORY_IMPORT_MAX_BYTES = read_byte_limit_env(
 PERSONAL_UPLOAD_MAX_BYTES = read_byte_limit_env(
     "ZEPHYRUS_PERSONAL_UPLOAD_MAX_BYTES", 25 * 1024 * 1024
 )
-STT_MAX_AUDIO_BYTES = read_byte_limit_env(
-    "ZEPHYRUS_STT_MAX_AUDIO_BYTES", 25 * 1024 * 1024
-)
 ICS_MAX_BYTES = read_byte_limit_env(
     "ZEPHYRUS_ICS_MAX_BYTES", 10 * 1024 * 1024
 )

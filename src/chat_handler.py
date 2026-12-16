@@ -19,11 +19,8 @@ from src.document_processor import build_user_content, analyze_image_with_vl_res
 from src.youtube_handler import (
     is_youtube_url,
     extract_youtube_id,
-    extract_transcript_async,
-    format_transcript_for_context,
     fetch_youtube_comments,
     format_comments_for_context,
-    YOUTUBE_INSTRUCTION_PROMPT,
 )
 
 logger = logging.getLogger(__name__)
@@ -132,7 +129,7 @@ class ChatHandler:
         """
         Common preprocessing for both chat endpoints.
 
-        Returns (enhanced_message, user_content, text_for_context, youtube_transcripts, attachment_meta)
+        Returns (enhanced_message, user_content, text_for_context, youtube_comments, attachment_meta)
 
         If `auto_opened_docs` is provided, server-side document auto-creation
         (e.g. from an attached fillable PDF) appends entries describing the
@@ -141,37 +138,19 @@ class ChatHandler:
         enhanced_message = message
         attachment_meta: List[Dict[str, Any]] = []
 
-        # Extract URLs and process YouTube transcripts
+        # Extract URLs and process YouTube comments
         urls = extract_urls(enhanced_message) if allow_tool_preprocessing else []
-        youtube_transcripts: List[str] = []
+        youtube_comments: List[str] = []
 
-        has_youtube = False
         for url in urls:
             if is_youtube_url(url):
                 video_id = extract_youtube_id(url)
                 if not video_id:
                     continue
-                has_youtube = True
-                logger.info(f"Processing YouTube URL: {url}")
-                # Fetch transcript and comments in parallel
-                transcript_task = extract_transcript_async(url, video_id)
-                comments_task = fetch_youtube_comments(video_id)
-                transcript_data, comments_data = await asyncio.gather(
-                    transcript_task, comments_task
-                )
-                # Extract title/channel from comments metadata
-                title = comments_data.get("title", "")
-                channel = comments_data.get("channel", "")
-                youtube_transcripts.append(
-                    format_transcript_for_context(transcript_data, url, title, channel)
-                )
-                comments_ctx = format_comments_for_context(comments_data, url)
-                if comments_ctx:
-                    youtube_transcripts.append(comments_ctx)
-
-        # Inject instruction prompt so the LLM gives a structured breakdown
-        if has_youtube:
-            youtube_transcripts.insert(0, YOUTUBE_INSTRUCTION_PROMPT)
+                comments = await fetch_youtube_comments(video_id)
+                context = format_comments_for_context(comments, url)
+                if context:
+                    youtube_comments.append(context)
 
         # Resolve uploads once with the session owner. Attachment IDs are
         # bearer-like references; never trust them without an owner check.
@@ -313,7 +292,7 @@ class ChatHandler:
         else:
             text_for_context = user_content
 
-        return enhanced_message, user_content, text_for_context, youtube_transcripts, attachment_meta
+        return enhanced_message, user_content, text_for_context, youtube_comments, attachment_meta
 
     # ------------------------------------------------------------------
     # Session helpers

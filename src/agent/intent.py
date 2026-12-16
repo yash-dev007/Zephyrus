@@ -5,10 +5,32 @@ import logging
 import re
 from typing import Dict, List, Optional, Set
 
+from src.action_intents import is_site_search
 from src.prompt_security import untrusted_context_message
 from src.agent.text import _extract_last_user_message, _message_text
 
 logger = logging.getLogger(__name__)
+
+# Match a direct instruction, not an example, feature question or mention in a file.
+_TEAM_REQUEST = re.compile(
+    r"(?:^|[.!?]\s+|\band\s+)(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?"
+    r"(?:use|run|start|launch|spawn|assemble|delegate\s+to|work\s+with)\s+"
+    r"(?:(?:a|an|the|your|my|\d+|multiple|parallel|separate|speciali[sz]ed|specili[sz]ed|specialist)\s+)*"
+    r"(?:agent[\s-]+teams?|sub[\s-]?agents?|teams?\s+of\s+(?:specialist\s+)?agents?|"
+    r"(?:perspectives?|persectives?)\s+teams?|agents(?!\.md))\b",
+    re.I,
+)
+
+
+def requests_agent_team(text: str) -> bool:
+    text = (text or "").strip()
+    if re.search(r"\b(?:without|never|do not|don['\u2019]t|no)\s+(?:(?:use|run|spawn|any|an?|the|agent)\s+)*(?:teams?|agents?|subagents?)\b", text, re.I):
+        return False
+    if re.search(r"(?i)\b(?:after|before|only if|once|wait until|instead of|unless)\b", text):
+        return False
+    return bool(_TEAM_REQUEST.search(text.splitlines()[0] if text else ""))
+
+
 _ADMIN_KEYWORDS = [
     "session", "sessions", "chat", "chats", "conversation", "conversations",
     "delete", "fork", "truncate",
@@ -228,7 +250,7 @@ def _classify_agent_request(messages: List[Dict], last_user: str) -> Dict[str, o
         domains.add("documents")
     if "notes_calendar_tasks" not in domains and has(r"\bwrite\b"):
         domains.add("documents")
-    if has(r"\b(search|web|google|look up|latest|news|current|weather|forecast|stock price|price of|website|url|https?://|www\.)\b"):
+    if is_site_search(text) or has(r"\b(search|web|google|look up|latest|news|current|weather|forecast|stock price|price of|website|url|https?://|www\.)\b"):
         domains.add("web")
     if has(
         r"\b(wyszukaj|wyszukać|wyszukac)\b.*\b(internet|internecie|online|web)\b",

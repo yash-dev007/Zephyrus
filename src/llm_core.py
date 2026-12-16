@@ -432,6 +432,26 @@ def _detect_provider(url: str) -> str:
     return "openai"
 
 
+def _provider_supports_thinking_false(
+    provider: str, url: str, model: Optional[str] = None,
+) -> bool:
+    """Return True for providers that accept top-level ``thinking: false``.
+
+    Sarvam and DeepSeek support it; generic OpenAI-compatible endpoints and
+    OpenAI itself reject unknown payload fields, so leave them untouched.
+    """
+    if provider in {"deepseek", "sarvam"}:
+        return True
+    if _host_match(url, "deepseek.com", "sarvam.ai"):
+        return True
+    model_l = str(model or "").lower()
+    if provider == "openrouter" and (
+        model_l.startswith("deepseek/") or model_l.startswith("sarvamai/")
+    ):
+        return True
+    return False
+
+
 def _is_self_hosted_openai_compatible(url: str) -> bool:
     """True for custom/local OpenAI-compatible servers (llama.cpp, LM Studio,
     vLLM, text-generation-webui, etc.) as opposed to cloud APIs.
@@ -804,6 +824,7 @@ def _build_stream_request(
     tools: Optional[List[Dict]],
     session_id: Optional[str],
     tool_choice_none: bool,
+    disable_thinking: bool = False,
 ) -> Tuple[str, str, Dict[str, str], Dict]:
     """Return ``(provider, target_url, headers, payload)`` for a streaming call."""
     headers = _coerce_headers(headers)
@@ -857,6 +878,14 @@ def _build_stream_request(
         # <think> blocks for thinking models; suppress thinking there.
         if _is_ollama_openai_compat_url(url) and _supports_thinking(model):
             payload["think"] = False
+        # Subagents ask for this: a reasoning model can spend its whole output
+        # budget on a planning loop and never answer. Only providers known to
+        # accept `thinking: false` may receive it; strict OpenAI-compatible
+        # servers reject unknown top-level fields.
+        if disable_thinking and _provider_supports_thinking_false(
+            provider, url, model,
+        ):
+            payload["thinking"] = False
         _apply_local_cache_affinity(payload, url, session_id)
         _apply_local_generation_stability(payload, target_url, model)
         h = _provider_headers(provider, headers)
@@ -1157,7 +1186,8 @@ async def stream_llm(url: str, model: str, messages: List[Dict], temperature: fl
                      max_tokens: int = LLMConfig.DEFAULT_MAX_TOKENS, headers: Optional[Dict] = None,
                      timeout: int = LLMConfig.STREAM_TIMEOUT, prompt_type: Optional[str] = None,
                      tools: Optional[List[Dict]] = None, session_id: Optional[str] = None,
-                     tool_choice_none: bool = False, workload: str = "foreground"):
+                     tool_choice_none: bool = False, workload: str = "foreground",
+                     disable_thinking: bool = False):
     target_url = _stream_target_url(url)
     async with _local_model_slot(target_url, model, workload):
         async for chunk in _stream_llm_inner(
@@ -1172,6 +1202,7 @@ async def stream_llm(url: str, model: str, messages: List[Dict], temperature: fl
             tools=tools,
             session_id=session_id,
             tool_choice_none=tool_choice_none,
+            disable_thinking=disable_thinking,
         ):
             yield chunk
 
@@ -1755,7 +1786,7 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                             max_tokens: int = LLMConfig.DEFAULT_MAX_TOKENS, headers: Optional[Dict] = None,
                             timeout: int = LLMConfig.STREAM_TIMEOUT, prompt_type: Optional[str] = None,
                             tools: Optional[List[Dict]] = None, session_id: Optional[str] = None,
-                            tool_choice_none: bool = False):
+                            tool_choice_none: bool = False, disable_thinking: bool = False):
     """Stream LLM responses with improved error handling.
 
     Yields SSE chunks:
@@ -1767,7 +1798,7 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
     messages_copy = _prepare_messages(messages)
     provider, target_url, h, payload = _build_stream_request(
         url, model, messages_copy, temperature, max_tokens, headers,
-        tools, session_id, tool_choice_none,
+        tools, session_id, tool_choice_none, disable_thinking=disable_thinking,
     )
 
     # Connect budget from LLMConfig.CONNECT_TIMEOUT (env LLM_CONNECT_TIMEOUT).

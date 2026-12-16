@@ -150,193 +150,112 @@ export function sanitizeAllowedHtml(html) {
   return out;
 }
 
-/**
- * Check if text has unclosed think tag
- */
-export function hasUnclosedThinkTag(text) {
-  text = normalizeThinkingMarkup(text || '');
-  const openCount =
-    (text.match(/<(?:think(?:ing)?|thought)(?:\s+[^>]*)?>/gi) || []).length
-    + (text.match(/<\|channel>thought/gi) || []).length;
-  const closeCount =
-    (text.match(/<\/(?:think(?:ing)?|thought)>/gi) || []).length
-    + (text.match(/<channel\|>/gi) || []).length;
-  return openCount > closeCount;
+// Encode only structured reasoning while it is interleaved with answer text.
+// Reserved characters are restored as inert text inside the disclosure.
+export function encodeReasoning(delta) {
+  return delta.replace(/[\\<`~[{"|]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
 }
 
-export function startsWithReasoningPrefix(text) {
-  return /^\s*(?:thinking(?:\s+process)?\s*:|the user |user wants|we need |i need |i should |i will |i'll |i am going |let me (?:think|look|see|check|read|review|analyze|parse|figure|draft|write)|they are |the question |i can )/i.test(text || '');
+// Quoted model tags are documentation. Protect literal code even while
+// the final fence is still arriving.
+function protectCode(text) {
+  const spans = [];
+  let prefix = '\uE000';
+  while (text.includes(prefix)) prefix += '\uE000';
+  const masked = text.replace(/^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}\1[`~]*[ \t]*\r?$|(?![\s\S]))|(`+)[^\n]*?\2/gm,
+    code => prefix + (spans.push(code) - 1) + '\uE001');
+  const marker = new RegExp(prefix + '(\\d+)\uE001', 'g');
+  return { masked, restore: value => value.replace(marker, (_, i) => spans[i]) };
+}
+
+// Hold back split provider markers while streaming. Final Markdown uses the full text.
+export function streamPreview(text) {
+  if (!text || !/[<\[]/.test(text)) return text;
+  const { masked, restore } = protectCode(text);
+  const markers = ['<think>', '</think>', '<thinking>', '</thinking>', '<thought>', '</thought>',
+    '<mm:think>', '</mm:think>', '<|channel>thought', '<|channel>response', '<channel|>',
+    '<tool_call>', '</tool_call>', '[tool_call]', '[/tool_call]'];
+  let visible = masked.replace(/(?:<tool_call>|\[tool_call\])(?:(?!<\/tool_call>|\[\/tool_call\])[\s\S])*$/i, '');
+  const tail = visible.slice(Math.max(0, visible.length - 20));
+  for (let i = 0; i < tail.length; i++) {
+    if (tail[i] !== '<' && tail[i] !== '[') continue;
+    const fragment = tail.slice(i).toLowerCase();
+    if (markers.some(m => m.startsWith(fragment) && fragment !== m)) {
+      visible = visible.slice(0, -fragment.length);
+      break;
+    }
+  }
+  return restore(visible);
+}
+
+function normalizeMarkers(text) {
+  return text.replace(/<(\/?)(?:mm:think|thinking|thought)(?=[\s>])/gi, '<$1think')
+    .replace(/<\|channel>thought\s*([\s\S]*?)(?:<channel\|>|(?=<\|channel>response))/gi, '<think>$1</think>')
+    .replace(/<\|channel>thought\s*/gi, '<think>')
+    .replace(/<\|channel>response\s*|<channel\|>/gi, '')
+    .replace(/^\s*Thinking(?: Process)?:[ \t]*([\s\S]+?)\n\s*(?:Final Answer|Answer):[ \t]*/i, '<think>$1</think>');
 }
 
 export function normalizeThinkingMarkup(text) {
   if (!text) return text;
-  let normalized = text;
-  // MiniMax M-series can emit namespaced reasoning tags like
-  // <mm:think>...</mm:think>. Normalize them into the shared thinking parser.
-  normalized = normalized.replace(/<mm:think(\s+[^>]*)?>/gi, (_m, attrs = '') => `<think${attrs || ''}>`);
-  normalized = normalized.replace(/<\/mm:think>/gi, '</think>');
-  normalized = normalized.replace(/<thought(\s+[^>]*)?>/gi, (_m, attrs = '') => `<think${attrs || ''}>`);
-  normalized = normalized.replace(/<\/thought>/gi, '</think>');
-  normalized = normalized.replace(/<\|channel>thought\s*\n?([\s\S]*?)<channel\|>\s*/gi, (_m, content = '') => {
-    const thought = String(content || '').trim();
-    return thought ? `<think>${thought}</think>\n` : '';
-  });
-  normalized = normalized.replace(/<\|channel>response\s*\n?([\s\S]*?)<channel\|>/gi, (_m, content = '') => content || '');
-  normalized = normalized.replace(/<\|channel>response\s*\n?/gi, '');
-  normalized = normalized.replace(/<channel\|>/gi, '');
-  return normalized;
+  const { masked, restore } = protectCode(text);
+  return restore(normalizeMarkers(masked));
 }
 
-function normalizePlainThinking(text) {
-  if (!text) return text;
-  text = normalizeThinkingMarkup(text);
-  if (/<think/i.test(text)) return text;
-
-  const trimmed = text.trimStart();
-  if (!startsWithReasoningPrefix(trimmed)) return text;
-
-  const replyStarts = [
-    'Hey', 'Hi ', 'Hi!', 'Hello', 'Sure', 'Yes', 'No ', 'No,', 'Yo', 'OK',
-    'Here', 'Absolutely', 'Of course', 'Great', 'Alright', 'Thanks', 'Welcome',
-    'Good ', "I'm happy", "I'd be"
-  ];
-  const prefixRegex = /^(thinking(?:\s+process)?\s*:)\s*/i;
-  const escapedReplyStarts = replyStarts.map((value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-  const boundaryRegex = new RegExp(
-    `^([\\s\\S]*?)(\\n\\n(?=${escapedReplyStarts.join('|')}|I |What|Let|This |As ))[\\s\\S]*$`,
-    'i'
-  );
-  const boundaryMatch = boundaryRegex.exec(trimmed);
-
-  if (boundaryMatch) {
-    const thinkBlock = boundaryMatch[1].replace(prefixRegex, '').trim();
-    const reply = trimmed.slice(boundaryMatch[1].length).trimStart();
-    if (thinkBlock && reply) return `<think>${thinkBlock}</think>\n\n${reply}`;
-  }
-
-  const lines = trimmed.split('\n');
-  for (let index = 1; index < lines.length; index += 1) {
-    const line = lines[index].trim();
-    if (!line) continue;
-    if (replyStarts.some((prefix) => line.startsWith(prefix))) {
-      const thinkBlock = lines.slice(0, index).join('\n').replace(prefixRegex, '').trim();
-      const reply = lines.slice(index).join('\n').trim();
-      if (thinkBlock && reply) return `<think>${thinkBlock}</think>\n${reply}`;
-    }
-  }
-
-  const withoutPrefix = trimmed.replace(prefixRegex, '');
-  for (const prefix of replyStarts) {
-    const rx = new RegExp(`[.!?]\\s*(${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`);
-    const match = rx.exec(withoutPrefix);
-    if (match && match.index > 20) {
-      const thinkBlock = withoutPrefix.slice(0, match.index + 1).trim();
-      const reply = withoutPrefix.slice(match.index + 1).trim();
-      if (thinkBlock && reply) return `<think>${thinkBlock}</think>\n${reply}`;
-    }
-  }
-
-  if (/^\s*(?:thinking(?:\s+process)?\s*:|the user |user wants|we need |let me (?:think|look|see|check|read|review|analyze|parse|figure|draft|write)|i need to |i should |i will |i'll |i am going )/i.test(trimmed)) {
-    const thinkBlock = withoutPrefix.trim();
-    if (thinkBlock) return `<think>${thinkBlock}</think>`;
-  }
-
-  return text;
+export function hasUnclosedThinkTag(text) {
+  return extractThinkingBlocks(text).open;
 }
 
-/**
- * Extract all complete thinking blocks and remaining content
- */
+// Only explicit provider boundaries count. Prose, lists and non-English
+// answers never need an English greeting to get out of the disclosure.
 export function extractThinkingBlocks(text) {
-  // Handle malformed patterns: <think></think>\n...actual thinking...\n</think>
-  // Some models emit an empty <think></think> then put thinking text outside,
-  // closed by a second orphaned </think>.
-  let normalized = normalizePlainThinking(text);
-  // Collapse <think>short</think>...real thinking...</think> into one block
-  // Models sometimes emit a trivial first block then continue thinking outside tags
-  normalized = normalized.replace(/<think(?:ing)?(?:\s+[^>]*)?>.{0,30}<\/think(?:ing)?>\s*([\s\S]*?)<\/think(?:ing)?>/gi, (m, content) => {
-    return '<think>' + content.trim() + '</think>';
-  });
-
-  // Merge consecutive <think> blocks (some models split thinking across multiple tags)
-  normalized = normalized.replace(/<\/think(?:ing)?>\s*<think(?:ing)?(?:\s+[^>]*)?>/gi, '\n\n');
-
-  // Extract thinking time attribute if present
-  const timeMatch = normalized.match(/<think(?:ing)?\s+time="([\d.]+)"/i);
-  const thinkingTime = timeMatch ? timeMatch[1] : null;
-  // Strip time attribute for content extraction
-  normalized = normalized.replace(/<think(?:ing)?\s+time="[\d.]+"/gi, '<think');
-
-  const thinkRegex = /<think(?:ing)?(?:\s+[^>]*)?>([\s\S]*?)<\/think(?:ing)?>/gi;
-  const thinkingBlocks = [];
-  let match;
-
-  // Extract all complete thinking blocks
-  while ((match = thinkRegex.exec(normalized)) !== null) {
-    const content = match[1].trim();
-    if (content) thinkingBlocks.push(content);
+  if (!text || !/[<]/.test(text) && !/^\s*thinking(?: process)?:/i.test(text)) {
+    return { content: (text || '').trim(), thinkingBlocks: [], thinkingTime: null, open: false };
   }
-
-  // Remove all complete <think>/<thinking> blocks
-  let cleanContent = normalized.replace(thinkRegex, '');
-
-  // If there's an unclosed tag, decide between two cases:
-  // (a) Stray opener at the very start with no real reply before it — typical
-  //     of quantized models (MiniMax-AWQ) that emit a literal `<think>` token
-  //     at the start of every reply without ever closing it. Strip just the
-  //     opener and keep the body as the reply, otherwise the bubble looks
-  //     blank on reload (the body was being treated as collapsed thinking).
-  // (b) Cut-off mid-generation — there's already real reply text before the
-  //     opener. Drop from the tag onward as before (it's truncated thinking).
-  if (hasUnclosedThinkTag(normalized)) {
-    const gemmaThoughtStart = cleanContent.search(/<\|channel>thought/i);
-    if (gemmaThoughtStart >= 0) {
-      const leakedThought = cleanContent
-        .slice(gemmaThoughtStart)
-        .replace(/^<\|channel>thought\s*\n?/i, '')
-        .trim();
-      if (gemmaThoughtStart === 0 && leakedThought) thinkingBlocks.push(leakedThought);
-      cleanContent = cleanContent.slice(0, gemmaThoughtStart);
+  const { masked, restore } = protectCode(text);
+  const normalized = normalizeMarkers(masked);
+  const blocks = [];
+  let content = '', start = 0, depth = 0, thinkingTime = null;
+  let encoded = false;
+  const addBlock = value => {
+    if (!value) return;
+    blocks.push(encoded ? value.replace(/\\u([0-9a-f]{4})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16))) : value);
+  };
+  for (const match of normalized.matchAll(/<(\/?)think(?:\s+[^>]*)?>/gi)) {
+    if (!match[1]) {
+      if (depth++ > 0) continue;
+      encoded = match[0].includes(' data-encoded');
+      content += normalized.slice(start, match.index);
+      thinkingTime ??= match[0].match(/\btime="(\d+(?:\.\d+)?)"/i)?.[1] || null;
     } else {
-      const strayOpener = cleanContent.match(/^\s*<think(?:ing)?(?:\s+[^>]*)?>([\s\S]*)$/i);
-      if (strayOpener) {
-        cleanContent = strayOpener[1];
-      } else {
-        cleanContent = cleanContent.replace(/<think(?:ing)?(?:\s+[^>]*)?>[\s\S]*$/gi, '');
-      }
+      if (depth && --depth > 0) continue;
+      const block = normalized.slice(start, match.index).trim();
+      addBlock(block);
+      encoded = false;
     }
+    start = match.index + match[0].length;
   }
-
-  // Handle orphaned </think> with no opening tag — text before it is leaked thinking
-  const orphanMatch = cleanContent.match(/^([\s\S]+?)<\/think(?:ing)?>/i);
-  if (orphanMatch && orphanMatch[1].trim()) {
-    thinkingBlocks.push(orphanMatch[1].trim());
-    cleanContent = cleanContent.slice(orphanMatch[0].length);
-  }
-
-  // Strip any remaining orphaned closing tags
-  cleanContent = cleanContent.replace(/<\/think(?:ing)?>/gi, '');
-
-  // Merge all thinking blocks into one — no reason to show multiple dropdowns
-  const mergedBlocks = thinkingBlocks.length > 1
-    ? [thinkingBlocks.join('\n\n')]
-    : thinkingBlocks;
-
+  const tail = normalized.slice(start);
+  if (!depth) content += tail;
+  else addBlock(tail.trim());
   return {
-    thinkingBlocks: mergedBlocks,
-    content: cleanContent.trim(),
+    thinkingBlocks: blocks.length ? [restore(blocks.join('\n\n'))] : [],
+    content: restore(content.trim()),
     thinkingTime,
+    open: depth > 0,
   };
 }
+
+let thinkingSequence = 0;
 
 /**
  * Create a collapsible thinking section
  */
 function createThinkingSection(thinkingContent, index = 0, thinkingTime = null) {
-  const id = `thinking-${Date.now()}-${index}`;
+  const id = `thinking-${++thinkingSequence}-${index}`;
   // One quiet receipt line. "Thought for 12s" tells the user reasoning
   // happened without making them read it; the disclosure is opt-in.
-  const label = thinkingTime ? `Thought for ${thinkingTime}s` : 'Thought for a while';
+  const label = thinkingTime && /^\d+(?:\.\d+)?$/.test(thinkingTime) ? `Thought for ${thinkingTime}s` : 'Thinking details';
   return `
     <div class="thinking-section">
       <button type="button" class="thinking-header" data-thinking-id="${id}" aria-controls="${id}" aria-expanded="false">
@@ -344,9 +263,7 @@ function createThinkingSection(thinkingContent, index = 0, thinkingTime = null) 
         <span class="thinking-toggle" id="${id}-toggle"></span>
       </button>
       <div class="thinking-content" id="${id}">
-        <div class="thinking-content-inner">
-          ${mdToHtml(thinkingContent)}
-        </div>
+        <div class="thinking-content-inner">${escapeHtml(thinkingContent)}</div>
       </div>
     </div>
   `;
@@ -450,7 +367,7 @@ export function createCollapsible(contentMarkdown, label = 'details') {
         <span class="thinking-header-left"><span data-label="${safeLabel}">View ${safeLabel}</span></span>
         <span class="thinking-toggle" id="${id}-toggle"></span>
       </button>
-      <div class="thinking-content" id="${id}"><div class="thinking-content-inner">${mdToHtml(contentMarkdown)}</div></div>
+      <div class="thinking-content" id="${id}"><div class="thinking-content-inner">${label === 'thinking' ? escapeHtml(contentMarkdown) : mdToHtml(contentMarkdown)}</div></div>
     </div>`;
 }
 
@@ -494,12 +411,8 @@ export function mdToHtml(src, opts) {
   // ___ALLOWED_HTML_0___) can leak into quoted HTML/JS samples, because the
   // placeholder gets captured as literal code content and never restored inside
   // the final <pre><code> block.
-  s = s.replace(/```(\w+)?\n([\s\S]*?)```/g, (_, lang, code) => {
-    const cleaned = code
-      .replace(/\r\n/g, '\n')
-      .replace(/[ \t]+$/gm, '')
-      .replace(/^\s*\n+/, '')
-      .replace(/\n+\s*$/g, '');
+  s = s.replace(/^ {0,3}(`{3,}|~{3,})[ \t]*([\w+#.-]*)[^\n]*\n([\s\S]*?)(?:^ {0,3}\1[`~]*[ \t]*\r?$|(?![\s\S]))/gm, (_, fence, lang, code) => {
+    const cleaned = code.replace(/\r\n/g, '\n').replace(/\n$/, '');
 
     // Mermaid diagrams: render as diagram instead of code block
     if (lang && lang.toLowerCase() === 'mermaid') {
@@ -510,7 +423,7 @@ export function mdToHtml(src, opts) {
       return placeholder;
     }
 
-    const escaped = cleaned.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+    const escaped = cleaned;
     const placeholder = `___CODE_BLOCK_${codeBlocks.length}___`;
 
     const langClass = lang ? ` class="language-${lang}"` : '';
@@ -681,35 +594,21 @@ export function mdToHtml(src, opts) {
   // pipes so they are safe to split — bailing on them (the old behaviour)
   // left every table with a URL as raw markdown. Only fenced-code/mermaid/math
   // placeholders bail, since those must never be parsed as tables.
-  s = s.replace(/(?:^|\n)([^\n]*\|[^\n]*\|[^\n]*)(?:\n([^\n]*\|[^\n]*\|[^\n]*))*/g, (table) => {
-    if (table.includes('___CODE_BLOCK_') || table.includes('___MERMAID_BLOCK_') || table.includes('___MATH_BLOCK_')) return table;
-
-    const rows = table.trim().split('\n');
-    if (rows.length < 2) return table;
-
-    let html = '<table style="border-collapse: collapse; width: 100%; margin: 10px 0;">';
-
-    rows.forEach((row, idx) => {
-      if (idx === 1 && /^[\s|:\-]+$/.test(row)) {
-        html += '<tbody>';
-        return;
-      }
-      const cells = splitTableRow(row);
-      if (cells.length === 0) return;
-
-      html += '<tr>';
-
-      cells.forEach(cell => {
-        const tag = idx === 0 ? 'th' : 'td';
-        html += `<${tag} style="padding: 8px; text-align: left; border-bottom: 1px solid var(--border);">${cell.trim()}</${tag}>`;
-      });
-
-      html += '</tr>';
-    });
-
-    html += '</tbody></table>';
-    return html;
+  s = s.replace(/^[^\n|]*\|[^\n]*\n[ \t|:-]*\|[ \t|:-]*(?=\n|$)(?:\n[^\n|]*\|[^\n]*)*/gm, table => {
+    const rows = table.split('\n');
+    const header = splitTableRow(rows[0]);
+    const divider = splitTableRow(rows[1]);
+    if (header.length !== divider.length || !divider.every(cell => /^:?-+:?$/.test(cell))) return table;
+    const rowHtml = (cells, tag) => '<tr>' + cells.map((cell, i) => {
+      const rule = divider[i] || '';
+      const align = rule.endsWith(':') ? (rule.startsWith(':') ? 'center' : 'right') : 'left';
+      return '<' + tag + ' style="text-align: ' + align + '">' + cell + '</' + tag + '>';
+    }).join('') + '</tr>';
+    return '<div class="chat-table"><table><thead>' + rowHtml(header, 'th') + '</thead><tbody>'
+      + rows.slice(2).map(row => rowHtml(splitTableRow(row), 'td')).join('') + '</tbody></table></div>';
   });
+
+
 
   // Horizontal rules (must come before bold/italic to avoid * conflicts)
   s = s.replace(/^(?:---|\*\*\*|___)\s*$/gm, '<hr>');
@@ -751,7 +650,7 @@ export function mdToHtml(src, opts) {
     `<blockquote>${m.trim().replace(/<\/?bq>/g, (t) => t === '<bq>' ? '<p>' : '</p>')}</blockquote>`);
 
   // Paragraphs - but NOT for code block placeholders or allowed HTML
-  s = s.replace(/^(?!<h\d|<ul>|<ol>|<li|<oli>|<\/li>|<pre>|<blockquote>|<bq>|<hr>|___CODE_BLOCK_|___ALLOWED_HTML_|___MATH_BLOCK_|___MERMAID_BLOCK_)([^\n]+)$/gm, '<p>$1</p>');
+  s = s.replace(/^(?!<div class="chat-table"|<h\d|<ul>|<ol>|<li|<oli>|<\/li>|<pre>|<blockquote>|<bq>|<hr>|___CODE_BLOCK_|___ALLOWED_HTML_|___MATH_BLOCK_|___MERMAID_BLOCK_)([^\n]+)$/gm, '<p>$1</p>');
 
   // Line breaks within paragraphs
   s = s.replace(/<p>([\s\S]*?)<\/p>/g, (match, content) => {
@@ -765,22 +664,22 @@ export function mdToHtml(src, opts) {
 
   // CRITICAL: Restore allowed HTML blocks first
   allowedHtmlBlocks.forEach((block, index) => {
-    s = s.replace(`___ALLOWED_HTML_${index}___`, block);
+    s = s.replace(`___ALLOWED_HTML_${index}___`, () => block);
   });
 
   // Restore math blocks
   mathBlocks.forEach((block, index) => {
-    s = s.replace(`___MATH_BLOCK_${index}___`, block);
+    s = s.replace(`___MATH_BLOCK_${index}___`, () => block);
   });
 
   // Restore mermaid diagram blocks
   mermaidBlocks.forEach((block, index) => {
-    s = s.replace(`___MERMAID_BLOCK_${index}___`, block);
+    s = s.replace(`___MERMAID_BLOCK_${index}___`, () => block);
   });
 
   // CRITICAL: Restore code blocks at the end
   codeBlocks.forEach((block, index) => {
-    s = s.replace(`___CODE_BLOCK_${index}___`, block);
+    s = s.replace(`___CODE_BLOCK_${index}___`, () => block);
   });
 
   // Restore inline code spans last, so placeholders carried inside restored
@@ -799,14 +698,8 @@ export function mdToHtml(src, opts) {
  */
 export function squashOutsideCode(s) {
   if (!s) return "";
-  const parts = String(s).split(/```/);
-  for (let i = 0; i < parts.length; i += 2) {
-    parts[i] = parts[i]
-      .replace(/\r\n/g, '\n')
-      .replace(/[ \t]+\n/g, '\n')
-      .replace(/\n{3,}/g, '\n\n');
-  }
-  return parts.join('```');
+  const { masked, restore } = protectCode(String(s));
+  return restore(masked.replace(/\r\n/g, '\n').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n'));
 }
 
 /**
@@ -841,6 +734,7 @@ export function renderMermaid(container) {
 }
 
 const markdownModule = {
+  noAnswerNotice: '<p class="chat-no-answer" role="status">The model ended without an answer. Try sending your question again.</p>',
   escapeHtml,
   mdToHtml,
   sanitizeAllowedHtml,
@@ -848,10 +742,12 @@ const markdownModule = {
   renderContent,
   processWithThinking,
   createCollapsible,
+  createThinkingSection,
+  encodeReasoning,
   hasUnclosedThinkTag,
   extractThinkingBlocks,
   normalizeThinkingMarkup,
-  startsWithReasoningPrefix,
+  streamPreview,
   renderMermaid
 };
 

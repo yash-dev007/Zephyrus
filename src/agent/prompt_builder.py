@@ -85,11 +85,12 @@ def _assemble_prompt(tool_names: set, disabled_tools: set = None, compact: bool 
         if name not in included:
             continue
         section = _section_text(name, _default_section, overrides)
-        if section.startswith("```") or section.startswith("-"):
-            if section.startswith("- "):
-                one_liners.append(section)
-            else:
-                full_blocks.append(section)
+        if section.startswith("- "):
+            one_liners.append(section)
+        elif section.startswith(("```", "-")):
+            full_blocks.append(section)
+        else:
+            one_liners.append(f"- `{name}` {section}")
 
     if full_blocks:
         parts.append("\n\n".join(full_blocks))

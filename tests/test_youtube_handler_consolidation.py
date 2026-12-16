@@ -1,21 +1,3 @@
-"""Regression: the YouTube handler must live in a single module.
-
-Zephyrus carried two independent copies of the handler — ``src.youtube_handler``
-and ``services.youtube.youtube_handler`` — that silently drifted:
-
-* ``app.py`` calls ``services.youtube.init_youtube()`` at startup, but the chat
-  flow imported ``extract_transcript_async`` from ``src.youtube_handler``. Those
-  were different module objects, so the ``YOUTUBE_AVAILABLE`` /
-  ``YouTubeTranscriptApi`` globals set by ``init_youtube`` never reached the chat
-  path and transcript extraction always reported "not available".
-* The comment-fetch timeout fix (PR #1002) landed only in the ``src`` copy.
-
-These tests pin the two import paths to one module object and verify the shared
-state and the broadened URL parsing.
-"""
-import sys
-import types
-
 import pytest
 
 
@@ -26,34 +8,6 @@ def test_src_and_service_youtube_are_same_module():
     import services.youtube.youtube_handler as svc_yt
 
     assert src_yt is svc_yt
-
-
-def test_init_youtube_visible_through_chat_import_path(monkeypatch):
-    """init_youtube() is invoked via services.youtube (as app.py does), but the
-    chat flow reads the API globals through src.youtube_handler. After
-    consolidation the globals set by init must be visible on both paths."""
-    import src.youtube_handler as src_yt
-    from services.youtube import init_youtube
-
-    # Pin the globals so monkeypatch restores them after the test, regardless
-    # of whether youtube_transcript_api is actually installed in this env.
-    monkeypatch.setattr(src_yt, "YOUTUBE_AVAILABLE", False, raising=False)
-    monkeypatch.setattr(src_yt, "YouTubeTranscriptApi", None, raising=False)
-
-    # Stand in for the real transcript package so init_youtube() succeeds
-    # without a network/library dependency.
-    stub = types.ModuleType("youtube_transcript_api")
-
-    class _StubApi:
-        pass
-
-    stub.YouTubeTranscriptApi = _StubApi
-    monkeypatch.setitem(sys.modules, "youtube_transcript_api", stub)
-
-    init_youtube()  # called exactly the way app.py calls it
-
-    assert src_yt.YOUTUBE_AVAILABLE is True
-    assert src_yt.YouTubeTranscriptApi is _StubApi
 
 
 @pytest.mark.parametrize(

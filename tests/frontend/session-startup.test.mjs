@@ -95,3 +95,49 @@ test('choosing history during default-model lookup wins over startup', async () 
   assert.deepEqual(h.created, []);
   assert.equal(h.context.currentSessionId, 'old');
 });
+
+
+function agentDraft(pending) {
+  const { context } = harness({ pending });
+  const requests = [];
+  Object.assign(context, {
+    FormData, draftScope: {}, getWorkspace: () => '/projects/first task',
+    loadSessions: async () => {}, Storage: { set() {} },
+    fetch: async (url, options) => {
+      requests.push({ url, body: options?.body });
+      return { ok: true, json: async () => url.endsWith('/default-chat')
+        ? { endpoint_url: 'http://default', model: 'fallback' } : { id: 'created' } };
+    },
+  });
+  for (const name of ['materializePendingSession', 'ensureAgentSession']) {
+    const start = source.indexOf('export async function ' + name + '(');
+    vm.runInContext(source.slice(start, source.indexOf('\n}', start) + 2).replace('export ', ''), context);
+  }
+  return { context, requests };
+}
+
+test('an agent can start a draft with its selected workspace without a chat message', async () => {
+  const { context, requests } = agentDraft({ url: 'http://selected', modelId: 'chosen' });
+  const draft = context.draftScope;
+  assert.equal(await context.ensureAgentSession(), 'created');
+  assert.equal(draft.sessionId, 'created');
+  assert.equal(requests[0].body.get('workspace'), '/projects/first task');
+  assert.equal(requests[0].body.get('model'), 'chosen');
+  assert.equal(await context.ensureAgentSession(), 'created');
+  assert.deepEqual(requests.map(r => r.url), ['/api/session']);
+});
+
+test('first agent uses default model only for an unconfigured draft', async () => {
+  const { context, requests } = agentDraft(null);
+  assert.equal(await context.ensureAgentSession(), 'created');
+  assert.deepEqual(requests.map(r => r.url), ['/api/default-chat', '/api/session']);
+  assert.equal(requests[1].body.get('model'), 'fallback');
+});
+
+test('switching chats during model lookup cancels the pending agent start', async () => {
+  const { context, requests } = agentDraft(null);
+  const starting = context.ensureAgentSession();
+  context.currentSessionId = 'different';
+  assert.equal(await starting, null);
+  assert.equal(requests.length, 1);
+});

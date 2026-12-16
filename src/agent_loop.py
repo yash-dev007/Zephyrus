@@ -719,6 +719,7 @@ async def stream_agent_loop(
     uploaded_files: Optional[List[Dict]] = None,
     workload: str = "foreground",
     _is_teacher_run: bool = False,
+    incognito: bool = False,
 ) -> AsyncGenerator[str, None]:
     """Compatibility wrapper for the historical 24-parameter API.
 
@@ -753,6 +754,7 @@ async def stream_agent_loop(
         uploaded_files=tuple(uploaded_files or ()),
         workload=workload,
         is_teacher_run=_is_teacher_run,
+        incognito=bool(incognito),
     )
     _gen = _stream_agent_loop(config)
     try:
@@ -859,6 +861,10 @@ async def _stream_agent_loop(
     _ody_notes_finetune_mode = prepared.ody_notes_finetune_mode
     _ody_doc_stream_create_mode = prepared.ody_doc_stream_create_mode
     yield prepared.prep_event
+    team_pending = prepared.team_requested
+    if team_pending and "spawn_agent" in disabled_tools:
+        yield sse({"type": "error", "error": "Agent teams are unavailable in this chat. Check agent permissions and settings."})
+        return
 
     full_response = ""
     total_start = time.time()
@@ -893,6 +899,7 @@ async def _stream_agent_loop(
     # backstop. Counting identical repeats — not distinct same-tool calls —
     # lets a legit batch (e.g. 18 calendar events at once) through.
     _call_freq: collections.Counter = collections.Counter()
+    _web_failure_fallback = None
     _force_answer = False  # set by loop-breaker → next round runs with NO tools
     # Repeated-FAILURE breaker. Distinct from the stall detector above: that
     # one needs the SAME call repeated, while an unwritable workspace makes the
@@ -942,6 +949,7 @@ async def _stream_agent_loop(
         # skill reader, and disabled-tool filtering.
         all_tool_schemas = build_tool_schemas(
             force_answer=_force_answer,
+            first_round=round_num == 1,
             is_api_model=_is_api_model,
             relevant_tools=_relevant_tools,
             needs_admin=_needs_admin,
@@ -952,6 +960,28 @@ async def _stream_agent_loop(
             last_user=_last_user,
             owner=owner,
         )
+        round_messages = messages
+        if team_pending:
+            # Only expose already-authorized delegation schemas on the opening
+            # turn. The specialists can inspect the project in parallel.
+            all_tool_schemas = [
+                schema for schema in all_tool_schemas
+                if schema.get("function", {}).get("name") == "spawn_agent"
+            ]
+            directive = (
+                "The user explicitly requested an agent team. Your first action must be one "
+                "spawn_agent call with a batch of named specialists covering the requested "
+                "perspectives. Use the recent task when this is a follow-up. Give each a "
+                "concise brief and have them inspect the workspace themselves. For reviews "
+                "use read_only=true. Wait for their results before synthesizing the answer. "
+                "Do not simulate panelists or claim an agent ran without its result. "
+                "If essential information is missing, ask a concise clarifying question."
+            )
+            round_messages = list(messages)
+            if messages and messages[0].get("role") == "system":
+                round_messages[0] = {**messages[0], "content": directive + "\n\n" + (messages[0].get("content") or "")}
+            else:
+                round_messages.insert(0, {"role": "system", "content": directive})
         agent_stream_timeout = int(get_setting("agent_stream_timeout_seconds", 300) or 300)
 
         _tool_names_sent = [t.get("function", {}).get("name") for t in (all_tool_schemas or []) if t.get("function")]
@@ -981,7 +1011,7 @@ async def _stream_agent_loop(
             round_num=round_num,
             model=model,
             endpoint_url=endpoint_url,
-            messages=messages,
+            messages=round_messages,
             temperature=temperature,
             max_tokens=max_tokens,
             prompt_type=prompt_type,
@@ -1039,6 +1069,26 @@ async def _stream_agent_loop(
             is_api_model=(_is_api_model and not guide_only),
             allow_fenced_for_api=_ody_doc_finetune_mode,
         )
+        if team_pending:
+            # Fenced calls and some native providers can ignore the schema list.
+            # Never let an unrelated command run in place of the requested team.
+            if tool_blocks and all(block.tool_type == "spawn_agent" for block in tool_blocks):
+                team_pending = False
+            elif not tool_blocks and round_response.rstrip().endswith("?"):
+                round_texts.append(round_response.strip())
+                break
+            elif round_num == 1 and (max_rounds <= 0 or max_rounds > 1):
+                round_texts.append(strip_tool_blocks(round_response).strip())
+                messages = [*messages, {"role": "system", "content":
+                    "No agents started. Call spawn_agent now, or ask for the missing task details."}]
+                yield sse({"type": "agent_step", "round": round_num + 1})
+                continue
+            else:
+                notice = "\n\nNo agents started. The model did not submit the team request."
+                full_response += notice
+                round_texts.append(notice.strip())
+                yield sse({"delta": notice})
+                break
         if _ody_doc_stream_create_mode and tool_blocks:
             create_idx = next(
                 (idx for idx, block in enumerate(tool_blocks) if block.tool_type == "create_document"),
@@ -1118,6 +1168,13 @@ async def _stream_agent_loop(
                 logger.info(f"[agent] force-answer round {round_num}: discarding {len(tool_blocks)} ignored tool call(s)")
             tool_blocks = []
             if not _strip_think_blocks(strip_tool_blocks(round_response)).strip():
+                if _web_failure_fallback:
+                    # The explanation round is bounded, even if a model keeps
+                    # emitting calls with the schemas removed.
+                    full_response += _web_failure_fallback
+                    yield sse({"delta": _web_failure_fallback})
+                    round_texts.append(_web_failure_fallback)
+                    break
                 # The model burned its budget gathering data but never wrote a
                 # final answer (common with weaker models on multi-source
                 # briefings). Salvage it: one blunt non-streaming synthesis call
@@ -1162,7 +1219,7 @@ async def _stream_agent_loop(
             tc.get("name") in ("create_document", "update_document")
             for tc in native_tool_calls
         )
-        if not has_doc_tool and session_id and "create_document" not in (disabled_tools or set()):
+        if not _force_answer and not has_doc_tool and session_id and "create_document" not in (disabled_tools or set()):
             for m in _CODE_BLOCK_RE.finditer(round_response):
                 lang_tag = m.group(1).lower()
                 code_body = m.group(2).strip()
@@ -1254,7 +1311,7 @@ async def _stream_agent_loop(
             # and an action-intent phrase was matched. Long answers that
             # happen to contain "let me know" are not stalls.
             _looks_like_promise = (
-                not guide_only
+                not guide_only and not _force_answer
                 and _intent_match is not None
                 and len(_intent_text) < 400
                 and "```" not in _intent_text
@@ -1443,6 +1500,12 @@ async def _stream_agent_loop(
             ody_doc_stream_create_mode=_ody_doc_stream_create_mode,
             ody_doc_finetune_mode=_ody_doc_finetune_mode,
             execute_fn=execute_tool_block,
+            model=model,
+            endpoint_url=endpoint_url,
+            headers=headers,
+            fallbacks=fallbacks,
+            context_length=context_length,
+            incognito=bool(getattr(config, "incognito", False)),
         )
         _tool_gen = execute_tool_blocks(tool_blocks, _tool_ctx, _tool_state)
         try:
@@ -1498,11 +1561,36 @@ async def _stream_agent_loop(
                 "[agent] repeated-failure breaker tripped on round %s: %s sig=%r",
                 round_num, _fail_detail, _repeat_fail_sig,
             )
-            _fail_notice = (
-                f"\n\nStopped after repeated tool failures: {_fail_detail}. "
-                "Fix the path or permissions (for file work, pick a writable "
-                "workspace folder) and retry."
-            )
+            if _failed_tool in {"web_fetch", "web_search"} or _failed_tool.startswith("mcp__builtin_browser__"):
+                _hint = "Try another accessible source or a more specific search."
+                if not _awaiting_user and (max_rounds <= 0 or round_num < max_rounds):
+                    # Stop retries, but let the model see the final batch. A
+                    # sibling call may have returned useful evidence.
+                    _append_tool_results(messages, round_response, converted_calls,
+                                         tool_results, tool_result_texts, used_native, round_num,
+                                         round_reasoning=round_reasoning)
+                    messages.append({
+                        "role": "system",
+                        "content": (
+                            "Web retries have ended. Give the final answer now without tools. "
+                            "Explain which source or operation failed and why, using the results. "
+                            "An empty search provides no evidence. Include any verified partial "
+                            "findings. Label general background separately, and never attribute "
+                            "it to an unread page. Do not promise more attempts."
+                        ),
+                    })
+                    _force_answer = True
+                    _web_failure_fallback = f"Web retries ended because {_fail_detail}. {_hint}"
+                    full_response += "\n\n"
+                    yield sse({"type": "agent_step", "round": round_num + 1})
+                    continue
+            elif _failed_tool == "bash" and "not recognized" in _repeat_fail_sig:
+                _hint = "Check which shell is active and whether the command is installed."
+            elif any(word in (_repeat_fail_sig or "") for word in ("no such file", "permission denied", "read-only file system")):
+                _hint = "Check the path and permissions. For file changes, use a writable workspace folder."
+            else:
+                _hint = "Check the last tool error before retrying."
+            _fail_notice = f"\n\nStopped after repeated tool failures: {_fail_detail}. {_hint}"
             full_response += _fail_notice
             yield 'data: ' + json.dumps({"delta": _fail_notice}) + "\n\n"
             yield sse({
@@ -1552,6 +1640,16 @@ async def _stream_agent_loop(
         _append_tool_results(messages, round_response, converted_calls,
                              tool_results, tool_result_texts, used_native, round_num,
                              round_reasoning=round_reasoning)
+
+        if any(e["tool"] == "web_fetch" and e["exit_code"] and "HTTP 403" in e["output"]
+               for e in tool_events if e["round"] == round_num):
+            messages.append({
+                "role": "system",
+                "content": (
+                    "The site denied access (HTTP 403). Do not try URL variants or bypass it. "
+                    "Use a different permitted source if suitable, otherwise explain the limitation."
+                ),
+            })
 
         # Emit agent_step event
         yield (

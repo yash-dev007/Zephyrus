@@ -14,7 +14,8 @@ window.cancelActiveTour = function cancelActiveTour() {
 
 import Storage from './storage.js';
 import { planModeOn, setPlanMode, storedPlan, clearPlan } from './planState.js';
-import { createSkillPicker } from './skillPicker.js';
+import { showComposerPopup } from './composerPopup.js';
+import { showSkillPicker } from './skillPicker.js';
 import uiModule from './ui.js';
 import sessionModule from './sessions.js';
 import modelsModule from './models.js';
@@ -341,7 +342,12 @@ let _skillCatalogPending;
 export async function loadSkillSlashCatalog(force = false) {
   const now = Date.now();
   if (!force && (now - _skillCatalogCache.at) < 15000) return _skillCatalogCache.items;
-  if (_skillCatalogPending) return _skillCatalogPending;
+  if (_skillCatalogPending) {
+    if (!force) return _skillCatalogPending;
+    // A write may have finished after the in-flight snapshot started.
+    await _skillCatalogPending.catch(() => {});
+    if (_skillCatalogPending) return _skillCatalogPending;
+  }
   _skillCatalogPending = (async () => {
     const res = await fetch(`${API_BASE}/api/skills/slash-catalog`, { credentials: 'same-origin' });
     if (!res.ok) throw new Error(`Skill catalog unavailable (HTTP ${res.status}).`);
@@ -1450,24 +1456,64 @@ async function _cmdModel(args, ctx) {
   return true;
 }
 
-async function _cmdMcp(args, ctx) {
-  const res = await fetch(`${API_BASE}/api/mcp/servers`, { credentials: 'same-origin' });
-  if (!res.ok) {
-    slashReply('MCP status is unavailable for this user.');
-    return true;
+function _cmdMcp() {
+  const panel = document.createElement('section');
+  panel.className = 'skill-picker mcp-popup';
+  panel.setAttribute('aria-label', 'MCP servers');
+  panel.innerHTML = `<div class="skill-picker-heading">
+      <strong>MCP servers</strong><span role="status"></span>
+      <button type="button" class="skill-manage">Refresh</button>
+      <button type="button" class="skill-dismiss" aria-label="Close MCP servers">&times;</button>
+    </div>
+    <div class="skill-picker-results" tabindex="0" aria-label="Server status"></div>`;
+  const status = panel.querySelector('[role=status]');
+  const results = panel.querySelector('.skill-picker-results');
+  const refresh = panel.querySelector('.skill-manage');
+  const { signal } = showComposerPopup(panel, panel.querySelector('.skill-dismiss'));
+
+  async function load() {
+    if (refresh.getAttribute('aria-disabled') === 'true') return;
+    refresh.setAttribute('aria-disabled', 'true');
+    status.textContent = 'Loading...';
+    try {
+      const res = await fetch(`${API_BASE}/api/mcp/servers`, { credentials: 'same-origin', signal });
+      if (!res.ok) throw new Error(String(res.status));
+      const servers = await res.json();
+      if (!Array.isArray(servers)) throw new Error('Invalid response');
+      let connected = 0;
+      const rows = servers.map(server => {
+        const state = server.is_enabled === false ? 'disabled' : server.status || 'unknown';
+        if (state === 'connected') connected++;
+        const row = document.createElement('div');
+        row.className = 'mcp-server-row';
+        const name = document.createElement('span');
+        name.textContent = server.name || server.id;
+        const detail = document.createElement('span');
+        detail.className = 'skill-picker-usage';
+        const total = Number(server.tool_count || 0);
+        const enabled = Number(server.enabled_tool_count ?? total);
+        const count = enabled === total ? total : `${enabled}/${total}`;
+        detail.textContent = state === 'connected'
+          ? `Connected · ${count} ${total === 1 ? 'tool' : 'tools'}`
+          : state.charAt(0).toUpperCase() + state.slice(1);
+        row.append(name, detail);
+        return row;
+      });
+      results.replaceChildren(...rows);
+      status.textContent = `${connected}/${rows.length} connected`;
+      if (!rows.length) results.textContent = 'No servers registered yet. Refresh after startup.';
+    } catch (error) {
+      if (signal.aborted) return;
+      status.textContent = '';
+      results.textContent = ['401', '403'].includes(error.message)
+        ? 'Admin access is required to view MCP servers.'
+        : 'Could not load servers. Try Refresh.';
+    } finally {
+      refresh.removeAttribute('aria-disabled');
+    }
   }
-  const servers = await res.json();
-  if (!Array.isArray(servers) || !servers.length) {
-    slashReply('No MCP servers configured.');
-    return true;
-  }
-  const lines = servers.map(s => {
-    const status = s.status || (s.is_enabled ? 'enabled' : 'disabled');
-    const enabled = Number(s.enabled_tool_count ?? s.tool_count ?? 0);
-    const total = Number(s.tool_count ?? enabled);
-    return `${s.name || s.id || 'MCP server'} - ${status} (${enabled}/${total} tools)`;
-  });
-  slashReply(`<pre>${lines.map(line => ctx.esc(line)).join('\n')}</pre>`);
+  refresh.onclick = load;
+  load();
   return true;
 }
 
@@ -1583,47 +1629,23 @@ async function _cmdMemorySearch(args, ctx) {
 
 // ── Skills ──
 
+export async function openSkillPicker(query = '') {
+  try {
+    const skills = await loadSkillSlashCatalog(true);
+    showSkillPicker(skills, composeWithSkill, query);
+  } catch {
+    uiModule.showError('Could not load skills. Try opening Skills again.');
+  }
+}
+
 async function _cmdSkills(args, ctx) {
   const sub = (args[0] || 'list').toLowerCase();
   const rest = args.slice(1);
+  if (['list', 'ls', 'search', 'find'].includes(sub)) {
+    await openSkillPicker(rest.join(' ').trim());
+    return true;
+  }
   if (!['use', 'run'].includes(sub) || !rest[0]) ctx.echoLocalCommand?.();
-
-  if (sub === 'list' || sub === 'ls') {
-    const skills = await loadSkillSlashCatalog(true);
-    if (!skills.length) {
-      slashReply('Your skill picker is empty. Create a skill in Brain → Add, then publish it in Skills. Then run /skill again.');
-      return true;
-    }
-    const picker = createSkillPicker(skills, skill => {
-      const input = document.getElementById('message');
-      input.value = skillCommandToken(skill.name) + ' ';
-      input.focus();
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-    });
-    slashReply(picker, `Skills available: ${skills.length}. Open /skill to choose one.`);
-    picker.querySelector('input').focus({ preventScroll: true });
-    return true;
-  }
-
-  if (sub === 'search' || sub === 'find') {
-    const query = rest.join(' ').trim();
-    if (!query) { slashReply('Usage: /skill search query'); return true; }
-    const res = await fetch(`${API_BASE}/api/skills/search`, {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ query })
-    });
-    if (!res.ok) { slashReply('Skill search failed.'); return true; }
-    const data = await res.json();
-    const skills = Array.isArray(data.skills) ? data.skills : [];
-    if (!skills.length) { slashReply(`No skills found for "${ctx.esc(query)}".`); return true; }
-    const lines = skills.map(s =>
-      ctx.esc(skillCommandToken(s.name || s.id || '').padEnd(24)) + ctx.esc(s.description || '')
-    );
-    slashReply(`<pre>${lines.join('\n')}</pre>`);
-    return true;
-  }
 
   if (sub === 'view' || sub === 'cat' || sub === 'show') {
     const name = (rest[0] || '').trim();
@@ -2030,30 +2052,6 @@ async function _cmdCompact(args, ctx) {
     } catch {}
     slashReply(ctx.esc(detail));
   }
-  return true;
-}
-
-// ── TTS ──
-
-async function _cmdTts(args, ctx) {
-  const text = args.join(' ');
-  if (!text) { slashReply('Usage: /tts &lt;text to speak&gt;'); return true; }
-  slashReply('Synthesizing...');
-  try {
-    const res = await fetch(`${API_BASE}/api/tts/synthesize`, {
-      method: 'POST', credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text, format: 'base64' })
-    });
-    if (res.ok) {
-      const data = await res.json();
-      if (data.audio) {
-        const audio = new Audio('data:audio/wav;base64,' + data.audio);
-        audio.play();
-        slashReply('Playing...');
-      } else { slashReply('No audio returned'); }
-    } else { slashReply('TTS failed (is Kokoro running?)'); }
-  } catch(e) { slashReply('TTS service unavailable'); }
   return true;
 }
 
@@ -3116,7 +3114,7 @@ async function _cmdTourBrain(args, ctx) {
       text: '<b>Tidy</b> runs your model to clear out irrelevant memories and duplicates. It also triggers automatically from Tasks.',
       before: () => _tab('browse') },
     { sel: '.memory-tab-panel[data-memory-panel="skills"]',
-      text: '<b>Skills</b> are basically your AI’s memory for improving its abilities.',
+      text: '<b>Skills</b> save instructions for repeated tasks. Choose Use in chat to apply one to a message.',
       before: () => _tab('skills') },
     { sel: '.memory-tab-panel[data-memory-panel="settings"]',
       text: '<b>Settings</b> lets you turn off auto extraction and set how strong skills need to be before they are tagged.',
@@ -5143,6 +5141,7 @@ const COMMANDS = {
     usage: '/compare'
   },
   mcp: {
+    noUserBubble: true,
     alias: [],
     category: 'Tools',
     help: 'Show MCP server status',
@@ -5394,6 +5393,17 @@ const _ALIAS_MAP = _buildAliasMap();
 /** Resolve a typed command to its canonical COMMANDS key */
 function _resolveCommand(cmd) {
   return _ALIAS_MAP[cmd] || null;
+}
+
+export function composeWithSkill(name) {
+  const input = document.getElementById('message');
+  const token = skillCommandToken(name);
+  const draft = input.value;
+  if (draft === token) input.value += ' ';
+  else if (!draft.startsWith(token + ' ')) input.value = token + ' ' + draft;
+  input.focus();
+  input.setSelectionRange(input.value.length, input.value.length);
+  input.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
 export function skillCommandToken(name) {

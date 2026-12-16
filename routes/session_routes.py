@@ -642,6 +642,8 @@ def setup_session_routes(
 
                 # Stop a detached run before its session disappears.
                 agent_runs.stop(sid)
+                from src import subagents
+                subagents.forget_session(sid)
                 if session_manager.delete_session(sid):
                     deleted_count += 1
             except Exception:
@@ -667,8 +669,9 @@ def setup_session_routes(
 
             # Stop any detached run first; otherwise it keeps streaming (and
             # burning tokens) against a session that no longer exists.
-            from src import agent_runs
+            from src import agent_runs, subagents
             agent_runs.stop(sid)
+            subagents.forget_session(sid)
 
             # Delete the session and all its messages
             if session_manager.delete_session(sid):
@@ -701,6 +704,8 @@ def setup_session_routes(
             db.query(DbSession).delete()
             db.commit()
             session_manager.sessions.clear()
+            from src import subagents
+            subagents.forget_session()
             logger.info(f"Admin deleted all {count} sessions")
             return {"status": "deleted", "count": count}
         except Exception as e:

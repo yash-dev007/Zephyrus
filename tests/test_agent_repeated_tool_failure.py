@@ -30,10 +30,10 @@ def _types(chunks):
     return out
 
 
-def _tool_call(cmd):
+def _tool_call(tool, args):
     return "data: " + json.dumps({
         "type": "tool_calls",
-        "calls": [{"name": "bash", "arguments": json.dumps({"command": cmd})}],
+        "calls": [{"name": tool, "arguments": json.dumps(args)}],
     }) + "\n\n"
 
 
@@ -48,12 +48,12 @@ def _patch_common(monkeypatch, exec_results):
         idx = calls["n"]
         calls["n"] += 1
         result = exec_results[min(idx, len(exec_results) - 1)]
-        return ("bash", result)
+        return (block.tool_type, result)
 
     monkeypatch.setattr(al, "execute_tool_block", _fake_exec, raising=False)
 
 
-def _run_loop(monkeypatch, *, max_rounds, exec_results):
+def _run_loop(monkeypatch, *, max_rounds, exec_results, tool="bash"):
     _patch_common(monkeypatch, exec_results)
     round_no = {"n": 0}
 
@@ -61,7 +61,9 @@ def _run_loop(monkeypatch, *, max_rounds, exec_results):
         round_no["n"] += 1
         # Distinct command each round so the stall detector (identical calls)
         # does not fire; only the repeated-failure breaker should trip.
-        yield _tool_call(f"echo attempt {round_no['n']}")
+        args = ({"url": f"https://example.org/{round_no['n']}"} if tool == "web_fetch"
+                else {"command": f"echo attempt {round_no['n']}"})
+        yield _tool_call(tool, args)
         yield "data: [DONE]\n\n"
 
     monkeypatch.setattr(al, "stream_llm_with_fallback", _fake_stream, raising=False)
@@ -70,7 +72,7 @@ def _run_loop(monkeypatch, *, max_rounds, exec_results):
         "https://api.openai.com/v1", "m",
         [{"role": "user", "content": "write the files"}],
         max_rounds=max_rounds,
-        relevant_tools={"bash"},
+        relevant_tools={tool},
     )
     return _types(_collect(gen))
 
@@ -130,3 +132,51 @@ def test_policy_denials_do_not_count_as_environment_failures(monkeypatch):
         and e.get("reason") == "repeated_tool_failure"
         for e in events
     )
+
+
+def test_web_failure_does_not_blame_workspace(monkeypatch):
+    events = _run_loop(monkeypatch, max_rounds=5, tool="web_fetch",
+                       exec_results=[{"error": "HTTP 403 Forbidden", "exit_code": 1}])
+    text = "".join(e.get("delta", "") for e in events)
+    assert "accessible source" in text
+    assert "workspace" not in text
+
+
+def test_wikipedia_denials_end_with_one_answer_and_no_more_tools(monkeypatch):
+    denied = {"error": "HTTP 403 Forbidden", "exit_code": 1}
+    _patch_common(monkeypatch, [denied] * 3 + [
+        {"stdout": "No search results found.", "exit_code": 0},
+    ])
+    rounds = []
+    answer = "Wikipedia denied access (HTTP 403). Search returned no results."
+
+    async def stream(_candidates, messages, **kwargs):
+        rounds.append((kwargs.get("tools"), str(messages)))
+        if len(rounds) == 1:
+            yield _tool_call("web_fetch", {"url": "https://en.wikipedia.org/wiki/Psychology"})
+        elif len(rounds) == 2:
+            yield "data: " + json.dumps({"type": "tool_calls", "calls": [
+                {"name": name, "arguments": json.dumps(args)}
+                for name, args in [
+                    ("web_fetch", {"url": "https://en.m.wikipedia.org/wiki/Psychology"}),
+                    ("web_fetch", {"url": "https://en.wikipedia.org/w/index.php?title=Psychology"}),
+                    ("web_search", {"query": "Wikipedia psychology"}),
+                ]
+            ]}) + "\n\n"
+        else:
+            yield "data: " + json.dumps({"delta": answer}) + "\n\n"
+        yield "data: [DONE]\n\n"
+
+    monkeypatch.setattr(al, "stream_llm_with_fallback", stream)
+    events = _types(_collect(al.stream_agent_loop(
+        "https://api.openai.com/v1", "m",
+        [{"role": "user", "content": "go to wiki pedia website and search about psycoslogy"}],
+        max_rounds=5, relevant_tools={"web_fetch", "web_search"},
+    )))
+    assert len(rounds) == 3
+    assert "Do not try URL variants" in rounds[1][1]
+    assert rounds[-1][0] is None
+    assert "No search results found" in rounds[-1][1]
+    assert "Web retries have ended" in rounds[-1][1]
+    assert answer in "".join(e.get("delta", "") for e in events)
+    assert not any(e.get("type") == "loop_breaker_triggered" for e in events)

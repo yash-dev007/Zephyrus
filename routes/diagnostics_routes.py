@@ -1,4 +1,4 @@
-"""Diagnostics routes — /api/db/stats, /api/rag/stats, /api/test/youtube, /api/test-research."""
+"""Diagnostics routes — /api/db/stats, /api/rag/stats, /api/test-research."""
 
 import logging
 import os
@@ -6,7 +6,6 @@ from typing import Dict, Any
 
 from fastapi import APIRouter, HTTPException, Form, Request
 
-from services.youtube.youtube_handler import extract_youtube_id, extract_transcript_async
 from core.constants import DEFAULT_HOST, DATA_DIR
 from core.middleware import require_admin
 
@@ -69,27 +68,6 @@ def setup_diagnostics_routes(
         if rag_available and rag_manager:
             return rag_manager.get_stats()
         return {"error": "RAG system not available"}
-
-    @router.get("/api/test/youtube")
-    async def test_youtube(request: Request, url: str) -> Dict[str, Any]:
-        require_admin(request)
-        try:
-            video_id = extract_youtube_id(url)
-            if not video_id:
-                return {"error": "Invalid YouTube URL"}
-
-            data = await extract_transcript_async(url, video_id)
-            return {
-                "video_id": video_id,
-                "transcript_success": data.get("success", False),
-                "transcript_length": len(data.get("transcript", "")) if data.get("success") else 0,
-                "transcript_preview": (data.get("transcript", "")[:500] + "...")
-                    if data.get("success") and len(data.get("transcript", "")) > 500
-                    else data.get("transcript", ""),
-                "error": data.get("error") if not data.get("success") else None,
-            }
-        except Exception as e:
-            return {"error": str(e)}
 
     @router.post("/api/test-research")
     async def test_research(request: Request, query: str = Form("What is machine learning?")) -> Dict[str, Any]:

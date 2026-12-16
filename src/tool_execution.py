@@ -56,7 +56,7 @@ _AGENT_WORKDIR = DATA_DIR
 # ---------------------------------------------------------------------------
 
 _SENSITIVE_BASENAMES: set[str] = {
-    ".ssh", ".gnupg", ".gitconfig",
+    ".ssh", ".gnupg", ".gitconfig", ".git",
     ".bashrc", ".bash_profile", ".bash_logout",
     ".zshrc", ".zprofile", ".zshenv",
     ".profile", ".tcshrc", ".cshrc",
@@ -204,7 +204,19 @@ def _resolve_tool_path_in_workspace(workspace: str, raw_path: str) -> str:
         raise ValueError("path is required")
     base = os.path.realpath(workspace)
     expanded = os.path.expanduser(str(raw_path).strip())
-    candidate = expanded if os.path.isabs(expanded) else os.path.join(base, expanded)
+    # A sandboxed subagent sees its workspace at a mount path (Docker: /workspace)
+    # that does not exist on the host. Rewrite that prefix onto the real sandbox
+    # dir so file tools and the in-container shell agree on one path.
+    alias = _active_workspace_alias.get()
+    if alias:
+        alias = alias.rstrip("/") or "/"
+        if expanded == alias or expanded.startswith(alias + "/"):
+            rel = os.path.relpath(expanded, alias)
+            candidate = base if rel == "." else os.path.join(base, rel)
+        else:
+            candidate = expanded if os.path.isabs(expanded) else os.path.join(base, expanded)
+    else:
+        candidate = expanded if os.path.isabs(expanded) else os.path.join(base, expanded)
     resolved = os.path.realpath(candidate)
     if _is_sensitive_path(resolved):
         raise ValueError(
@@ -237,10 +249,32 @@ _active_workspace: contextvars.ContextVar = contextvars.ContextVar(
     "agent_active_workspace", default=None
 )
 
+# Sandboxed subagents run their shell inside a container where the workspace is
+# mounted at a fixed path (Docker: /workspace). File tools still execute on the
+# host against the real sandbox dir, so this alias lets the model use one path
+# everywhere. None outside a sandbox.
+_active_workspace_alias: contextvars.ContextVar = contextvars.ContextVar(
+    "agent_active_workspace_alias", default=None
+)
+
 
 def get_active_workspace() -> Optional[str]:
     """The folder the agent is confined to this turn, or None."""
     return _active_workspace.get()
+
+
+def get_active_workspace_alias() -> Optional[str]:
+    """The path the active workspace is mounted at inside a sandbox, or None."""
+    return _active_workspace_alias.get()
+
+
+def set_active_workspace_alias(alias: Optional[str]):
+    """Bind the sandbox mount path for the current context. Returns a token."""
+    return _active_workspace_alias.set(alias or None)
+
+
+def reset_active_workspace_alias(token) -> None:
+    _active_workspace_alias.reset(token)
 
 
 def _workspace_is_writable(path: str) -> bool:
@@ -486,11 +520,12 @@ async def _call_mcp_tool(
     tool: str,
     content: str,
     progress_cb: Optional[Callable[[Dict], Awaitable[None]]] = None,
+    scrub_env: bool = False,
 ) -> Dict:
     """Route a legacy tool call through the MCP manager, with direct fallbacks."""
     mcp = get_mcp_manager()
     if not mcp:
-        return await _direct_fallback(tool, content, progress_cb=progress_cb) or {"error": f"MCP manager not available for tool '{tool}'", "exit_code": 1}
+        return await _direct_fallback(tool, content, progress_cb=progress_cb, scrub_env=scrub_env) or {"error": f"MCP manager not available for tool '{tool}'", "exit_code": 1}
 
     server_id, tool_name = _MCP_TOOL_MAP[tool]
     qualified = f"mcp__{server_id}__{tool_name}"
@@ -499,7 +534,7 @@ async def _call_mcp_tool(
 
     # If MCP server not connected, try direct fallback
     if isinstance(result, dict) and result.get("exit_code") == 1 and "not connected" in result.get("error", ""):
-        fallback = await _direct_fallback(tool, content, progress_cb=progress_cb)
+        fallback = await _direct_fallback(tool, content, progress_cb=progress_cb, scrub_env=scrub_env)
         if fallback:
             return fallback
 
@@ -553,6 +588,46 @@ def _split_bg_marker(content: str):
     return False, content
 
 
+# Environment keys a subagent shell may inherit. Everything else (provider
+# keys, tokens, database URLs, cloud credentials) is dropped: a subagent is
+# untrusted code and must not be able to read the host's secrets.
+_SUBAGENT_SAFE_ENV_KEYS = frozenset({
+    "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE",
+    "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "TERM", "TMPDIR", "TMP", "TEMP",
+    "TZ", "PWD", "OLDPWD", "COLUMNS", "LINES", "VIRTUAL_ENV", "CONDA_PREFIX",
+    "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "PYTHONPATH",
+})
+
+
+def _subagent_subproc_env() -> Dict[str, str]:
+    """Scrubbed environment for subagent shells.
+
+    Subagents run model-chosen commands. Passing the parent's full environment
+    let a coding agent read provider API keys with ``printenv``. Keep only the
+    variables a shell needs to function, and pin the cache dirs to the data
+    volume so a subagent cannot poison the user's caches.
+    """
+    scratch_home = os.path.join(_AGENT_WORKDIR, "subagent-home")
+    try:
+        os.makedirs(scratch_home, exist_ok=True)
+    except OSError:
+        scratch_home = _AGENT_WORKDIR
+    env = {key: value for key, value in os.environ.items() if key in _SUBAGENT_SAFE_ENV_KEYS}
+    env.update({
+        "TERM": "xterm-256color",
+        "COLUMNS": "120",
+        "LINES": "40",
+        # A subagent shell must not see the user's dotfiles (~/.ssh, ~/.aws,
+        # ~/.netrc, shell history). Point HOME at a scratch dir instead.
+        "HOME": scratch_home,
+        "XDG_CONFIG_HOME": os.path.join(scratch_home, ".config"),
+        "XDG_CACHE_HOME": os.path.join(_AGENT_WORKDIR, ".cache"),
+        "PIP_CACHE_DIR": os.path.join(_AGENT_WORKDIR, ".cache", "pip"),
+        "HF_HOME": os.path.join(_AGENT_WORKDIR, ".cache", "huggingface"),
+    })
+    return env
+
+
 def _agent_subproc_env() -> Dict[str, str]:
     """Environment for agent subprocesses (bash/python/background jobs).
 
@@ -581,8 +656,18 @@ async def _direct_fallback(
     progress_cb: Optional[Callable[[Dict], Awaitable[None]]] = None,
     session_id: Optional[str] = None,
     owner: Optional[str] = None,
+    *,
+    workspace: Optional[str] = None,
+    tool_policy: Optional[Any] = None,
+    model: Optional[str] = None,
+    endpoint_url: Optional[str] = None,
+    headers: Optional[dict] = None,
+    fallbacks: Optional[list] = None,
+    context_length: int = 0,
+    scrub_env: bool = False,
+    incognito: bool = False,
 ) -> Optional[Dict]:
-    _subproc_env = _agent_subproc_env()
+    _subproc_env = _subagent_subproc_env() if scrub_env else _agent_subproc_env()
 
     try:
         ctx = {
@@ -590,6 +675,14 @@ async def _direct_fallback(
             "subproc_env": _subproc_env,
             "session_id": session_id,
             "owner": owner,
+            "workspace": workspace,
+            "tool_policy": tool_policy,
+            "model": model,
+            "endpoint_url": endpoint_url,
+            "headers": headers,
+            "fallbacks": tuple(fallbacks or ()),
+            "context_length": context_length,
+            "incognito": bool(incognito),
         }
 
         from src.agent_tools import TOOL_HANDLERS
@@ -628,6 +721,14 @@ async def execute_tool_block(
     progress_cb: Optional[Callable[[Dict], Awaitable[None]]] = None,
     workspace: Optional[str] = None,
     tool_policy: Optional[Any] = None,
+    *,
+    model: Optional[str] = None,
+    endpoint_url: Optional[str] = None,
+    headers: Optional[dict] = None,
+    fallbacks: Optional[list] = None,
+    context_length: int = 0,
+    scrub_env: bool = False,
+    incognito: bool = False,
 ) -> Tuple[str, Dict]:
     """Execute a single tool block. Returns (description, result_dict).
 
@@ -644,6 +745,14 @@ async def execute_tool_block(
             owner=owner,
             progress_cb=progress_cb,
             tool_policy=tool_policy,
+            workspace=workspace,
+            model=model,
+            endpoint_url=endpoint_url,
+            headers=headers,
+            fallbacks=fallbacks,
+            context_length=context_length,
+            scrub_env=scrub_env,
+            incognito=incognito,
         )
         return output
     finally:
@@ -657,6 +766,15 @@ async def _execute_tool_block_impl(
     owner: Optional[str] = None,
     progress_cb: Optional[Callable[[Dict], Awaitable[None]]] = None,
     tool_policy: Optional[Any] = None,
+    *,
+    workspace: Optional[str] = None,
+    model: Optional[str] = None,
+    endpoint_url: Optional[str] = None,
+    headers: Optional[dict] = None,
+    fallbacks: Optional[list] = None,
+    context_length: int = 0,
+    scrub_env: bool = False,
+    incognito: bool = False,
 ) -> Tuple[str, Dict]:
     """Execute a single tool block. Returns (description, result_dict).
 
@@ -721,7 +839,9 @@ async def _execute_tool_block_impl(
             pass
 
     # Reject tools that the user has disabled for this request
-    if disabled_tools and tool in disabled_tools:
+    if disabled_tools and (tool in disabled_tools or (
+        "builtin_browser" in disabled_tools and tool.startswith("mcp__builtin_browser__")
+    )):
         desc = f"{tool}: BLOCKED"
         result = {"error": f"Tool '{tool}' is disabled by user.", "exit_code": 1}
         logger.info(f"Tool blocked by user: {tool}")
@@ -734,6 +854,12 @@ async def _execute_tool_block_impl(
             "exit_code": 1,
         }
         logger.warning("Tool policy blocked tool=%s", tool)
+        return desc, result
+
+    if tool.startswith("mcp__") and tool_policy and getattr(tool_policy, "disable_mcp", False):
+        desc = f"{tool}: BLOCKED"
+        result = {"error": "MCP tools are disabled for this turn.", "exit_code": 1}
+        logger.warning("MCP tool blocked by policy: %s", tool)
         return desc, result
 
     if tool in _ADMIN_TOOLS and not _owner_is_admin(owner):
@@ -788,7 +914,7 @@ async def _execute_tool_block_impl(
     if tool in _MCP_TOOL_MAP:
         first_line = content.split(chr(10))[0][:80]
         desc = f"{tool}: {first_line}"
-        result = await _call_mcp_tool(tool, content, progress_cb=progress_cb)
+        result = await _call_mcp_tool(tool, content, progress_cb=progress_cb, scrub_env=scrub_env)
     elif tool in ("grep", "glob", "ls", "get_workspace"):
         # Code-navigation tools — no MCP server; run the direct implementation.
         first_line = content.split(chr(10))[0][:80]
@@ -942,7 +1068,14 @@ async def _execute_tool_block_impl(
     elif tool in dynamic_handlers:
         first_line = content.split(chr(10))[0][:80]
         desc = f"registry: {tool} {first_line}".strip()
-        res = await _direct_fallback(tool, content, progress_cb=progress_cb)
+        res = await _direct_fallback(
+            tool, content, progress_cb=progress_cb,
+            session_id=session_id, owner=owner,
+            workspace=workspace, tool_policy=tool_policy,
+            model=model, endpoint_url=endpoint_url, headers=headers,
+            fallbacks=fallbacks, context_length=context_length,
+            scrub_env=scrub_env, incognito=incognito,
+        )
 
         if isinstance(res, tuple):
             desc, result = res

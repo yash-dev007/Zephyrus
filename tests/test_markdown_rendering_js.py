@@ -256,3 +256,42 @@ def test_dotted_python_import_paths_are_not_autolinked(node_available):
     assert 'href="https://imblearn.com' not in html
     assert 'href="https://sklearn.me' not in html
     assert 'href="https://example.com/docs"' in html
+
+
+@pytest.mark.parametrize("answer", [
+    "I can help you plan your week.\n\n1. Read\n2. Review",
+    "The user needs to sign in.\n\n## Next step\n\nChoose a folder.",
+    "We need to update this.\n\n- First\n- Second",
+    "Use `<think>example</think>` here.",
+    "~~~xml\n<mm:think>sample</mm:think>\n~~~",
+    "```xml\n<think>still typing",
+])
+def test_answer_text_stays_visible(node_available, answer):
+    result = _run_markdown_case(answer, "mod.extractThinkingBlocks(input)")
+    assert result["content"] == answer
+    assert not result["thinkingBlocks"] and not result["open"]
+
+
+def test_interrupted_reasoning_and_inert_disclosure(node_available):
+    result = _run_markdown_case("Visible.<think>partial", "mod.extractThinkingBlocks(input)")
+    assert result["open"] and result["content"] == "Visible."
+    assert result["thinkingBlocks"] == ["partial"]
+    html = _run_markdown_case("<think>![image](https://example.com/x)</think>Answer", "mod.processWithThinking(input)")
+    assert "<img" not in html and "<p>Answer</p>" in html
+
+
+def test_code_fences_and_tables_keep_their_meaning(node_available):
+    html = _run_markdown_case("~~~c++\n  $& &lt;\n~~~")
+    assert "language-c++" in html and "  $&amp; &amp;lt;" in html
+    assert "<table" not in _run_markdown_case("a | b | c\nx | y | z")
+    html = _run_markdown_case("Name | Score\n:--- | ---:\nA | 123")
+    assert "<thead>" in html and 'text-align: right' in html
+
+
+def test_provider_reasoning_cannot_consume_answer_or_create_controls(node_available):
+    raw = "Example </think> and an unfinished fence\n```python\nprint('test')"
+    result = _run_markdown_case(raw, """mod.extractThinkingBlocks(
+        '<think data-encoded>' + mod.encodeReasoning(input) + '</think>## Final')""")
+    assert result["thinkingBlocks"] == [raw]
+    assert result["content"] == "## Final"
+    assert not result["open"]

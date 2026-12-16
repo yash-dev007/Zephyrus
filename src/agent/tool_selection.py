@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from dataclasses import dataclass
 from typing import Optional
 
+from src.action_intents import is_site_search
 from src.agent.intent import _looks_like_notes_turn
 from src.agent.prompts import _DOMAIN_TOOL_MAP, _with_workspace_file_tools
 from src.tool_policy import WEB_TOOL_NAMES
@@ -19,6 +21,17 @@ from src.tool_security import PLAN_MODE_MARKER
 logger = logging.getLogger(__name__)
 
 _TOOL_SELECTION_TIMEOUT_SECONDS = 1.5
+
+_BROWSER_REQUEST = re.compile(
+    r"\b(?:browser|browse|navigate to|visit|take a screenshot)\b|"
+    r"\b(?:go to|open)\s+[^\n]{0,80}?(?:https?://|www\.|\b(?:wikipedia|website|site|page)\b|\.(?:com|org|net|io|edu|gov)\b)",
+    re.I,
+)
+_BROWSER_ACTIONS = {
+    "browser_navigate", "browser_snapshot", "browser_click", "browser_type",
+    "browser_press_key", "browser_wait_for", "browser_take_screenshot",
+    "browser_tabs", "browser_navigate_back", "browser_close",
+}
 
 
 @dataclass
@@ -148,6 +161,14 @@ async def select_tools(
                     "[agent-intent] web domain selected but search tools remain disabled=%s",
                     _blocked_web_tools,
                 )
+        # Explicit navigation must work even when vector retrieval is offline.
+        if (mcp_mgr and "builtin_browser" not in disabled_tools
+                and (_BROWSER_REQUEST.search(last_user or "") or is_site_search(last_user))):
+            relevant_tools.update(
+                t["qualified_name"] for t in mcp_mgr.get_all_tools(mcp_disabled_map)
+                if t["server_id"] == "builtin_browser" and t["name"] in _BROWSER_ACTIONS
+                and not t["is_disabled"] and t["qualified_name"] not in disabled_tools
+            )
         if "ui" in (intent.get("domains") or set()):
             relevant_tools.add("ui_control")
 

@@ -37,15 +37,6 @@ DEFAULT_SETTINGS = {
     # Ordered fallback chain for the Vision model (image analysis, OCR, tagging).
     "vision_model_fallbacks": [],
     "app_public_url": "",
-    "tts_enabled": True,
-    "tts_provider": "disabled",
-    "tts_model": "tts-1",
-    "tts_voice": "alloy",
-    "tts_speed": "1",
-    "stt_enabled": False,
-    "stt_provider": "disabled",
-    "stt_model": "base",
-    "stt_language": "",
     "search_provider": "searxng",
     # Default fallback chain — when the primary provider fails or
     # rate-limits, we try DuckDuckGo next. Free, no API key required, so
@@ -111,7 +102,7 @@ DEFAULT_SETTINGS = {
     # Tune via Settings or by editing data/settings.json.
     "research_run_timeout_seconds": 1800,
     "agent_max_tool_calls": 0,
-    "agent_max_rounds": 20,  # per-message agent step cap (clamped 1..200)
+    "agent_max_rounds": 0,  # per-message agent step cap; 0 = unlimited (clamped 0..200)
     # Soft input-token budget for the agent loop. The DEFAULT value (6000) is the
     # "auto" sentinel: it means "scale the budget to the model's context window"
     # (#1230) — so long-context models aren't capped at 6000. Set ANY OTHER value
@@ -202,6 +193,9 @@ DEFAULT_FEATURES = {
     "rag": True,
     "sensitive_filter": True,
     "gallery": True,
+    # Dynamic subagent orchestration. Off by default: it spends extra model
+    # calls and can write to the workspace, so an admin opts in per deployment.
+    "subagents": False,
 }
 
 
@@ -225,6 +219,8 @@ def load_settings() -> dict:
                 atomic_write_json(SETTINGS_FILE, saved, indent=2)
             except OSError as exc:
                 logger.warning("Could not persist legacy reminder channel migration: %s", exc)
+        # Ignore retired voice preferences in existing settings files.
+        saved = {k: v for k, v in saved.items() if not k.startswith(("tts_", "stt_"))}
         merged = {**DEFAULT_SETTINGS, **saved}
     except (FileNotFoundError, PermissionError, json.JSONDecodeError, ValueError):
         merged = dict(DEFAULT_SETTINGS)

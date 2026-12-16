@@ -12,6 +12,18 @@ from dataclasses import dataclass
 from typing import Iterable, Pattern
 
 
+_SITE_SEARCH = re.compile(
+    r"\b(?:search|look up|find|retry|try again|try once more|go to|visit|open|navigate to)\b[^\n]{0,240}?\b(?:on\s+|in\s+|using\s+)?"
+    r"(?:wiki\s*pedia\b|(?:https?://|www\.)[^\s]+|[\w.-]+\.(?:com|org|net|edu|gov|io)\b)",
+    re.I,
+)
+
+
+def is_site_search(text: str) -> bool:
+    """Recognize requests to search a named website, even during index outages."""
+    return bool(_SITE_SEARCH.search(text or ""))
+
+
 @dataclass(frozen=True)
 class ToolIntent:
     """A cheap, deterministic chat-to-agent routing decision."""

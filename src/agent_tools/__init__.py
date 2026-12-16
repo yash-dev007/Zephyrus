@@ -63,6 +63,26 @@ TOOL_HANDLERS = {
 # Config/integration admin tools (manage_endpoints/mcp/webhooks/tokens/settings).
 TOOL_HANDLERS.update(ADMIN_TOOL_HANDLERS)
 
+
+async def _propose_plan_handler(content, ctx):
+    from src.subagents.tools import handle_propose_plan
+    return await handle_propose_plan(content, ctx)
+
+
+async def _spawn_agent_handler(content, ctx):
+    from src.subagents.tools import handle_spawn_agent
+    return await handle_spawn_agent(content, ctx)
+
+
+async def _manage_agents_handler(content, ctx):
+    from src.subagents.tools import handle_manage_agents
+    return await handle_manage_agents(content, ctx)
+
+
+TOOL_HANDLERS["propose_plan"] = _propose_plan_handler
+TOOL_HANDLERS["spawn_agent"] = _spawn_agent_handler
+TOOL_HANDLERS["manage_agents"] = _manage_agents_handler
+
 # ---------------------------------------------------------------------------
 # Constants (re-exported for backward compatibility — single source of truth
 # is src.constants; always prefer importing from there for new code)
@@ -82,7 +102,7 @@ TOOL_TAGS = {"bash", "python", "web_search", "web_fetch", "read_file", "write_fi
              "manage_session", "manage_memory", "list_models",
              "ui_control", "generate_image", "ask_user", "update_plan",
              "manage_tasks", "api_call", "ask_teacher", "manage_skills",
-             "skill",
+             "skill", "propose_plan", "spawn_agent", "manage_agents",
              "suggest_document",
              "manage_endpoints", "manage_mcp", "manage_webhooks",
              "manage_tokens", "manage_documents", "manage_settings",

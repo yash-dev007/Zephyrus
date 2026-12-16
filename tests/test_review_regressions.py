@@ -366,7 +366,7 @@ async def test_build_chat_context_incognito_does_not_duplicate_current_user_mess
             enhanced_message=message,
             user_content=message,
             text_for_context=message,
-            youtube_transcripts=[],
+            youtube_comments=[],
             attachment_meta=[],
         )
 

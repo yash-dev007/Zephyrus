@@ -11,9 +11,21 @@
 // header.
 export function splitTableRow(row) {
   const text = typeof row === 'string' ? row : '';
-  return text
-    .replace(/^\s*\|/, '')
-    .replace(/\|\s*$/, '')
-    .split('|')
-    .map((cell) => cell.trim());
+  const cells = [];
+  let cell = '';
+  let escaped = false;
+  const source = text.trim().replace(/^\|/, '');
+  for (const ch of source) {
+    if (ch === '|' && !escaped) {
+      cells.push(cell.trim());
+      cell = '';
+    } else if (ch === '|') {
+      cell = cell.slice(0, -1) + '|';
+    } else {
+      cell += ch;
+    }
+    escaped = ch === '\\' && !escaped;
+  }
+  if (cell || !cells.length) cells.push(cell.trim());
+  return cells;
 }

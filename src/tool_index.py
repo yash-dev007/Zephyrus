@@ -42,6 +42,11 @@ ALWAYS_AVAILABLE = frozenset({
     "ask_user",
     # Write back to the active plan (tick steps done / revise) during execution.
     "update_plan",
+    # Subagent orchestration. Always offered so the orchestrator can decide
+    # autonomously; the feature flag filters it out when disabled.
+    "propose_plan",
+    "spawn_agent",
+    "manage_agents",
 })
 
 # Tools that the Personal Assistant always has access to during scheduled
@@ -97,11 +102,14 @@ BUILTIN_TOOL_DESCRIPTIONS: Dict[str, str] = {
     "manage_tokens": "API token management: list, create, or delete API access tokens.",
     "manage_documents": "List, read, delete, or tidy documents in the editor panel. action='list' returns clickable rows (most-recent first) so the user can open any doc by clicking. action='read' (aka view/open/get) with document_id returns the content; supports offset=<N> + limit=<N> to page through large docs (response includes next_offset when more remains, so you can keep calling with offset=next_offset). action='delete' with document_id removes a doc (only way to delete). Use this for ANY 'show/read/list/open my documents/docs/files/notes' request — never shell or curl.",
     "manage_research": "List, read/open, or delete saved DEEP RESEARCH results from the Library. action='list' returns clickable [query](#research-<id>) rows (most-recent first). action='read' (aka open/view/get) with id returns the report + sources. action='delete' with id removes it. Use this for ANY 'open/read/find/delete my research / that report / the research on X' request. NOTE: this is for EXISTING research; to START new research use trigger_research.",
-    "manage_settings": "Change ANY real app setting (the ones the Settings panel writes) so the user never has to open it: TTS voice/provider/speed, STT, search engine + result count, default/teacher/task/utility/vision/image/research models, image quality, reminder channel (browser/ntfy/webhook), agent timeout/tool-call budget, and more. action=set with key (friendly aliases ok: voice, 'search engine', 'default model', 'teacher model', 'image quality', 'reminder channel'...) + value; get/list/reset too. Also toggles tools on/off (disable_tool/enable_tool/list_tools). Secrets/API keys are read-only. Use for any 'change my…/set my…/use X for…/turn on…' preference request.",
+    "manage_settings": "Change ANY real app setting (the ones the Settings panel writes) so the user never has to open it: search engine + result count, default/teacher/task/utility/vision/image/research models, image quality, reminder channel (browser/ntfy/webhook), agent timeout/tool-call budget, and more. action=set with key (friendly aliases ok: 'search engine', 'default model', 'teacher model', 'image quality', 'reminder channel'...) + value; get/list/reset too. Also toggles tools on/off (disable_tool/enable_tool/list_tools). Secrets/API keys are read-only. Use for any 'change my…/set my…/use X for…/turn on…' preference request.",
     "create_session": "Create a new chat with a name and model.",
     "list_sessions": "List all chats with their metadata (the UI calls these 'chats'). Use for 'list my chats', 'rename all my chats' (list first, then manage_session to rename each).",
     "send_to_session": "Send a message to another chat. Cross-chat communication.",
     "search_chats": "Search past session transcripts across chats.",
+    "propose_plan": "Propose a task plan before spawning agents for substantial multi-part work. The user can edit, approve, or reject it in the Agents panel; approval spawns the agents. Use for several dependent steps or meaningful changes; routine low-risk tasks can proceed directly.",
+    "spawn_agent": "Spawn one or more specialized subagents to work on independent parts of a task in parallel. Use for complex, multi-part work that benefits from separate research, coding, review, security, or testing agents. Do not use for simple tasks. Each agent gets an isolated context and a restricted tool set; the orchestrator collects and integrates their structured results.",
+    "manage_agents": "Inspect and control subagents spawned in this chat: list agents and status, read one agent's result, send an additional instruction, cancel, retry a failed agent, or list available profiles.",
     "ask_user": "Ask the user a multiple-choice question to get a decision or clarification. Use this when the task is genuinely ambiguous and the answer changes what you do next — pick between approaches, confirm an assumption, choose among options — instead of guessing. Provide a clear `question` and 2-6 `options` (each with a short `label`, optional `description`). Omit `multi`/keep it false unless the question explicitly permits choosing multiple options. Calling this ENDS your turn: the user sees clickable buttons and their choice arrives as your next message. Don't use it for things you can decide from context or sensible defaults, or for irreversible-action confirmation if a dedicated flow exists.",
     "update_plan": "Write back to the ACTIVE PLAN while executing an approved plan: mark steps done or revise them. After finishing a step call this with the full checklist and that step marked done; when the user asks to change the plan call it with the revised checklist. Always pass the COMPLETE markdown checklist (`- [ ]` / `- [x]`), not a diff. The user's docked plan window updates live. No effect when there is no active plan.",
     "ui_control": "Control the UI and toggle tools on/off. Use this to turn off / turn on / disable / enable individual tools and features: shell (bash), search (web), research, browser, documents, incognito. Open panels (documents library, gallery, sessions, notes, memories/brain, skills, settings, cookbook) via `open_panel <name>`. Also switches between chat/agent modes and changes the current model.",
@@ -346,6 +354,16 @@ class ToolIndex:
             {"manage_bg_jobs"},
         frozenset({"note", "todo", "reminder", "remind", "checklist", "remember to"}):
             {"manage_notes"},
+        # Explicit requests for subagents / parallel specialists.
+        frozenset({"plan", "propose a plan", "execution plan", "task plan",
+                   "plan the work", "break this down", "decompose"}):
+            {"propose_plan"},
+        frozenset({"spawn", "subagent", "subagents", "sub-agent", "sub-agents",
+                   "specialist", "specialists", "parallel agents", "multiple agents",
+                   "three agents", "two agents", "another agent", "dedicated agent",
+                   "security auditor", "frontend specialist", "backend specialist",
+                   "testing agent", "research agent", "review agent"}):
+            {"spawn_agent", "manage_agents"},
         # Chat/session management. "rename" alone maps to documents below, so a
         # request like "rename the last 12 sessions/chats" needs these session
         # keywords to surface the right tools (NOT app_api — /api/sessions is

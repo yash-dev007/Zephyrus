@@ -608,6 +608,7 @@ def test_require_admin_rejects_unconfigured_public_api(monkeypatch):
         state = _AppState()
 
     class _Req:
+        headers = {}
         state = _State()
         app = _App()
 
@@ -631,6 +632,7 @@ def test_require_admin_allows_when_auth_explicitly_disabled(monkeypatch):
         state = _AppState()
 
     class _Req:
+        headers = {}
         state = _State()
         app = _App()
 
@@ -843,7 +845,7 @@ def test_diagnostics_routes_are_admin_gated():
     the global session check before)."""
     src = Path(__file__).resolve().parents[1] / "routes" / "diagnostics_routes.py"
     text = src.read_text()
-    for handler in ("get_database_stats", "get_rag_stats", "test_youtube", "test_research"):
+    for handler in ("get_database_stats", "get_rag_stats", "test_research"):
         assert f"def {handler}(request: Request" in text, handler
     assert text.count("require_admin(request)") >= 4
 

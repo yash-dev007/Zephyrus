@@ -1,18 +1,23 @@
+import { showComposerPopup } from './composerPopup.js';
+
 function words(text) {
   return text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 }
 
-export function createSkillPicker(skills, choose) {
+function createSkillPicker(skills, choose, query) {
   const panel = document.createElement('section');
   panel.className = 'skill-picker';
   panel.setAttribute('aria-label', 'Skill library');
-  panel.innerHTML = `<div class="skill-picker-heading"><strong>Skills</strong><span role="status"></span></div>
+  panel.innerHTML = `<div class="skill-picker-heading"><strong>Skills</strong><span role="status"></span>
+      <button type="button" class="skill-manage">Manage</button>
+      <button type="button" class="skill-dismiss" aria-label="Close skill selector">&times;</button></div>
     <label class="skill-picker-search">
-      <input type="search" aria-label="Search skills" placeholder="Search by name or description" autocomplete="off">
+      <input type="search" aria-label="Search skills" placeholder="Search skills" autocomplete="off">
     </label>
     <div class="skill-picker-results"></div>
     <div class="skill-picker-keys"><span><kbd>↑</kbd><kbd>↓</kbd> Navigate</span><span><kbd>Enter</kbd> Choose skill</span></div>`;
   const search = panel.querySelector('input');
+  search.value = query;
   const status = panel.querySelector('[role=status]');
   const results = panel.querySelector('.skill-picker-results');
 
@@ -53,7 +58,8 @@ export function createSkillPicker(skills, choose) {
     results.replaceChildren(...matches.map(entry => entry.button));
     if (!matches.length) {
       const empty = document.createElement('p');
-      empty.textContent = 'No matching skills. Try a different search.';
+      empty.textContent = skills.length ? 'No matches. Try a different search.' :
+        'No skills available. Open Manage to create a skill or publish a draft.';
       results.append(empty);
     }
     results.scrollTop = 0;
@@ -74,5 +80,22 @@ export function createSkillPicker(skills, choose) {
     }
   });
   render();
+  if (!skills.length) {
+    panel.querySelector('.skill-picker-search').hidden = true;
+    panel.querySelector('.skill-picker-keys').hidden = true;
+  }
   return panel;
+}
+
+export function showSkillPicker(skills, choose, query = '') {
+  const panel = createSkillPicker(skills, skill => {
+    close();
+    choose(skill.name);
+  }, query);
+  const manage = panel.querySelector('.skill-manage');
+  const { close } = showComposerPopup(panel, skills.length ? panel.querySelector('input') : manage);
+  manage.onclick = () => {
+    close();
+    import('./skills.js').then(module => module.openSkill());
+  };
 }

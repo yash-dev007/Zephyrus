@@ -318,8 +318,10 @@ def test_fetch_skill_bundle_directory(monkeypatch):
     }
     _route_client(monkeypatch, routes)
 
-    files, src = fetch_skill_bundle(src_url)
+    fractions = []
+    files, src = fetch_skill_bundle(src_url, progress=fractions.append)
 
+    assert fractions == [0, 0.5, 1]
     assert src.owner == "o" and src.repo == "r" and src.ref == "main"
     assert files["skills/pdf/SKILL.md"] == "# skill\n"
     assert files["skills/pdf/notes.md"] == "notes\n"
@@ -340,8 +342,9 @@ def test_fetch_skill_bundle_single_skill_file(monkeypatch):
     assert files == {"skills/pdf/SKILL.md": "# skill\n"}
 
 
-def test_fetch_skill_bundle_repo_root(monkeypatch):
-    src_url = "https://github.com/o/r"
+@pytest.mark.parametrize("suffix", ["", ".git", ".git/", ".git?tab=readme-ov-file"])
+def test_fetch_skill_bundle_repo_root(monkeypatch, suffix):
+    src_url = "https://github.com/o/r" + suffix
     api = "https://api.github.com/repos/o/r/contents?ref=main"
     raw_skill = "https://raw.githubusercontent.com/o/r/main/SKILL.md"
     routes = {
@@ -388,3 +391,45 @@ def test_github_get_retries_transient_status(monkeypatch):
 
     assert response.content == b"ok"
     assert len(calls) == 2
+
+def test_clone_url_repository_name():
+    src = parse_skill_source("https://github.com/cloudflare/security-audit-skill.git")
+    assert (src.owner, src.repo, src.path) == ("cloudflare", "security-audit-skill", "")
+    with pytest.raises(SkillImportError, match="repository name"):
+        parse_skill_source("https://github.com/example/.git")
+
+
+def test_clone_import_skips_benchmark_and_preserves_relative_assets(monkeypatch):
+    base = "https://api.github.com/repos/o/r/contents"
+    root = base + "?ref=main"
+    skills = base + "/skills?ref=main"
+    folder = base + "/skills/example?ref=main"
+    raw = "https://raw.githubusercontent.com/o/r/main/skills/example/"
+    routes = {
+        root: _RouteResp(root, json_data=[
+            {"type": "dir", "name": "bench"}, {"type": "dir", "name": "skills"},
+        ]),
+        skills: _RouteResp(skills, json_data=[{"type": "dir", "name": "example"}]),
+        folder: _RouteResp(folder, json_data=[
+            {"type": "file", "name": name, "download_url": raw + name}
+            for name in ("notes.md", "SKILL.md")
+        ]),
+        raw + "SKILL.md": _RouteResp(raw + "SKILL.md", content=b"# example"),
+        raw + "notes.md": _RouteResp(raw + "notes.md", content=b"notes"),
+    }
+    _route_client(monkeypatch, routes)
+    files, _ = fetch_skill_bundle("https://github.com/o/r.git")
+    assert files == {"SKILL.md": "# example", "notes.md": "notes"}
+
+
+def test_repository_with_multiple_skills_requires_specific_link(monkeypatch):
+    root = "https://api.github.com/repos/o/r/contents?ref=main"
+    skills = "https://api.github.com/repos/o/r/contents/skills?ref=main"
+    _route_client(monkeypatch, {
+        root: _RouteResp(root, json_data=[{"type": "dir", "name": "skills"}]),
+        skills: _RouteResp(skills, json_data=[
+            {"type": "dir", "name": "one"}, {"type": "dir", "name": "two"},
+        ]),
+    })
+    with pytest.raises(SkillImportError, match="Choose one skill"):
+        fetch_skill_bundle("https://github.com/o/r.git")

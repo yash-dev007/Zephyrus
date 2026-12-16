@@ -76,6 +76,7 @@ cache/
 output.txt.txt
 
 # Media (uploaded/generated)
+screenshots/
 *.jpg
 *.jpeg
 *.png

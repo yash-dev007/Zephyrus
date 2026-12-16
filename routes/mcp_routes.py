@@ -119,7 +119,7 @@ def setup_mcp_routes(mcp_manager: McpManager):
 
     @router.get("/servers")
     def list_servers(request: Request):
-        """List all configured MCP servers with connection status."""
+        """List saved servers and the read-only built-ins registered at runtime."""
         require_admin(request)
         db = SessionLocal()
         try:
@@ -150,6 +150,23 @@ def setup_mcp_routes(mcp_manager: McpManager):
                     "auth_url": status.get("auth_url"),
                     "has_oauth": oauth_cfg is not None,
                     "needs_oauth": needs_oauth,
+                })
+            # Built-ins are started by Zephyrus and have no McpServer row.
+            saved_ids = {row["id"] for row in result}
+            for sid, state in mcp_manager.get_all_statuses().items():
+                if sid in saved_ids or not mcp_manager.is_builtin(sid):
+                    continue
+                count = state.get("tool_count", 0)
+                result.append({
+                    "id": sid,
+                    "name": state.get("name") or sid,
+                    "is_builtin": True,
+                    "is_enabled": True,
+                    "transport": state.get("transport", "stdio"),
+                    "status": state.get("status", "disconnected"),
+                    "tool_count": count,
+                    "enabled_tool_count": count,
+                    "disabled_tool_count": 0,
                 })
             return result
         finally:

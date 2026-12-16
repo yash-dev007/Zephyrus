@@ -40,3 +40,4 @@ class AgentRunConfig:
     uploaded_files: tuple = ()
     workload: str = "foreground"
     is_teacher_run: bool = False
+    incognito: bool = False

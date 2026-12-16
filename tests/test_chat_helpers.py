@@ -461,7 +461,7 @@ async def _build_context_owner_probe(monkeypatch, request_state):
             enhanced_message=message,
             user_content=message,
             text_for_context=message,
-            youtube_transcripts=[],
+            youtube_comments=[],
             attachment_meta=[],
         )
 
@@ -579,3 +579,15 @@ def test_composed_command_keeps_model_context_and_one_display_row():
     assert len(history) == 1
     assert history[0].content == "Inspect the repository"
     assert _history_display_content(history[0].content, history[0].metadata) == "/review"
+
+
+@pytest.mark.parametrize("answer", [
+    "I can help you plan your week.\n\n## Plan\n\nDay | Time\n--- | ---\nMon | 25\n\n```python\nprint(25)\n```",
+    "The user can change this setting.\n\n1. Open Settings\n2. Choose Chat",
+    "We need two things.\n\n- Water\n- Flour",
+    "Show `<thought>example</thought>` in a code sample.",
+])
+def test_save_keeps_answer_prose_and_existing_provider_thinking(answer):
+    content, meta = clean_thinking_for_save(answer, {"thinking": "provider metadata"})
+    assert content == answer
+    assert meta["thinking"] == "provider metadata"

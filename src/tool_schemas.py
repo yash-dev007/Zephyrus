@@ -77,7 +77,7 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "web_fetch",
-            "description": "Fetch and read the text content of a specific URL the user names (e.g. 'check example.com', 'what's on this page <url>'). Use when you already have a concrete URL/domain. NOT for open-ended searches (use web_search) or 'research X' jobs (use trigger_research). Downloads are size-budgeted; a '[partial content: ...]' notice in the result means the body was cut short and you can re-call with full=true for the rest.",
+            "description": "Fetch and read the text content of a specific URL the user names (e.g. 'check example.com', 'what's on this page <url>'). Use for direct text retrieval. For explicit navigation or on-site search, prefer available Browser MCP tools. NOT for open-ended searches (use web_search) or 'research X' jobs (use trigger_research). Downloads are size-budgeted; a '[partial content: ...]' notice in the result means the body was cut short and you can re-call with full=true for the rest.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -1057,6 +1057,116 @@ FUNCTION_TOOL_SCHEMAS = [
                 "properties": {
                     "action": {"type": "string", "enum": ["list", "output", "kill"], "description": "list | output | kill (default: list)"},
                     "job_id": {"type": "string", "description": "Background job id (required for output/kill; from action='list')"},
+                },
+                "required": ["action"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "propose_plan",
+            "description": (
+                "Propose a task plan before spawning agents for substantial multi-part work. "
+                "The user can edit, approve, or reject the plan in the Agents panel; approval "
+                "spawns the agents. Use this instead of spawning directly when the task involves "
+                "several dependent steps or meaningful changes. Routine low-risk tasks can proceed "
+                "without a plan."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string", "description": "Short plan title."},
+                    "tasks": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "id": {"type": "string", "description": "Stable task id used by depends_on."},
+                                "title": {"type": "string", "description": "Short task title."},
+                                "role": {"type": "string", "description": "Profile: research, coding, frontend, backend, testing, security, reviewer, debugging, documentation, custom."},
+                                "task": {"type": "string", "description": "The bounded task for the agent."},
+                                "depends_on": {"type": "array", "items": {"type": "string"}, "description": "Task ids that must finish first."},
+                                "on_failure": {"type": "string", "enum": ["skip", "continue"], "description": "What to do when a dependency fails."},
+                                "read_only": {"type": "boolean", "description": "Force read-only access."},
+                                "max_tokens": {"type": "integer", "description": "Optional token budget."},
+                                "max_seconds": {"type": "number", "description": "Optional time budget."}
+                            },
+                            "required": ["id", "title"]
+                        }
+                    }
+                },
+                "required": ["title", "tasks"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "spawn_agent",
+            "description": (
+                "Spawn one or more specialized subagents to work on independent parts of a task. "
+                "When the user explicitly asks for a team, delegate first. Otherwise use this only for parallel or specialized work "
+                "(for example: audit security while another agent reviews performance, or split a "
+                "frontend and backend change). Without an explicit request avoid spawning agents for simple tasks, single-file "
+                "questions, or work you can finish directly. Each agent gets an isolated context and "
+                "a restricted tool set. With wait=true (default) the tool returns the agents' "
+                "structured results; with wait=false it returns their ids immediately."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "agents": {
+                        "type": "array",
+                        "description": "One or more agents to spawn. Each needs a name and task.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": {"type": "string", "description": "Human-readable agent name, e.g. 'Security Auditor'."},
+                                "id": {"type": "string", "description": "Optional stable handle for dependency references within this call."},
+                                "depends_on": {"type": "array", "items": {"type": "string"}, "description": "Optional agent ids/names that must finish before this agent starts."},
+                                "on_failure": {"type": "string", "enum": ["skip", "continue"], "description": "What to do when a dependency fails: skip this agent (default) or run it anyway."},
+                                "dedupe": {"type": "boolean", "description": "Reuse an existing non-failed agent with the same task instead of spawning a duplicate."},
+                                "role": {"type": "string", "description": "Profile: research, coding, frontend, backend, testing, security, reviewer, debugging, documentation, or custom."},
+                                "profile": {"type": "string", "description": "Optional profile name; overrides role when both are set."},
+                                "task": {"type": "string", "description": "The bounded task this agent must complete."},
+                                "instructions": {"type": "string", "description": "Role-specific instructions or constraints."},
+                                "context": {"type": "string", "description": "Relevant context the agent needs. Do not paste the whole conversation."},
+                                "tools": {"type": "array", "items": {"type": "string"}, "description": "Optional explicit tool allowlist. Defaults to the profile's tools."},
+                                "model": {"type": "string", "description": "'inherit' (default) or a model id."},
+                                "read_only": {"type": "boolean", "description": "Force read-only access. Defaults to the profile's setting."},
+                                "max_rounds": {"type": "integer", "description": "Optional per-agent round cap."},
+                                "max_tool_calls": {"type": "integer", "description": "Optional per-agent tool-call cap."},
+                                "max_tokens": {"type": "integer", "description": "Optional per-agent token budget."},
+                                "max_seconds": {"type": "number", "description": "Optional per-agent time budget."},
+                                "network": {"type": "string", "enum": ["none", "egress"], "description": "Sandbox network policy. Default none; egress is unrestricted and opt-in."},
+                                "validation_command": {"type": "string", "description": "Optional command run inside the sandbox after the final round; failure marks the agent failed."}
+                            },
+                            "required": ["name", "task"]
+                        }
+                    },
+                    "wait": {"type": "boolean", "description": "Wait for the agents to finish and return their results (default true)."}
+                },
+                "required": ["agents"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "manage_agents",
+            "description": (
+                "Inspect and control subagents spawned in this chat. action='list' returns every "
+                "agent with status and metrics; 'status' and 'result' inspect one agent; 'message' "
+                "sends an additional instruction to a running agent; 'cancel' stops one; 'retry' "
+                "restarts a failed or cancelled agent; 'profiles' lists the available profiles."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["list", "status", "result", "message", "cancel", "retry", "profiles"], "description": "The operation to perform."},
+                    "agent_id": {"type": "string", "description": "Agent id from spawn_agent or action='list'."},
+                    "instruction": {"type": "string", "description": "Additional instruction for action='message'."}
                 },
                 "required": ["action"]
             }

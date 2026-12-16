@@ -88,3 +88,14 @@ def test_resolver_skips_invalid_values_but_accepts_public_ip():
 
     assert ok is True
     assert reason == "ok"
+
+
+def test_dns64_public_github_answers_and_non_public_destinations():
+    url = "https://api.github.com"
+    public = ["20.207.73.85", "64:ff9b::14cf:4955"]
+    assert check_outbound_url(url, resolver=lambda _: public, block_private=True)[0]
+    for address in ("64:ff9b::169.254.169.254", "64:ff9b::10.0.0.1",
+                    "64:ff9b::127.0.0.1", "64:ff9b::224.0.0.1", "64:ff9b::100.64.0.1",
+                    "64:ff9b:1::14cf:4955"):
+        ok, _ = check_outbound_url(url, resolver=lambda _: [*public, address], block_private=False)
+        assert not ok, address

@@ -556,10 +556,6 @@ async def serve_generated_image(filename: str, request: Request):
         headers=GENERATED_IMAGE_HEADERS,
     )
 
-# ========= YOUTUBE INIT =========
-from services.youtube import init_youtube
-init_youtube()
-
 # ========= RAG (vector document RAG) =========
 # VectorRAG (ChromaDB-backed personal-document semantic search). Initialized
 # lazily via get_rag_manager() — returns None if ChromaDB isn't reachable
@@ -610,12 +606,6 @@ app.state.research_handler = research_handler
 chat_handler      = components["chat_handler"]
 model_discovery   = components["model_discovery"]
 skills_manager    = components["skills_manager"]
-
-# TTS
-from services.tts import get_tts_service
-
-tts_service = get_tts_service()
-logger.info("TTS service initialized (provider managed via admin settings)")
 
 # ========= EXCEPTION HANDLERS =========
 @app.exception_handler(SessionNotFoundError)
@@ -744,17 +734,6 @@ app.include_router(setup_copilot_routes())
 # ChatGPT Subscription device-flow login
 from routes.chatgpt_subscription_routes import setup_chatgpt_subscription_routes
 app.include_router(setup_chatgpt_subscription_routes())
-
-# TTS
-from routes.tts_routes import setup_tts_routes
-app.include_router(setup_tts_routes(tts_service))
-
-# STT
-from services.stt import get_stt_service
-stt_service = get_stt_service()
-from routes.stt_routes import setup_stt_routes
-app.include_router(setup_stt_routes(stt_service))
-logger.info("STT service initialized (provider managed via settings)")
 
 # Documents (artifacts/canvas)
 from routes.document_routes import setup_document_routes
@@ -1033,6 +1012,15 @@ app.router.lifespan_context = _lifespan
 async def _startup_event():
     global upload_cleanup_task
     logger.info("Application starting up...")
+    try:
+        workers = int(os.getenv("WEB_CONCURRENCY", "1") or "1")
+    except ValueError:
+        workers = 1
+    if workers > 1:
+        logger.warning(
+            "Subagents use an in-memory registry and are not multi-worker safe; "
+            "run a single uvicorn worker or expect per-worker agent state."
+        )
     webhook_manager.set_loop(asyncio.get_running_loop())
     # Wipe any leftover incognito sessions from previous process — they're
     # ephemeral by design and must not survive a restart.
@@ -1295,6 +1283,12 @@ async def _shutdown_event():
             research_handler.shutdown()
     except Exception:
         pass
+    # Drain subagent tasks so shutdown does not leave orphaned model calls.
+    try:
+        from src import subagents
+        await subagents.shutdown_all()
+    except Exception as e:
+        logger.warning(f"Subagent shutdown error: {e}")
     # Close webhook manager
     try:
         await webhook_manager.close()

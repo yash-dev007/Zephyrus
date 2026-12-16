@@ -43,7 +43,7 @@ from routes.chat_helpers import (
     _normalize_model_id_from_cache,
     _allowed_models_for_request,
 )
-from src.action_intents import ToolIntent, classify_tool_intent as _classify_tool_intent
+from src.action_intents import ToolIntent, classify_tool_intent as _classify_tool_intent, is_site_search
 from src.tool_security import apply_plan_restrictions
 from src.tool_policy import (
     WEB_TOOL_NAMES,
@@ -98,6 +98,15 @@ def _run_stop(session_id: str) -> bool:
     """Cancel a run through the single registry. Returns True if a
     drain task was cancelled."""
     stopped = agent_runs.stop(session_id)
+    # A Stop must also stop detached subagents. They are separate asyncio
+    # tasks, so cancelling the parent drain alone would leave them running.
+    try:
+        from src import subagents
+        manager = subagents.get_manager(session_id)
+        if manager is not None:
+            manager.cancel_all()
+    except Exception:
+        logger.debug("subagent cancel_all failed for %s", session_id, exc_info=True)
     # Belt-and-suspenders: a cancelled drain's generator finally pops its
     # own entry, but drop it here too so status flips immediately instead
     # of waiting on the cancellation round-trip.
@@ -199,6 +208,21 @@ def _is_contextual_web_followup(message: str, sess) -> bool:
     if not message or not _WEB_FOLLOWUP_RE.search(message):
         return False
     return bool(_RECENT_WEB_CONTEXT_RE.search(_recent_session_text(sess)))
+
+
+def _remember_workspace(sess, session_id: str, workspace: str) -> None:
+    """Keep the live session and sidebar grouping aligned with a vetted selection."""
+    if getattr(sess, "workspace", None) == workspace:
+        return
+    sess.workspace = workspace
+    try:
+        with SessionLocal() as db:
+            db.query(DBSession).filter(DBSession.id == session_id).update(
+                {DBSession.workspace: workspace}
+            )
+            db.commit()
+    except Exception:
+        logger.debug("workspace persist failed for %s", session_id, exc_info=True)
 
 
 def _resolve_request_workspace(request, raw_value) -> tuple:
@@ -752,21 +776,8 @@ def setup_chat_routes(
             _verify_session_owner(request, session, session_manager)
             sess = session_manager.get_session(session)
             owner = effective_user(request)
-            # Remember the workspace this chat is being used in so the sidebar
-            # can group chats by project. Only write when it actually changes.
-            if workspace and getattr(sess, "workspace", None) != workspace:
-                sess.workspace = workspace
-                try:
-                    _ws_db = SessionLocal()
-                    try:
-                        _ws_db.query(DBSession).filter(DBSession.id == session).update(
-                            {DBSession.workspace: workspace}
-                        )
-                        _ws_db.commit()
-                    finally:
-                        _ws_db.close()
-                except Exception as _ws_err:
-                    logger.debug("workspace persist failed for %s: %s", session, _ws_err)
+            if workspace:
+                _remember_workspace(sess, session, workspace)
             incognito = incognito or getattr(sess, "incognito", False)
             sess.incognito = incognito
             if _clear_orphaned_session_endpoint(sess, owner=owner):
@@ -849,7 +860,7 @@ def setup_chat_routes(
         _explicit_web_intent = bool(_tool_intent and _tool_intent.category == "web")
         if is_web_search_explicitly_denied(allow_web_search) or not _search_enabled:
             disabled_tools.update(WEB_TOOL_NAMES)
-        if _explicit_web_intent:
+        if _explicit_web_intent or is_site_search(message):
             # A direct lookup/search request should not drift into personal
             # tools or shell fallbacks. It can only use web_search/web_fetch
             # when the request's explicit web setting enabled them.
@@ -859,8 +870,12 @@ def setup_chat_routes(
                 "read_file", "write_file", "edit_file",
                 "create_document", "edit_document", "update_document",
                 "manage_notes", "manage_calendar", "manage_tasks",
-                "api_call", "builtin_browser",
+                "api_call",
             })
+            # Agent-mode searches scoped to a site can use its own search UI.
+            # Keep generic searches and chat promotions limited to web tools.
+            if not _search_enabled or not is_site_search(message):
+                disabled_tools.add("builtin_browser")
             if _search_enabled:
                 disabled_tools.difference_update(WEB_TOOL_NAMES)
             else:
@@ -1510,13 +1525,13 @@ def setup_chat_routes(
                         _tool_budget = int(get_setting("agent_max_tool_calls", 0))
                     except (TypeError, ValueError):
                         _tool_budget = 0
-                    # The Settings panel exposes a per-message round cap. It was
-                    # never forwarded here, so the loop ran unlimited rounds.
+                    # The Settings panel exposes a per-message round cap. 0 =
+                    # unlimited (the loop's own loop-breakers still bound it).
                     try:
-                        _max_rounds = int(get_setting("agent_max_rounds", 20))
+                        _max_rounds = int(get_setting("agent_max_rounds", 0))
                     except (TypeError, ValueError):
-                        _max_rounds = 20
-                    _max_rounds = max(1, min(200, _max_rounds))
+                        _max_rounds = 0
+                    _max_rounds = max(0, min(200, _max_rounds))
 
                     _forced_tools = None
                     if _search_enabled:
@@ -1544,6 +1559,7 @@ def setup_chat_routes(
                         workspace=workspace or None,
                         forced_tools=_forced_tools,
                         uploaded_files=ctx.uploaded_files,
+                        incognito=incognito,
                     ):
                         if chunk.startswith("data: ") and not chunk.startswith("data: [DONE]"):
                             try:
@@ -1562,7 +1578,8 @@ def setup_chat_routes(
                                     web_sources = data.get("data", [])
                                     yield chunk
                                 elif data.get("type") in (
-                                    "tool_start", "tool_output", "agent_step",
+                                    "tool_start", "tool_output", "agent_step", "tool_progress",
+                                    "subagent_spawned", "subagent_updated", "subagent_finished",
                                     "doc_stream_open", "doc_stream_delta",
                                     "doc_update", "doc_suggestions", "ui_control",
                                     "rounds_exhausted", "budget_exceeded",
@@ -1707,6 +1724,498 @@ def setup_chat_routes(
     async def chat_stop(request: Request, session_id: str) -> Dict[str, Any]:
         _verify_session_owner(request, session_id, session_manager)
         return {"stopped": _run_stop(session_id)}
+
+    # ------------------------------------------------------------------ #
+    # Subagents — session-scoped snapshots and controls for the Agents panel
+    # ------------------------------------------------------------------ #
+    def _session_is_incognito(session_id: str) -> bool:
+        try:
+            sess = session_manager.get_session(session_id)
+        except Exception:
+            return False
+        return bool(getattr(sess, "incognito", False))
+
+    def _agent_manager(session_id: str):
+        from src import subagents
+        manager = subagents.get_manager(session_id)
+        if manager is None:
+            # Restore persisted terminal records after a restart so the
+            # Agents panel is not empty until the next spawn. Incognito
+            # sessions must never be persisted.
+            manager = subagents.get_or_create_manager(
+                session_id, persist=not _session_is_incognito(session_id),
+            )
+        return manager
+
+    def _require_subagent_privileges(request: Request) -> str:
+        from src.settings import is_feature_enabled
+        if not is_feature_enabled("subagents", False):
+            raise HTTPException(403, "Subagents are disabled by the administrator.")
+        owner = effective_user(request)
+        auth = getattr(request.app.state, "auth_manager", None)
+        privs = auth.get_privileges(owner) if auth and owner else {}
+        if not privs.get("can_use_agent", True) or not privs.get("can_use_bash", True):
+            raise HTTPException(403, "Subagents need Agent mode and workspace read access.")
+        return owner
+
+    @router.get("/api/chat/{session_id}/agents")
+    async def list_agents(request: Request, session_id: str, compact: bool = False) -> Dict[str, Any]:
+        _verify_session_owner(request, session_id, session_manager)
+        manager = _agent_manager(session_id)
+        if manager is None:
+            return {"agents": [], "overview": {"total": 0, "running": 0, "completed": 0, "failed": 0}}
+        if compact:
+            # Chat polls only display fields. Keep logs, instructions and file contents out.
+            from src.subagents.state import RECEIPT_FIELDS
+            return {"agents": [
+                {field: getattr(record, field) for field in RECEIPT_FIELDS}
+                for record in reversed(manager.records.values())
+            ]}
+        return {"agents": manager.list(), "overview": manager.overview()}
+
+    @router.get("/api/chat/{session_id}/agents/health")
+    async def agents_health(request: Request, session_id: str) -> Dict[str, Any]:
+        _verify_session_owner(request, session_id, session_manager)
+        manager = _agent_manager(session_id)
+        if manager is None:
+            return {"overview": {"total": 0}, "persist": False, "closed": False, "tasks": 0}
+        return {
+            "overview": manager.overview(),
+            "persist": manager.persist,
+            "closed": manager.closed,
+            "tasks": len(manager.tasks),
+        }
+
+    @router.get("/api/subagents/profiles")
+    @router.get("/api/chat/{session_id}/agents/profiles")
+    async def list_agent_profiles(request: Request, session_id: str = "") -> Dict[str, Any]:
+        if session_id:
+            _verify_session_owner(request, session_id, session_manager)
+        else:
+            _require_subagent_privileges(request)
+        from src.subagents import list_profiles
+        from src.settings import get_setting
+        return {
+            "profiles": list_profiles(),
+            "sandbox_enabled": bool(get_setting("subagents_sandbox_enabled", True)),
+        }
+
+    @router.get("/api/chat/{session_id}/agents/{agent_id}")
+    async def get_agent(request: Request, session_id: str, agent_id: str) -> Dict[str, Any]:
+        _verify_session_owner(request, session_id, session_manager)
+        manager = _agent_manager(session_id)
+        snapshot = manager.get(agent_id) if manager else None
+        if snapshot is None:
+            raise HTTPException(404, "Agent not found")
+        return snapshot
+
+    @router.post("/api/chat/{session_id}/agents/{agent_id}/cancel")
+    async def cancel_agent(request: Request, session_id: str, agent_id: str) -> Dict[str, Any]:
+        _verify_session_owner(request, session_id, session_manager)
+        manager = _agent_manager(session_id)
+        snapshot = await manager.cancel(agent_id) if manager else None
+        if snapshot is None:
+            raise HTTPException(404, "Agent not found")
+        return snapshot
+
+    @router.post("/api/chat/{session_id}/agents/{agent_id}/pause")
+    async def pause_agent(request: Request, session_id: str, agent_id: str) -> Dict[str, Any]:
+        _verify_session_owner(request, session_id, session_manager)
+        manager = _agent_manager(session_id)
+        snapshot = manager.pause(agent_id) if manager else None
+        if snapshot is None:
+            raise HTTPException(404, "Agent not found")
+        return snapshot
+
+    @router.post("/api/chat/{session_id}/agents/{agent_id}/resume")
+    async def resume_agent(request: Request, session_id: str, agent_id: str) -> Dict[str, Any]:
+        _verify_session_owner(request, session_id, session_manager)
+        manager = _agent_manager(session_id)
+        snapshot = manager.resume(agent_id) if manager else None
+        if snapshot is None:
+            raise HTTPException(404, "Agent not found")
+        return snapshot
+
+    @router.post("/api/chat/{session_id}/agents/{agent_id}/approve")
+    async def approve_agent(request: Request, session_id: str, agent_id: str) -> Dict[str, Any]:
+        _verify_session_owner(request, session_id, session_manager)
+        manager = _agent_manager(session_id)
+        snapshot = manager.approve(agent_id) if manager else None
+        if snapshot is None:
+            raise HTTPException(404, "Agent not found")
+        return snapshot
+
+    @router.post("/api/chat/{session_id}/agents/{agent_id}/reject_approval")
+    async def reject_agent_approval(request: Request, session_id: str, agent_id: str) -> Dict[str, Any]:
+        _verify_session_owner(request, session_id, session_manager)
+        manager = _agent_manager(session_id)
+        snapshot = manager.reject_approval(agent_id) if manager else None
+        if snapshot is None:
+            raise HTTPException(404, "Agent not found")
+        return snapshot
+
+    @router.get("/api/chat/{session_id}/agents/{agent_id}/artifacts")
+    async def agent_artifacts(request: Request, session_id: str, agent_id: str) -> Dict[str, Any]:
+        _verify_session_owner(request, session_id, session_manager)
+        manager = _agent_manager(session_id)
+        record = manager.records.get(agent_id) if manager else None
+        if record is None:
+            raise HTTPException(404, "Agent not found")
+        return {
+            "agent_id": agent_id,
+            "integration_status": record.integration_status,
+            "artifacts": record.artifacts,
+            "files_modified": list(record.files_modified),
+            "claimed_files": list(record.claimed_files),
+        }
+
+    @router.get("/api/chat/{session_id}/agents/{agent_id}/diff")
+    async def agent_diff(request: Request, session_id: str, agent_id: str) -> Dict[str, Any]:
+        _verify_session_owner(request, session_id, session_manager)
+        manager = _agent_manager(session_id)
+        record = manager.records.get(agent_id) if manager else None
+        if record is None:
+            raise HTTPException(404, "Agent not found")
+        project = record.project_workspace
+        if not record.staging_workspace or not project:
+            return {"files": [], "integration_status": record.integration_status}
+        import difflib
+        files = []
+        from src.subagents.sandbox.artifacts import _inside
+        paths = list(record.artifacts.get("files") or [])
+        paths.extend(record.artifacts.get("conflicts") or [])
+        for relative in dict.fromkeys(paths):
+            staged = os.path.join(record.staging_workspace, relative)
+            target = os.path.join(project, relative)
+            if not _inside(project, target) or not _inside(record.staging_workspace, staged):
+                continue
+            try:
+                old = (
+                    open(target, "r", encoding="utf-8", errors="replace").read().splitlines()
+                    if os.path.exists(target) else []
+                )
+                new = open(staged, "r", encoding="utf-8", errors="replace").read().splitlines()
+            except OSError:
+                continue
+            diff = list(difflib.unified_diff(
+                old, new, fromfile=f"a/{relative}", tofile=f"b/{relative}", lineterm="",
+            ))
+            files.append({
+                "path": relative,
+                "diff": "\n".join(diff[:400]),
+                "truncated": len(diff) > 400,
+            })
+        return {"files": files, "integration_status": record.integration_status}
+
+    @router.post("/api/chat/{session_id}/agents/{agent_id}/integrate")
+    async def integrate_agent(request: Request, session_id: str, agent_id: str) -> Dict[str, Any]:
+        _verify_session_owner(request, session_id, session_manager)
+        _require_subagent_privileges(request)
+        manager = _agent_manager(session_id)
+        if manager is None:
+            raise HTTPException(404, "Agent not found")
+        from src.subagents import SubagentError
+        try:
+            snapshot = manager.integrate(agent_id)
+        except SubagentError as exc:
+            raise HTTPException(400, str(exc))
+        if snapshot is None:
+            raise HTTPException(404, "Agent not found")
+        return snapshot
+
+    @router.post("/api/chat/{session_id}/agents/{agent_id}/reject")
+    async def reject_agent(request: Request, session_id: str, agent_id: str) -> Dict[str, Any]:
+        _verify_session_owner(request, session_id, session_manager)
+        manager = _agent_manager(session_id)
+        from src.subagents import SubagentError
+        try:
+            snapshot = manager.reject(agent_id) if manager else None
+        except SubagentError as exc:
+            raise HTTPException(400, str(exc))
+        if snapshot is None:
+            raise HTTPException(404, "Agent not found")
+        return snapshot
+
+    @router.post("/api/chat/{session_id}/agents/{agent_id}/retry")
+    async def retry_agent(request: Request, session_id: str, agent_id: str) -> Dict[str, Any]:
+        _verify_session_owner(request, session_id, session_manager)
+        _require_subagent_privileges(request)
+        manager = _agent_manager(session_id)
+        if manager is None:
+            raise HTTPException(404, "Agent not found")
+        from src.subagents import SubagentError
+        try:
+            options = await _execution_options(request)
+            snapshot = await manager.retry(agent_id, _agent_parent(request, session_id, options))
+        except SubagentError as exc:
+            raise HTTPException(400, str(exc))
+        if snapshot is None:
+            raise HTTPException(404, "Agent not found")
+        return snapshot
+
+    @router.post("/api/chat/{session_id}/agents/{agent_id}/message")
+    async def message_agent(request: Request, session_id: str, agent_id: str) -> Dict[str, Any]:
+        _verify_session_owner(request, session_id, session_manager)
+        manager = _agent_manager(session_id)
+        if manager is None:
+            raise HTTPException(404, "Agent not found")
+        try:
+            body = await request.json()
+        except Exception:
+            raise HTTPException(400, "Invalid JSON body")
+        instruction = str((body or {}).get("instruction") or "").strip()
+        if not instruction:
+            raise HTTPException(400, "instruction is required")
+        snapshot = await manager.send_instruction(agent_id, instruction)
+        if snapshot is None:
+            raise HTTPException(404, "Agent not found")
+        return snapshot
+
+    @router.post("/api/chat/{session_id}/agents/spawn")
+    async def spawn_agent(request: Request, session_id: str) -> Dict[str, Any]:
+        _verify_session_owner(request, session_id, session_manager)
+        from src import subagents
+        from src.subagents.tools import _specs_from_payload
+
+        _require_subagent_privileges(request)
+        try:
+            body = await request.json()
+        except Exception:
+            raise HTTPException(400, "Invalid JSON body")
+        specs = _specs_from_payload(body if isinstance(body, dict) else {})
+        if not specs:
+            raise HTTPException(400, "Provide at least one agent with a name and task.")
+        parent = _agent_parent(request, session_id, body)
+        manager = subagents.get_or_create_manager(
+            session_id, parent, persist=not parent.incognito,
+        )
+        try:
+            records = await manager.spawn_many(specs, parent)
+        except subagents.SubagentError as exc:
+            raise HTTPException(400, str(exc))
+        return {"agents": [record.snapshot() for record in records]}
+
+    # ------------------------------------------------------------------ #
+    # Task plans — propose, edit, approve (spawns agents), reject
+    # ------------------------------------------------------------------ #
+    async def _execution_options(request: Request) -> dict:
+        # Older API clients send an empty POST for approval and retry.
+        if not request.headers.get("content-type", "").startswith("application/json"):
+            return {}
+        try:
+            data = await request.json()
+        except ValueError:
+            raise HTTPException(400, "Invalid JSON body")
+        if not isinstance(data, dict):
+            raise HTTPException(400, "Expected a JSON object.")
+        return data
+
+    def _agent_parent(request: Request, session_id: str, options: dict):
+        from src.settings import get_setting
+        from src.tool_policy import ToolPolicy
+        from src.tool_security import blocked_tools_for_owner
+        from src.tool_execution import vet_workspace
+        from src import subagents
+        try:
+            sess = session_manager.get_session(session_id)
+        except (KeyError, SessionNotFoundError):
+            raise HTTPException(404, "Session not found")
+        owner = effective_user(request)
+        # The composer selection can change before any chat message is sent.
+        # An explicit clear must never fall back to an older session folder.
+        if "workspace" in options:
+            raw = options["workspace"]
+            if not isinstance(raw, str) or not raw.strip():
+                raise HTTPException(400, "Choose a project folder before starting an agent.")
+            workspace, rejected = _resolve_request_workspace(request, raw)
+            if rejected:
+                raise HTTPException(400, "This folder is unavailable or not writable. Choose another folder.")
+            if not workspace:
+                raise HTTPException(403, "Workspace selection requires administrator access.")
+        else:
+            workspace = vet_workspace(getattr(sess, "workspace", "") or "")
+            if not workspace:
+                raise HTTPException(400, "Choose a project folder before starting an agent.")
+        if options.get("incognito") is True:
+            sess.incognito = True
+        _remember_workspace(sess, session_id, workspace)
+        return subagents.ParentContext(
+            session_id=session_id,
+            owner=owner,
+            workspace=workspace,
+            model=getattr(sess, "model", "") or "",
+            endpoint_url=getattr(sess, "endpoint_url", "") or "",
+            headers=getattr(sess, "headers", {}) or {},
+            tool_policy=ToolPolicy(
+                disabled_tools=frozenset(
+                    set(get_setting("disabled_tools", []) or [])
+                    | blocked_tools_for_owner(owner)
+                )
+            ),
+            incognito=bool(getattr(sess, "incognito", False)),
+        )
+
+    @router.get("/api/chat/{session_id}/plans/latest")
+    async def latest_plan(request: Request, session_id: str) -> Dict[str, Any]:
+        _verify_session_owner(request, session_id, session_manager)
+        from src.subagents import plans
+        plan = plans.latest_plan(session_id, effective_user(request))
+        return {"plan": plan.snapshot() if plan else None}
+
+    @router.get("/api/chat/{session_id}/plans/{plan_id}")
+    async def get_plan(request: Request, session_id: str, plan_id: str) -> Dict[str, Any]:
+        _verify_session_owner(request, session_id, session_manager)
+        from src.subagents import plans
+        plan = plans.get_plan(plan_id)
+        if plan is None or plan.session_id != session_id:
+            raise HTTPException(404, "Plan not found")
+        return plan.snapshot()
+
+    @router.put("/api/chat/{session_id}/plans/{plan_id}")
+    async def update_plan(request: Request, session_id: str, plan_id: str) -> Dict[str, Any]:
+        _verify_session_owner(request, session_id, session_manager)
+        from src.subagents import plans
+        from src.subagents.tools import _plan_tasks
+        from src.subagents.state import SubagentError
+        plan = plans.get_plan(plan_id)
+        if plan is None or plan.session_id != session_id:
+            raise HTTPException(404, "Plan not found")
+        try:
+            body = await request.json()
+        except Exception:
+            raise HTTPException(400, "Invalid JSON body")
+        try:
+            tasks = _plan_tasks((body or {}).get("tasks"))
+        except SubagentError as exc:
+            raise HTTPException(400, str(exc))
+        updated = plans.update_plan(plan_id, tasks, (body or {}).get("title"))
+        if updated is None:
+            raise HTTPException(400, "Only a proposed plan can be edited.")
+        return updated.snapshot()
+
+    @router.post("/api/chat/{session_id}/plans/{plan_id}/approve")
+    async def approve_plan(request: Request, session_id: str, plan_id: str) -> Dict[str, Any]:
+        _verify_session_owner(request, session_id, session_manager)
+        _require_subagent_privileges(request)
+        from src import subagents
+        from src.subagents import plans
+        from src.subagents.manager import AgentSpec
+        plan = plans.get_plan(plan_id)
+        if plan is None or plan.session_id != session_id:
+            raise HTTPException(404, "Plan not found")
+        if plan.status != "proposed":
+            raise HTTPException(400, "Only a proposed plan can be approved.")
+        parent = _agent_parent(request, session_id, await _execution_options(request))
+        manager = subagents.get_or_create_manager(
+            session_id, parent, persist=not parent.incognito,
+        )
+        specs = [
+            AgentSpec(
+                id=task.id,
+                name=task.title,
+                role=task.role,
+                task=task.task or task.title,
+                depends_on=list(task.depends_on),
+                on_failure=task.on_failure,
+                read_only=task.read_only,
+                max_tokens=task.max_tokens,
+                max_seconds=task.max_seconds,
+            )
+            for task in plan.tasks
+        ]
+        try:
+            records = await manager.spawn_many(specs, parent)
+        except subagents.SubagentError as exc:
+            raise HTTPException(400, str(exc))
+        mapping = {task.id: record.agent_id for task, record in zip(plan.tasks, records)}
+        plans.mark_approved(plan_id, mapping)
+        return {
+            "plan": plans.get_plan(plan_id).snapshot(),
+            "agents": [record.snapshot() for record in records],
+        }
+
+    @router.post("/api/chat/{session_id}/plans/{plan_id}/reject")
+    async def reject_plan(request: Request, session_id: str, plan_id: str) -> Dict[str, Any]:
+        _verify_session_owner(request, session_id, session_manager)
+        from src.subagents import plans
+        plan = plans.get_plan(plan_id)
+        if plan is None or plan.session_id != session_id:
+            raise HTTPException(404, "Plan not found")
+        rejected = plans.reject_plan(plan_id)
+        if rejected is None:
+            raise HTTPException(400, "Only a proposed plan can be rejected.")
+        return rejected.snapshot()
+
+    @router.get("/api/chat/{session_id}/agents/{agent_id}/sandbox")
+    async def agent_sandbox(request: Request, session_id: str, agent_id: str) -> Dict[str, Any]:
+        _verify_session_owner(request, session_id, session_manager)
+        manager = _agent_manager(session_id)
+        record = manager.records.get(agent_id) if manager else None
+        if record is None:
+            raise HTTPException(404, "Agent not found")
+        usage = await manager.sandbox_usage(agent_id) if manager else {"available": False}
+        return {
+            "agent_id": agent_id,
+            "provider": record.sandbox_provider,
+            "sandbox_id": record.sandbox_id,
+            "status": record.sandbox_status,
+            "workspace": record.sandbox_workspace,
+            "limits": record.sandbox_limits,
+            "network": record.network,
+            "usage": usage,
+        }
+
+    # ------------------------------------------------------------------ #
+    # Cross-session subagent history (owner-scoped)
+    # ------------------------------------------------------------------ #
+    @router.get("/api/subagents/history")
+    async def subagent_history(request: Request) -> Dict[str, Any]:
+        from src.subagents import store
+        user = effective_user(request)
+        data = store.load_all()
+        sessions = []
+        for session_id, records in data.items():
+            if not isinstance(records, list):
+                continue
+            visible = [
+                record for record in records
+                if isinstance(record, dict)
+                and not record.get("incognito")
+                and (user is None or record.get("owner") == user)
+            ]
+            if not visible:
+                continue
+            tokens = sum(
+                sum((record.get("token_usage") or {}).values())
+                for record in visible
+            )
+            sessions.append({
+                "session_id": session_id,
+                "agents": len(visible),
+                "completed": sum(1 for record in visible if record.get("status") == "completed"),
+                "failed": sum(1 for record in visible if record.get("status") == "failed"),
+                "tokens": tokens,
+                "latest": max((record.get("created_at") or 0) for record in visible),
+                "titles": [
+                    record.get("task") or record.get("name")
+                    for record in visible[:5]
+                ],
+            })
+        sessions.sort(key=lambda item: item["latest"], reverse=True)
+        return {"sessions": sessions}
+
+    @router.get("/api/subagents/history/{session_id}")
+    async def subagent_history_session(request: Request, session_id: str) -> Dict[str, Any]:
+        from src.subagents import store
+        user = effective_user(request)
+        records = store.load_session(session_id)
+        visible = [
+            record for record in records
+            if isinstance(record, dict)
+            and not record.get("incognito")
+            and (user is None or record.get("owner") == user)
+        ]
+        return {"session_id": session_id, "agents": visible}
 
     # ------------------------------------------------------------------ #
     # GET /api/chat/stream_status — check if a stream is active for a session

@@ -1,7 +1,7 @@
 """Security tests for the /api/auth/settings secret scrubbing.
 
 The /settings endpoint is auth-exempt (the frontend + the pre-login page read it
-for keybinds / TTS prefs), so non-admin and unauthenticated callers receive a
+for preferences), so non-admin and unauthenticated callers receive a
 *scrubbed* copy. Secrets must never leak to them — load-bearing when the app is
 reachable over a Cloudflare tunnel / reverse proxy. These pin the scrub: deep
 (nested), broad secret-key coverage, and no collateral damage to real prefs.
@@ -40,7 +40,7 @@ def test_secret_in_list_of_dicts_blanked():
 
 def test_non_secret_keys_preserved():
     s = {"keybinds": {"send": "Enter"}, "theme": "dark", "image_model": "x",
-         "default_endpoint_id": "ep1", "search_result_count": 5, "tts_enabled": True,
+         "default_endpoint_id": "ep1", "search_result_count": 5,
          "tokenId": "public-id", "keyId": "public-key-id"}
     assert scrub_settings(s) == s  # untouched
 
@@ -101,7 +101,7 @@ def test_sensitive_operational_settings_blanked():
         "reminder_ntfy_topic": "secret-alerts-topic",
         "search_url": "http://10.0.0.5:8080/search",
         "theme": "dark",
-        "tts_voice": "alloy",
+        "image_quality": "medium",
     }
     out = scrub_settings(s)
     assert out["tool_path_extra_roots"] == []
@@ -109,5 +109,5 @@ def test_sensitive_operational_settings_blanked():
     assert out["reminder_ntfy_topic"] == ""
     assert out["search_url"] == ""
     assert out["theme"] == "dark"
-    assert out["tts_voice"] == "alloy"
+    assert out["image_quality"] == "medium"
 

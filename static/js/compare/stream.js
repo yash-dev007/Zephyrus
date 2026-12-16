@@ -116,7 +116,7 @@ async function _runSynthForPane(modelToUse, synthPrompt, synthBody, spinner, his
         if (line.startsWith('data: ') && line !== 'data: [DONE]') {
           try {
             const d = JSON.parse(line.slice(6));
-            if (d.delta) {
+            if (d.delta && !d.thinking) {
               synthText += d.delta;
               if (markdownModule && synthText.trim()) {
                 synthBody.innerHTML = markdownModule.processWithThinking(
@@ -363,9 +363,10 @@ async function streamToPane(paneIdx, sessionId, message, aiMsgEl, opts) {
               const cmdHtml = cmd ? `<pre class="agent-thread-cmd">${escapeHtml(cmd)}</pre>` : '';
               const node = document.createElement('div');
               node.className = 'agent-thread-node running';
-              node.innerHTML = `<button type="button" class="agent-thread-header" aria-expanded="false"><span class="agent-thread-icon">\u25B6</span><span class="agent-thread-tool">${escapeHtml(toolLabel)}</span><span class="agent-thread-status">Running</span><span class="agent-thread-wave"></span></button><div class="agent-thread-content">${cmdHtml}</div>`;
+              node.innerHTML = toolName === 'spawn_agent' ? buildToolNodeInnerHtml(json)
+                : `<button type="button" class="agent-thread-header" aria-expanded="false"><span class="agent-thread-icon">\u25B6</span><span class="agent-thread-tool">${escapeHtml(toolLabel)}</span><span class="agent-thread-status">Running</span><span class="agent-thread-wave"></span></button><div class="agent-thread-content">${cmdHtml}</div>`;
               const waveEl = node.querySelector('.agent-thread-wave');
-              waveEl.appendChild(spinnerModule.createIndicator(12));
+              waveEl?.appendChild(spinnerModule.createIndicator(12));
               aiBody.appendChild(node);
               currentToolBlock = node;
             }
@@ -408,14 +409,14 @@ async function streamToPane(paneIdx, sessionId, message, aiMsgEl, opts) {
               const wasOpen = currentToolBlock.classList.contains('open');
               currentToolBlock.className = 'agent-thread-node' + (ok ? '' : ' error') + (!ok || wasOpen ? ' open' : '');
               currentToolBlock.innerHTML = buildToolNodeInnerHtml(json);
-              currentToolBlock.querySelector('.agent-thread-header').setAttribute('aria-expanded', String(!ok || wasOpen));
+              currentToolBlock.querySelector('.agent-thread-header')?.setAttribute('aria-expanded', String(!ok || wasOpen));
               currentToolBlock = null;
               // Reset text element so next deltas create a fresh container
               aiMsgEl._textEl = null;
               accumulated = '';
             }
             if (hist) hist.scrollTop = hist.scrollHeight;
-          } else if (json.delta) {
+          } else if (json.delta && !json.thinking) {
             // Skip text deltas if we already rendered an image
             if (aiMsgEl._imageData) continue;
             // Capture TTFT on very first text delta

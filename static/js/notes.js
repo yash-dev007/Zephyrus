@@ -16,6 +16,7 @@ import { bindMenuDismiss, dismissOrRemove } from './escMenuStack.js';
 const API_BASE = window.location.origin;
 let _open = false;
 let _notes = [];
+let _notesLoadFailed = false;
 let _editingId = null;
 let _selectedIds = new Set();
 let _activeLabel = null;
@@ -416,15 +417,23 @@ function _undoArchive(note, prevIdx) {
   });
 }
 
+async function _readNotes(archived = false) {
+  const url = `${API_BASE}/api/notes${archived ? '?archived=true' : ''}`;
+  const res = await fetch(url, { credentials: 'same-origin' });
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  const data = await res.json();
+  const rows = data?.notes ?? data;
+  if (!Array.isArray(rows)) throw new Error('Invalid notes response');
+  return rows;
+}
+
 async function _fetchNotes() {
   _loading = true;
   try {
-    const url = `${API_BASE}/api/notes${_showingArchived ? '?archived=true' : ''}`;
-    const res = await fetch(url, { credentials: 'same-origin' });
-    if (!res.ok) { _notes = []; return; }
-    const data = await res.json();
-    _notes = data.notes || data || [];
+    _notes = await _readNotes(_showingArchived);
+    _notesLoadFailed = false;
   } catch (e) {
+    _notesLoadFailed = true;
     console.error('Failed to fetch notes:', e);
     _notes = [];
   } finally {
@@ -1165,11 +1174,11 @@ export function openPanel() {
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>
         <span class="notes-header-btn-label">Toggle</span>
       </button>
-      <button id="notes-minimize-btn" class="modal-minimize-btn" title="Minimize" aria-label="Minimize notes"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round" aria-hidden="true"><line x1="6" y1="18" x2="18" y2="18"/></svg></button>
-      <button id="notes-close-btn" class="modal-minimize-btn" title="Close" aria-label="Close notes"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg></button>
+      <button id="notes-minimize-btn" class="modal-minimize-btn" title="Minimize" aria-label="Minimize notes"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M3 8h10"/></svg></button>
+      <button id="notes-close-btn" class="modal-minimize-btn" title="Close" aria-label="Close notes"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/></svg></button>
     </div>
     <div class="notes-search-bar">
-      <input type="text" id="notes-search" class="memory-search-input" placeholder="Search notes…" autocomplete="off" />
+      <input type="text" id="notes-search" aria-label="Search notes" class="memory-search-input" placeholder="Search notes…" autocomplete="off" />
       <button id="notes-select-btn" class="notes-select-trigger" type="button">Select</button>
     </div>
     <div id="notes-bulk-bar" class="memory-bulk-bar hidden">
@@ -1951,7 +1960,23 @@ function _renderNotes() {
     _renderLabelsInto(body);
     _renderQuickAdd(body);
     if (sorted.length === 0) {
-      body.insertAdjacentHTML('beforeend', '<div class="notes-empty-msg">No notes yet <span style="vertical-align:-3px;margin-left:4px;">' + uiModule.emptyStateIcon('smiley') + '</span></div>');
+      const empty = document.createElement('div');
+      empty.className = 'notes-empty-msg';
+      empty.setAttribute('role', 'status');
+      empty.textContent = _notesLoadFailed ? 'Could not load notes.' :
+        _notes.length ? 'No matching notes.' : _showingArchived ? 'No archived notes.' : 'No notes yet.';
+      if (_notesLoadFailed) {
+        const retry = document.createElement('button');
+        retry.className = 'memory-toolbar-btn';
+        retry.textContent = 'Retry';
+        retry.onclick = async () => {
+          retry.disabled = true;
+          await _fetchNotes();
+          _renderNotes();
+        };
+        empty.append(retry);
+      }
+      body.append(empty);
     } else {
       body.insertAdjacentHTML('beforeend', html);
     }
@@ -5314,12 +5339,9 @@ async function _commitNoteReorder() {
 // Background reminder loop — runs whether panel is open or not
 async function _initReminders() {
   try {
-    const res = await fetch(`${API_BASE}/api/notes`, { credentials: 'same-origin' });
-    if (res.ok) {
-      const data = await res.json();
-      _notes = data.notes || data || [];
-      _startReminderLoop();
-    }
+    const rows = await _readNotes();
+    if (!isPanelOpen()) _notes = rows;
+    _startReminderLoop();
   } catch {}
 }
 

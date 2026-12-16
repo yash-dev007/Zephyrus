@@ -22,7 +22,7 @@ import re
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Iterator, Mapping, Optional
+from typing import Callable, Iterator, Mapping, Optional
 from urllib.parse import quote, urlparse
 
 import httpx
@@ -259,6 +259,11 @@ def _parse_github_url(raw: str) -> ResolvedSource:
             owner=owner, repo=repo, ref=bits[3], path="/".join(bits[4:])
         )
     if len(bits) == 2:
+        # HTTPS clone links include a transport suffix that the contents API
+        # does not accept. Leave file paths and explicit refs untouched.
+        repo = repo.removesuffix(".git")
+        if not repo or repo in {".", ".."}:
+            raise SkillImportError("GitHub URL must include a repository name")
         return ResolvedSource(owner=owner, repo=repo, ref="main", path="")
     raise SkillImportError(
         "GitHub URL must include /tree/<branch>/... or /blob/<branch>/..."
@@ -287,7 +292,34 @@ def _total_bytes(files: Mapping[str, str]) -> int:
 
 
 def _has_skill_md(files: Mapping[str, str]) -> bool:
-    return any(path.lower().endswith("skill.md") for path in files)
+    return any(path.rsplit("/", 1)[-1].lower() == "skill.md" for path in files)
+
+
+def _directory_entries(src: ResolvedSource, path: str) -> list[dict]:
+    entries = _github_get(_api_contents_url(src, path)).json()
+    if not isinstance(entries, list):
+        raise SkillImportError("expected a directory on GitHub")
+    return [entry for entry in entries if isinstance(entry, dict)]
+
+
+def _single_skill_folder(src: ResolvedSource, root: list[dict]) -> str:
+    """Avoid crawling fixtures or benchmarks before the actual skill."""
+    if any(str(item.get("name")).lower() == "skill.md" for item in root):
+        return ""
+    if not any(item.get("type") == "dir" and item.get("name") == "skills" for item in root):
+        return ""
+    entries = _directory_entries(src, "skills")
+    if any(str(item.get("name")).lower() == "skill.md" for item in entries):
+        return "skills"
+    folders = [item["name"] for item in entries if item.get("type") == "dir" and item.get("name")]
+    if len(folders) != 1:
+        raise SkillImportError(
+            "Choose one skill. Paste the GitHub link to its folder or SKILL.md file."
+        )
+    return "skills/" + _safe_relpath(folders[0])
+
+
+_Progress = Callable[[float], None]
 
 
 def _list_github_dir(
@@ -296,41 +328,50 @@ def _list_github_dir(
     out: dict[str, str],
     *,
     depth: int = 0,
+    progress: Optional[_Progress] = None,
 ) -> None:
     """Recursively collect text files from a GitHub directory into ``out``."""
     if depth > MAX_DEPTH or len(out) >= MAX_FILES:
         return
 
-    url = _api_contents_url(src, rel_dir)
-    entries = _github_get(url).json()
+    entries = _directory_entries(src, rel_dir)
+    if not rel_dir and depth == 0:
+        folder = _single_skill_folder(src, entries)
+        if folder:
+            bundle = {}
+            _list_github_dir(src, folder, bundle, progress=progress)
+            prefix = folder + "/"
+            out.update({key.removeprefix(prefix): value for key, value in bundle.items()})
+            if not any(key.lower() == "skill.md" for key in out):
+                raise SkillImportError("No SKILL.md in the skill folder. Paste a direct SKILL.md link.")
+            return
 
-    if not isinstance(entries, list):
-        raise SkillImportError("expected a directory on GitHub")
-
+    # Reserve space for the manifest before optional files reach the size limits.
+    entries.sort(key=lambda entry: str(entry.get("name")).lower() != "skill.md")
     total = _total_bytes(out)
-    for entry in entries:
+    # Divide the download phase among eligible entries. A subdirectory
+    # shares its portion among its children as GitHub reveals them.
+    entries = [item for item in entries if item.get("name") and (
+        item.get("type") == "dir" or
+        (item.get("type") == "file" and item.get("download_url") and _is_text_file(item["name"]))
+    )]
+    for index, entry in enumerate(entries):
         if len(out) >= MAX_FILES or total >= MAX_TOTAL_BYTES:
             break
-        if not isinstance(entry, dict):
-            continue
-
-        name = entry.get("name") or ""
-        if not name:
-            continue
-        entry_type = entry.get("type")
+        name = entry["name"]
         rel = _safe_relpath(f"{rel_dir}/{name}" if rel_dir else name)
+        if entry["type"] == "dir":
+            def child_progress(fraction, start=index):
+                progress((start + fraction) / len(entries))
 
-        if entry_type == "dir":
-            _list_github_dir(src, rel, out, depth=depth + 1)
+            _list_github_dir(src, rel, out, depth=depth + 1,
+                             progress=child_progress if progress else None)
             total = _total_bytes(out)
+            if progress:
+                progress((index + 1) / len(entries))
             continue
 
-        if entry_type != "file" or not _is_text_file(name):
-            continue
-
-        download_url = entry.get("download_url")
-        if not download_url:
-            continue
+        download_url = entry["download_url"]
         _assert_github_url(download_url, context="download URL")
 
         text = _fetch_text(download_url)
@@ -338,6 +379,8 @@ def _list_github_dir(
         if total > MAX_TOTAL_BYTES:
             raise SkillImportError("skill bundle exceeds size limit")
         out[rel] = text
+        if progress:
+            progress((index + 1) / len(entries))
 
 
 def _try_fetch_text(url: str) -> Optional[str]:
@@ -348,21 +391,21 @@ def _try_fetch_text(url: str) -> Optional[str]:
         return None
 
 
-def _try_list_dir(src: ResolvedSource, rel_dir: str, files: dict[str, str]) -> None:
+def _try_list_dir(src: ResolvedSource, rel_dir: str, files: dict[str, str], progress: Optional[_Progress]) -> None:
     try:
-        _list_github_dir(src, rel_dir, files)
+        _list_github_dir(src, rel_dir, files, progress=progress)
     except (SkillImportError, httpx.HTTPError) as exc:
         logger.debug("skill import: listing failed for %s: %s", rel_dir, exc)
 
 
 def _try_fetch_skill_dir(
-    src: ResolvedSource, path: str, files: dict[str, str]
+    src: ResolvedSource, path: str, files: dict[str, str], progress: Optional[_Progress]
 ) -> bool:
     """Return True when ``path`` is a skill directory that was fully listed."""
     if _try_fetch_text(_raw_url(src, f"{path}/SKILL.md")) is None:
         return False
     try:
-        _list_github_dir(src, path, files)
+        _list_github_dir(src, path, files, progress=progress)
         return True
     except (SkillImportError, httpx.HTTPError) as exc:
         logger.debug("skill import: skill dir listing failed for %s: %s", path, exc)
@@ -377,7 +420,8 @@ class _BundleResolver:
     instead of a nested try/except cascade.
     """
 
-    def __init__(self, src: ResolvedSource) -> None:
+    def __init__(self, src: ResolvedSource, progress: Optional[_Progress]) -> None:
+        self.progress = progress
         self.src = src
         self.files: dict[str, str] = {}
 
@@ -393,11 +437,11 @@ class _BundleResolver:
         self.files[path] = _fetch_text(_raw_url(self.src, path))
         parent = path.rsplit("/", 1)[0] if "/" in path else ""
         if parent:
-            _try_list_dir(self.src, parent, self.files)
+            _try_list_dir(self.src, parent, self.files, self.progress)
         return self.files
 
     def _from_path(self, path: str) -> dict[str, str]:
-        if _try_fetch_skill_dir(self.src, path, self.files):
+        if _try_fetch_skill_dir(self.src, path, self.files, self.progress):
             return self.files
 
         text = _try_fetch_text(_raw_url(self.src, path))
@@ -405,11 +449,11 @@ class _BundleResolver:
             self.files[path] = text
             return self.files
 
-        _list_github_dir(self.src, path, self.files)
+        _list_github_dir(self.src, path, self.files, progress=self.progress)
         return self._ensure_skill_md()
 
     def _from_root(self) -> dict[str, str]:
-        _list_github_dir(self.src, "", self.files)
+        _list_github_dir(self.src, "", self.files, progress=self.progress)
         return self._ensure_skill_md()
 
     def _ensure_skill_md(self) -> dict[str, str]:
@@ -424,15 +468,17 @@ class _BundleResolver:
         return self.files
 
 
-def fetch_skill_bundle(url: str) -> tuple[dict[str, str], ResolvedSource]:
+def fetch_skill_bundle(url: str, *, progress: Optional[_Progress] = None) -> tuple[dict[str, str], ResolvedSource]:
     """Download SKILL.md and sibling text assets. Returns relative_path → content."""
     src = parse_skill_source(url)
-    return _BundleResolver(src).resolve(), src
+    if progress:
+        progress(0)
+    return _BundleResolver(src, progress).resolve(), src
 
 
 def pick_skill_md(files: Mapping[str, str]) -> tuple[str, str]:
     for rel, content in files.items():
-        if rel.lower().endswith("skill.md"):
+        if rel.rsplit("/", 1)[-1].lower() == "skill.md":
             return rel, content
     raise SkillImportError("bundle has no SKILL.md")
 

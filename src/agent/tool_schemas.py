@@ -9,6 +9,8 @@ from __future__ import annotations
 import logging
 from typing import Optional
 
+from src.action_intents import is_site_search
+from src.tool_policy import WEB_TOOL_NAMES
 from src.agent_tools import FUNCTION_TOOL_SCHEMAS
 from src.agent.prompt_builder import _ADMIN_SCHEMA_NAMES, _ADMIN_TOOLS
 
@@ -27,6 +29,7 @@ def build_tool_schemas(
     mcp_keywords: frozenset,
     last_user: str,
     owner: Optional[str],
+    first_round: bool = True,
 ) -> list:
     """Return the schemas to send for this round."""
     if force_answer:
@@ -34,11 +37,21 @@ def build_tool_schemas(
         # tools so it must write the answer.
         return []
 
+    if disabled_tools:
+        mcp_schemas = [
+            schema for schema in mcp_schemas
+            if (name := schema.get("function", {}).get("name", "")) not in disabled_tools
+            and not ("builtin_browser" in disabled_tools and name.startswith("mcp__builtin_browser__"))
+        ]
+
     if not is_api_model:
         # Local/text-only models only get MCP schemas when the turn mentions
         # an MCP-shaped capability.
         wants_mcp = any(kw in last_user.lower() for kw in mcp_keywords)
-        return mcp_schemas if (wants_mcp and mcp_schemas) else []
+        return [
+            schema for schema in mcp_schemas
+            if wants_mcp or schema.get("function", {}).get("name") in (relevant_tools or ())
+        ]
 
     try:
         from src.skill_rollout import skill_reader_available
@@ -94,4 +107,12 @@ def build_tool_schemas(
             if t.get("function", {}).get("name") not in disabled_tools
             and t.get("name") not in disabled_tools
         ]
+    # Direct HTTP retrieval and generic search repeatedly displaced on-site
+    # navigation. Prefer the browser first, retaining fallback on later rounds.
+    if first_round and is_site_search(last_user):
+        names = {s.get("function", {}).get("name") for s in all_tool_schemas}
+        if {"mcp__builtin_browser__browser_navigate", "mcp__builtin_browser__browser_snapshot"} <= names:
+            all_tool_schemas = [
+                s for s in all_tool_schemas if s.get("function", {}).get("name") not in WEB_TOOL_NAMES
+            ]
     return all_tool_schemas

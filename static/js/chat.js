@@ -6,12 +6,12 @@
 // ES6 module — IIFE removed
 
 import Storage from './storage.js';
+import { getWorkspace, setWorkspace } from './workspace.js';
 import { planModeOn, setPlanMode, approvalMatches, preparePlanRequest, saveChecklist } from './planState.js';
 import uiModule from './ui.js';
 import sessionModule from './sessions.js';
 import chatRenderer from './chatRenderer.js';
 import chatStream from './chatStream.js';
-import { addAITTSButton } from './tts-ai.js';
 import markdownModule from './markdown.js';
 import spinnerModule from './spinner.js';
 import presetsModule from './presets.js';
@@ -24,6 +24,9 @@ import { initSlashAutocomplete } from './slashAutocomplete.js';
 import createResearchSynapse from './researchSynapse.js';
 import { createStreamRenderer } from './streamingRenderer.js';
 import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composerArrowUpRecall.js';
+import { createAgentState, applyAgentEvent, updateDelegation, isTerminal } from './agentState.js';
+import { renderAgentEvent } from './agentCard.js';
+import agentsModule from './agentsPanel.js';
 
   const RESEARCH_TIMEOUT_MS = 360000;
   const DEFAULT_TIMEOUT_MS = 120000;
@@ -128,8 +131,16 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
         // stopped. Terminal stream failures explicitly supply a display state.
         if (statusText) {
           node.classList.remove('running');
-          const status = node.querySelector('.agent-thread-status');
-          if (status) status.textContent = statusText;
+          if (node.agentRequest) {
+            const request = node.agentRequest;
+            delete node.agentRequest;
+            for (const task of request.agent_receipts) {
+              if (!isTerminal(task.status)) task.status = 'interrupted';
+            }
+            node.innerHTML = chatRenderer.buildToolNodeInnerHtml(request);
+            return;
+          }
+          node.querySelectorAll('.agent-thread-status').forEach(status => { status.textContent = statusText; });
           node.querySelector('.agent-thread-wave')?.remove();
         }
       });
@@ -178,13 +189,6 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
       }
     };
   }
-  // ── Auto-recovery: when a turn's stream silently dies (connection drop) or
-  // goes quiet while the connection is alive, re-engage the model with a
-  // completion handshake instead of leaving it hung. Capped so it can't loop.
-  let _autoNudges = 0;             // handshakes fired for the CURRENT user turn
-  let _autoContinuePending = false; // marks the next submit as an auto-continue (don't reset the counter)
-  const _AUTO_NUDGE_CAP = 3;
-
   function _setRoleModelLabel(roleEl, requestedModel, actualModel, opts) {
     if (!roleEl) return;
     opts = opts || {};
@@ -230,7 +234,7 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
   }
 
   function _stripDocumentFenceForChat(text, { final = false } = {}) {
-    let s = String(text || '').replace(/<?\|end\|>?/g, '');
+    let s = String(text || '');
     const markerMatch = /```(?:create_document|documen(?:t)?)\s*\n/i.exec(s);
     if (!markerMatch) return s;
     const before = s.slice(0, markerMatch.index).trimEnd();
@@ -248,6 +252,9 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
     let idx = -1;
     for (const marker of starts) idx = Math.max(idx, s.lastIndexOf(marker));
     if (idx < 0) return s;
+    // JSON examples inside code belong to the answer.
+    if ((s.slice(0, idx).match(/^ {0,3}(?:`{3,}|~{3,})/gm) || []).length % 2 ||
+        (s.slice(s.lastIndexOf('\n', idx) + 1, idx).match(/`/g) || []).length % 2) return s;
     const tail = s.slice(idx);
     // Complete raw OpenAI-style function blobs are removed by stripToolBlocks.
     // While the stream is still mid-JSON, hide the tail so it never flashes in
@@ -318,6 +325,21 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
 
   // Background streaming support
   const _backgroundStreams = new Map(); // sessionId -> { status, accumulated, sourcesHtml, abortCtrl, query, metrics }
+
+  async function _agentControl(sessionId, agentId, action, body) {
+    if (!sessionId || !agentId) return;
+    try {
+      await fetch(
+        `${API_BASE}/api/chat/${encodeURIComponent(sessionId)}/agents/${encodeURIComponent(agentId)}/${action}`,
+        {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body || {}),
+        }
+      );
+    } catch (_) {}
+  }
   const _resumingStreams = new Set();   // sessionId -> a resumeStream() reader is live (re-attach lock)
   let _streamSessionId = null; // Session ID for the currently active reader loop
   let _lastReaderActivity = 0; // Timestamp of last reader.read() success — used to detect frozen streams
@@ -327,7 +349,7 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
 
   /** Check if an SSE reader is still actively connected for a session. */
   function hasActiveStream(sessionId) {
-    return _streamSessionId === sessionId || _backgroundStreams.has(sessionId) ||
+    return (isStreaming && _streamSessionId === sessionId) || _backgroundStreams.has(sessionId) ||
            _resumingStreams.has(sessionId);
   }
 
@@ -428,7 +450,7 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
 
     if (state === 'streaming') {
       // Clear any pending transitions from + → arrow swap
-      submitBtn.classList.remove('anim-spin', 'anim-spin-swap', 'anim-land', 'mic-mode', 'newchat-mode', 'newchat-expanded', 'recording');
+      submitBtn.classList.remove('anim-spin', 'anim-spin-swap', 'anim-land', 'newchat-mode', 'newchat-expanded');
       // Ensure arrow icon is showing before launch
       var icons = window._zephyrusBtnIcons;
       if (icons) submitBtn.innerHTML = icons.send;
@@ -460,18 +482,17 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
     } else if (state === 'idle') {
       submitBtn.dataset.mode = '';
       delete submitBtn.dataset.phase;
-      submitBtn.classList.remove('recording');
       isStreaming = false;
       _setForegroundChatBusy(false);
       _stopStallWatchdog();
-      // Defer to global updater which handles mic/newchat/send modes
+      // Defer to global updater which handles newchat/send modes
       if (window._updateSendBtnIcon) {
         setTimeout(window._updateSendBtnIcon, 50);
       } else {
         var icons = window._zephyrusBtnIcons;
         submitBtn.innerHTML = icons ? icons.send : '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>';
         submitBtn.title = 'Send message';
-        submitBtn.classList.remove('mic-mode', 'newchat-mode');
+        submitBtn.classList.remove('newchat-mode');
       }
     }
   }
@@ -680,26 +701,7 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
       }
       abortCurrentRequest(true);  // explicit user Stop → also cancel the detached server run
 
-      // Clean up any running agent thread nodes (stop wave animation, remove "running" state)
-      document.querySelectorAll('.agent-thread-node.running').forEach(node => {
-        _clearToolNodeTickers(node);
-        node.classList.remove('running');
-        const wave = node.querySelector('.agent-thread-wave');
-        if (wave) wave.textContent = '';
-        const icon = node.querySelector('.agent-thread-icon');
-        if (icon) icon.textContent = '\u25A0'; // stop square
-        const statusEl = node.querySelector('.agent-thread-status');
-        if (statusEl) statusEl.textContent = 'Stopped';
-        else {
-          const header = node.querySelector('.agent-thread-header');
-          if (header) {
-            const s = document.createElement('span');
-            s.className = 'agent-thread-status';
-            s.textContent = 'Stopped';
-            header.appendChild(s);
-          }
-        }
-      });
+      _clearAllToolTickers(document, 'Stopped');
       document.querySelectorAll('.agent-thread.streaming').forEach(t => t.classList.remove('streaming'));
 
       // Clean up any thinking spinners
@@ -722,64 +724,8 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
         _drainQueuedAgentRequests();
         return;
       }
-      // Render whatever was accumulated so far
-      if (currentHolder && currentAccumulated) {
-        // Store accumulated in a closure variable before it gets cleared
-        const stoppedContent = currentAccumulated;
-        
-        // Store raw content in dataset for consistency with other messages
-        currentHolder.dataset.raw = stoppedContent;
-        
-        currentHolder.querySelector('.body').innerHTML = markdownModule.processWithThinking(
-          markdownModule.squashOutsideCode(stoppedContent)
-        );
-        
-        // Highlight code blocks
-        if (window.hljs) {
-          currentHolder.querySelectorAll('pre code').forEach((block) => {
-            window.hljs.highlightElement(block);
-          });
-        }
-        
-        // Add the stopped indicator with continue button
-        const stoppedIndicator = document.createElement('div');
-        stoppedIndicator.className = 'stopped-indicator';
-        const stoppedLabel = document.createElement('span');
-        stoppedLabel.textContent = '[Message interrupted]';
-        stoppedIndicator.appendChild(stoppedLabel);
-        const continueBtn = document.createElement('button');
-        continueBtn.className = 'continue-btn';
-        continueBtn.title = 'Continue';
-        continueBtn.textContent = '\u25B8';
-        const _stoppedHolder = currentHolder; // capture before it gets cleared
-        continueBtn.addEventListener('click', () => {
-          stoppedIndicator.remove();
-          _hideUserBubble = true;
-          _pendingContinue = _stoppedHolder;
-          const cutoff = stoppedContent;
-          const msgInput = uiModule.el('message');
-          if (msgInput) {
-            msgInput.value = 'Your previous response was interrupted. It ended with:\n\n' + cutoff.slice(-500) + '\n\nDo NOT repeat what you already said. Continue exactly from where you were cut off.';
-            const sb = document.querySelector('.send-btn');
-            if (sb) sb.click();
-          }
-        });
-        stoppedIndicator.appendChild(continueBtn);
-        currentHolder.querySelector('.body').appendChild(stoppedIndicator);
+      if (currentHolder) renderInterrupted(currentHolder, currentAccumulated, 'Response stopped.');
 
-        // The server's cancellation path already saves the partial with
-        // stopped:true. Calling mark-stopped here raced that save and often
-        // flagged the previous, complete answer as interrupted instead.
-
-        // Add footer with copy/regen if not already present
-        if (!currentHolder.querySelector('.msg-footer')) {
-          currentHolder.dataset.raw = stoppedContent;
-          currentHolder.appendChild(createMsgFooter(currentHolder));
-        }
-
-        uiModule.scrollHistory();
-      }
-      
       // Reset button state
       updateSubmitButton('idle', submitBtn);
       
@@ -984,9 +930,14 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
     // round's reasoning in its own <think>…</think> instead of leaking rounds 2+ as text.
     let _thinkOpen = false;
     let holder = null;
+    let roundHolder = null;
+    let roundText = '';
+    const turnThreads = new Set();
+    let agentView = null;
     let finalMeta = null;
     let spinner = null;
     let timedOut = false;
+    let abortCtrl = null;
     let processingProbeTimer = null;
     let processingProbeAbort = null;
     let _renderStream = () => {};
@@ -1003,9 +954,9 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
     const scheduleFirstTokenWaitMessages = () => {
       clearFirstTokenWaitTimers();
       const steps = [
-        [20000, 'Still waiting for first token'],
-        [60000, 'Large local model is pre-filling context'],
-        [120000, 'Still working - no tokens yet from the model'],
+        [20000, 'Waiting for the model to respond'],
+        [60000, 'No response yet after a minute'],
+        [120000, 'No response after two minutes. You can stop and try again.'],
       ];
       firstTokenWaitTimers = steps.map(([ms, text]) => setTimeout(() => {
         if (!accumulated && spinner && spinner.element && !(currentAbort && currentAbort.signal.aborted)) {
@@ -1049,13 +1000,6 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
       _displayOverride = null;
       const skipBubble = _hideUserBubble;
       _hideUserBubble = false;
-      // Auto-recovery counter: carries across a turn's auto-continues, but resets
-      // when the user genuinely sends a new message (so each task gets a fresh cap).
-      // A real user turn (visible bubble) ALWAYS resets the budget — even if a
-      // prior auto-continue's deferred click never cleared the pending flag — so a
-      // stuck flag can't silently eat the next turn's recovery budget.
-      if (!skipBubble) { _autoNudges = 0; _autoContinuePending = false; }
-      else if (_autoContinuePending) { _autoContinuePending = false; }
       const _pendingAttachInfo = fileHandlerModule.getPendingCount() ? fileHandlerModule.getPendingInfo() : null;
       // Pre-read importable file contents before upload clears pending files
       const IMPORTABLE_EXT = /\.(txt|py|js|ts|html|htm|css|md|json|csv|yml|yaml|sh|sql|rs|go|java|c|cpp|h|rb|php|xml|jsx|tsx|log|toml|ini|conf|env|vue|svelte|scss|sass|less)$/i;
@@ -1297,7 +1241,7 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
       if (isIncognito) {
         fd.append('incognito', 'true');
       }
-      const _ws = (Storage.KEYS && Storage.get(Storage.KEYS.WORKSPACE, '')) || '';
+      const _ws = getWorkspace();
       if (_ws) {
         fd.append('workspace', _ws);
       }
@@ -1309,7 +1253,7 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
       }
 
 
-      const abortCtrl = new AbortController();
+      abortCtrl = new AbortController();
       abortCtrl._reason = '';
       currentAbort = abortCtrl;
 
@@ -1441,7 +1385,7 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
         if (/\btools?\b/i.test(errText) && /not support|unsupported|doesn'?t|does not/i.test(errText)) {
           errText += '\n\nThis model may not support tools — try switching to Chat mode.';
         }
-        typewriterInto(holder.querySelector('.body'), errText);
+        renderInterrupted(holder, '', errText);
         enableResearchBtn();
         return;
       }
@@ -1461,13 +1405,9 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
       let metrics = null;
       let isThinking = false;
       let thinkingStartTime = null;
-      // Streaming TTS: synthesize sentence-by-sentence during streaming
-      var streamingTTS = !!(window.aiTTSManager && window.aiTTSManager.autoPlay && window.aiTTSManager.available);
-      if (streamingTTS) window.aiTTSManager.streamingStart();
       // Multi-bubble agent tracking
-      let roundHolder = holder;       // Current AI text bubble (changes per round)
-      let roundText = '';             // Text accumulated for current round
-      let currentToolBubble = null;   // Current tool execution bubble
+      roundHolder = holder;
+      let currentToolBubble = null;
       let lastToolThread = null;      // Visible tool timeline for tool-only turns
       let roundFinalized = false;     // Whether current round's text is finalized
       let _sourcesHtml = '';          // Sources box HTML to prepend to body
@@ -1499,10 +1439,10 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
         return contentDiv;
       }
       function _ensureVisibleRoundForDelta() {
-        if (!roundHolder || roundHolder.style.display !== 'none') return;
+        if (roundHolder && roundHolder.style.display !== 'none') return;
         const box = document.getElementById('chat-history');
         if (!box) {
-          roundHolder.style.display = '';
+          if (roundHolder) roundHolder.style.display = '';
           return;
         }
         const newWrap = document.createElement('div');
@@ -1520,7 +1460,8 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
         newWrap.appendChild(newBody);
         box.appendChild(newWrap);
         if (lastToolThread && lastToolThread.isConnected) lastToolThread.classList.add('has-bottom');
-        roundHolder = newWrap;
+        roundHolder = currentHolder = newWrap;
+        currentAccumulated = '';
         roundText = '';
         roundFinalized = false;
       }
@@ -1603,9 +1544,9 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
         if (_textPauseTimer) clearTimeout(_textPauseTimer);
         _textPauseTimer = setTimeout(() => {
           if (!document.querySelector('.agent-thinking-dots') && isStreaming) {
-            _showThinkingSpinner(_thinkingLabel());
+            _showThinkingSpinner(_lastToolName ? _thinkingLabel() : 'Waiting for more text');
           }
-        }, 400);
+        }, 1800);
       }
       _cancelThinkingTimer = () => {
         if (_textPauseTimer) { clearTimeout(_textPauseTimer); _textPauseTimer = null; }
@@ -1620,76 +1561,24 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
       let _liveThinkHeader = null;
       let _liveThinkSpinnerSlot = null;
       let _liveThinkTimerEl = null;
-      let _liveThinkTokenCount = 0;
       let _liveThinkToggle = null;
       let _liveThinkDomId = null;
 
-      function _estimateThinkingTokens(text) {
-        const clean = (text || '').trim();
-        if (!clean) return 0;
-        return Math.max(1, Math.ceil(clean.length / 4));
-      }
-
-      function _formatThinkStats(seconds, tokenCount) {
-        const time = seconds ? seconds + 's' : '';
-        const tokens = tokenCount ? tokenCount + ' tok' : '';
-        return time && tokens ? time + ' · ' + tokens : (time || tokens);
-      }
-
-      function _replyAfterClosedThinking(text) {
-        text = markdownModule.normalizeThinkingMarkup(text || '');
-        const closeRe = /<\/(?:think(?:ing)?|thought)>|<channel\|>/gi;
-        let match = null;
-        let last = null;
-        while ((match = closeRe.exec(text || '')) !== null) last = match;
-        if (!last) return '';
-        return (text || '').slice(last.index + last[0].length).trimStart();
+      function _formatThinkStats(seconds) {
+        return seconds ? seconds + 's' : '';
       }
 
       // Direct render helper for streaming text
       _renderStream = () => {
-        let dt = markdownModule.normalizeThinkingMarkup(_streamDisplayText(roundText));
+        if (!roundHolder) return;
+        const dt = markdownModule.normalizeThinkingMarkup(markdownModule.streamPreview(_streamDisplayText(roundText)));
         const bodyEl = roundHolder.querySelector('.body');
         const contentEl = _ensureStreamLayout(bodyEl);
 
         // If thinking was already collapsed in-place, only render the reply portion
         let liveReply = contentEl.querySelector('.live-reply-content');
         if (liveReply) {
-          // Extract reply text — handle native <think> tags and non-tag patterns
-          const closedThinkReply = _replyAfterClosedThinking(dt);
-          const { thinkingBlocks, content: replyText } = closedThinkReply
-            ? { thinkingBlocks: [''], content: closedThinkReply }
-            : markdownModule.extractThinkingBlocks(dt);
-          let replyTrimmed = '';
-          if (thinkingBlocks.length) {
-            replyTrimmed = (replyText || '').trim();
-          } else {
-            // Non-tag: check for garbled <think> (reasoning\n<think>reply)
-            const _gm = dt.match(/^[\s\S]+?<(?:think(?:ing)?|thought)(?:\s+[^>]*)?>\s*([\s\S]*?)(?:<\/(?:think(?:ing)?|thought)>)?\s*$/i);
-            if (_gm && _gm[1].trim()) {
-              replyTrimmed = _gm[1].trim();
-            } else {
-              // Pure non-tag: find reply boundary
-              const _rPrefixes = markdownModule.startsWithReasoningPrefix;
-              const _rpStarts = ['Hey', 'Hi ', 'Hi!', 'Hello', 'Sure', 'Yes', 'No ', 'No,', 'Yo', 'OK', 'Here', 'Absolutely', 'Of course', 'Great', 'Alright', 'Thanks', 'Welcome', 'Good ', "I'm happy", "I'd be"];
-              const _rt = (replyText || '').trimStart();
-              if (_rPrefixes(_rt)) {
-                const _rLines = _rt.split('\n');
-                for (let _ri = 1; _ri < _rLines.length; _ri++) {
-                  const _rl = _rLines[_ri].trim();
-                  if (!_rl) continue;
-                  if (_rpStarts.some(rp => _rl.startsWith(rp))) { replyTrimmed = _rLines.slice(_ri).join('\n'); break; }
-                }
-                if (!replyTrimmed) {
-                  for (const rp of _rpStarts) {
-                    const rx = new RegExp('[.!?]\\s*(' + rp.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ')');
-                    const m = rx.exec(_rt);
-                    if (m && m.index > 20) { replyTrimmed = _rt.slice(m.index + 1).trim(); break; }
-                  }
-                }
-              }
-            }
-          }
+          const replyTrimmed = markdownModule.extractThinkingBlocks(dt).content;
           if (replyTrimmed) {
             const r = liveReply._streamRenderer ||
               (liveReply._streamRenderer = createStreamRenderer(liveReply, {
@@ -1745,6 +1634,30 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
         clearFirstTokenWaitTimers();
       };
 
+      const recordAgentEvent = (json) => {
+        if (!json || !json.agent) return;
+        if (json.session_id && json.session_id !== streamSessionId) return;
+        if (!agentView) agentView = { state: createAgentState() };
+        const next = applyAgentEvent(agentView.state, json, streamSessionId);
+        if (next === agentView.state) return;
+        agentView.state = next;
+        if (currentToolBubble?.agentRequest && !_isBgNow()) {
+          const request = currentToolBubble.agentRequest;
+          if (updateDelegation(request.agent_receipts, json.agent)) {
+            currentToolBubble.innerHTML = chatRenderer.buildToolNodeInnerHtml(request);
+          }
+        } else if (holder) {
+          renderAgentEvent(holder, json, {
+            onCancel: (id) => _agentControl(streamSessionId, id, 'cancel'),
+            onRetry: (id) => _agentControl(streamSessionId, id, 'retry'),
+            onInspect: (id) => agentsModule.openPanel(id),
+          });
+        }
+        try {
+          document.dispatchEvent(new CustomEvent('zephyrus:agent-event', { detail: json }));
+        } catch (_) {}
+      };
+
       // ── SSE dispatcher table ──────────────────────────────────────
       // Formerly a ~35-branch else-if chain on json.type. Each handler
       // closes over handleChatSubmit scope; `return` continues the SSE
@@ -1756,10 +1669,13 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
         agent_prep(json) {
                 if (!_isBgNow()) {
                   _cancelThinkingTimer();
-                  _replaceThinkingSpinner('Preparing agent');
+                  _replaceThinkingSpinner(json.team_requested ? 'Preparing your agent team' : 'Preparing agent');
                 }
                 return;
         },
+        subagent_spawned(json) { recordAgentEvent(json); },
+        subagent_updated(json) { recordAgentEvent(json); },
+        subagent_finished(json) { recordAgentEvent(json); },
         research_progress(json) {
                 if (_isBgNow()) return; // Skip DOM updates in background
                 _researchingStreamIds.add(streamSessionId);
@@ -1911,10 +1827,7 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
                 // value so the pill stops claiming a confinement that is not in
                 // effect, and tell the user.
                 const _wsPath = (json.data && json.data.path) || '';
-                import('./workspace.js').then((m) => {
-                  const ws = m.default || m;
-                  if (ws && ws.setWorkspace) ws.setWorkspace('');
-                });
+                if (getWorkspace() === _wsPath) setWorkspace('');
                 uiModule.showToast(
                   `Workspace ${_wsPath || '(unknown)'} is no longer usable; running without confinement`,
                   6000
@@ -2017,7 +1930,7 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
                   });
                   note.appendChild(contBtn);
                   _chatBox.appendChild(note);
-                  try { note.scrollIntoView({ block: 'end', behavior: 'smooth' }); } catch (_) { uiModule.scrollHistory && uiModule.scrollHistory(); }
+                  uiModule.scrollHistory();
                 }
         },
         model_actual(json) {
@@ -2174,7 +2087,7 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
                   cancelAnimationFrame(_thinkTimerRAF);
                   var _elapsed2 = thinkingStartTime ? ((Date.now() - thinkingStartTime) / 1000).toFixed(1) : null;
                   if (_liveThinkHeader) _liveThinkHeader.textContent = 'Thought for';
-                  if (_liveThinkTimerEl) _liveThinkTimerEl.textContent = _elapsed2 ? _formatThinkStats(_elapsed2, _liveThinkTokenCount) : '';
+                  if (_liveThinkTimerEl) _liveThinkTimerEl.textContent = _elapsed2 ? _formatThinkStats(_elapsed2) : '';
                   if (_liveThinkSpinnerSlot) _liveThinkSpinnerSlot.remove();
                   // Assign stable IDs
                   var _thinkId2 = 'think-' + Date.now();
@@ -2193,6 +2106,7 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
                   roundFinalized = true;
                   if (spinner && spinner.element) spinner.destroy();
                   const dt = markdownModule.normalizeThinkingMarkup(_streamDisplayText(roundText));
+                  roundHolder.dataset.raw = dt;
                   if (dt.trim()) {
                     var _roundBody = roundHolder.querySelector('.body');
                     var _roundContentEl = _ensureStreamLayout(_roundBody);
@@ -2242,17 +2156,23 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
                 }
                 threadWrap.classList.add('streaming');
                 lastToolThread = threadWrap;
-                const toolLabel = _toolLabels[json.tool.toLowerCase()] || json.tool;
+                turnThreads.add(threadWrap);
+                const target = chatRenderer.toolTarget(json);
+                const preview = target ? '<span class="agent-thread-preview">' + esc(target) + '</span>' : '';
+                const toolLabel = _toolLabels[json.tool.toLowerCase()] || json.tool.replaceAll('_', ' ');
                 const toolIcon = _toolIcons[json.tool.toLowerCase()] || '\u25B6';
                 const node = document.createElement('div')
                 node.className = 'agent-thread-node running';
                 const cmdHtml = cmd ? `<pre class="agent-thread-cmd">${esc(cmd)}</pre>` : '';
-                node.innerHTML = `<div class="agent-thread-dot"></div><button type="button" class="agent-thread-header" aria-expanded="false"><span class="agent-thread-icon">${toolIcon}</span><span class="agent-thread-tool">${esc(toolLabel)}</span><span class="agent-thread-status">Running</span><span class="agent-thread-wave"></span></button><div class="agent-thread-content">${cmdHtml}</div>`;
+                if (json.tool === 'spawn_agent') {
+                  chatRenderer.watchDelegation(node, json, streamSessionId);
+                  node.innerHTML = chatRenderer.buildToolNodeInnerHtml(json);
+                } else node.innerHTML = `<div class="agent-thread-dot"></div><button type="button" class="agent-thread-header" aria-expanded="false"><span class="agent-thread-icon">${toolIcon}</span><span class="agent-thread-tool">${esc(toolLabel)}</span>${preview}<span class="agent-thread-status">Running</span><span class="agent-thread-wave"></span></button><div class="agent-thread-content">${cmdHtml}</div>`;
                 // Expand/collapse via delegated click handler (init at module bottom).
                 threadWrap.appendChild(node);
                 currentToolBubble = node;
                 // The ticker updates elapsed time; the loader animates in CSS.
-                _startToolNodeTicker(node);
+                if (!node.agentRequest) _startToolNodeTicker(node);
                 uiModule.scrollHistory();
 
         },
@@ -2298,8 +2218,11 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
                   currentToolBubble.className = 'agent-thread-node' + (ok ? '' : ' error open') + (_wasOpen ? ' open' : '');
                   // Canonical tool/diff renderer (also used by history restore).
                   // Includes Output, screenshot, and diff <details>.
+                  if (json.ask_user || json.diff || json.image_url || ['write_file', 'edit_file', 'spawn_agent'].includes(json.tool)) currentToolBubble.dataset.keepVisible = '1';
                   currentToolBubble.innerHTML = chatRenderer.buildToolNodeInnerHtml(json);
-                  currentToolBubble.querySelector('.agent-thread-header').setAttribute('aria-expanded', String(!ok || _wasOpen));
+                  delete currentToolBubble.agentRequest;
+                  chatRenderer.watchDelegation(currentToolBubble, json, streamSessionId);
+                  currentToolBubble.querySelector('.agent-thread-header')?.setAttribute('aria-expanded', String(!ok || _wasOpen));
                   // Reset so thinking spinner between tools says "Thinking" not the old tool's label
                   _lastToolName = '';
                   uiModule.scrollHistory();
@@ -2454,17 +2377,17 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
                 newBody.className = 'body';
                 newWrap.appendChild(newBody);
                 box.appendChild(newWrap);
-                roundHolder = newWrap;
+                roundHolder = currentHolder = newWrap;
+                currentAccumulated = '';
                 roundText = '';
                 // Destroy any previous spinner before creating new one
                 if (spinner && spinner.element) spinner.destroy();
                 // Show spinner while waiting for text (skip for research — has its own progress)
                 if (!_researchingStreamIds.has(streamSessionId)) {
-                  spinner = spinnerModule.create('Generating response', 'right', 'wave');
+                  spinner = spinnerModule.create('Waiting for a response', 'right', 'wave');
                   newBody.appendChild(spinner.createElement());
                   spinner.start();
                 }
-                if (streamingTTS) window.aiTTSManager._streamSentencesSent = 0;
                 uiModule.scrollHistory();
         },
         budget_exceeded(json) {
@@ -2557,15 +2480,16 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
                 // Stateful open/close (not a whole-message substring check) so each round
                 // of a multi-round agent response gets its own <think>…</think> — otherwise
                 // only round 1 is wrapped and rounds 2+ reasoning leaks into the answer.
-                let _delta = json.delta;
+                // Keep provider diagnostics separate from answer syntax, even when
+                // a model quotes tool markup or leaves a code fence open in reasoning.
+                let _delta = json.thinking ? markdownModule.encodeReasoning(json.delta) : json.delta;
                 if (json.thinking) {
-                  if (!_thinkOpen) { _delta = '<think>' + _delta; _thinkOpen = true; }
+                  if (!_thinkOpen) { _delta = '<think data-encoded>' + _delta; _thinkOpen = true; }
                 } else if (_thinkOpen) {
                   _delta = '</think>' + _delta; _thinkOpen = false;
 	                }
 	                const wasEmpty = !accumulated;
 	                accumulated += _delta;
-	                currentAccumulated = accumulated; // Update global tracker
 	                // First token arrived — switch stop button from processing to streaming
 	                if (wasEmpty && submitBtn && !_isBgNow()) {
 	                  submitBtn.dataset.phase = 'receiving';
@@ -2579,9 +2503,10 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
 	                }
 	                _ensureVisibleRoundForDelta();
 	                roundText += _delta;
+                currentAccumulated = roundText;
 
 	                // --- Text-fence doc streaming (for models that don't use native tool calls) ---
-                if (!_docFenceOpened && documentModule && (roundText.includes('```create_document\n') || roundText.includes('```document\n') || roundText.includes('```documen\n'))) {
+                if (!json.thinking && !_docFenceOpened && documentModule && (roundText.includes('```create_document\n') || roundText.includes('```document\n') || roundText.includes('```documen\n'))) {
                   const fenceMarker = roundText.includes('```document\n') ? '```document\n' : (roundText.includes('```documen\n') ? '```documen\n' : '```create_document\n');
                   const fenceIdx = roundText.indexOf(fenceMarker);
                   const afterFence = roundText.slice(fenceIdx + fenceMarker.length);
@@ -2604,66 +2529,8 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
                   documentModule.streamDocDelta(raw);
                 }
 
-                // Detect thinking-in-progress:
-                // 1. Normal: <think>...no closing tag yet
-                // 2. Malformed: <think></think>\n...text but no second </think> yet
-                // 3. Qwen3.5: "Thinking Process:" without <think> tags
-                const normalizedRoundText = markdownModule.normalizeThinkingMarkup(roundText);
-                let hasUnclosedThink = markdownModule.hasUnclosedThinkTag(normalizedRoundText);
-                // Detect non-tag thinking patterns: "Thinking:", "Thinking Process:", Gemma-style reasoning
-                // These patterns don't use <think> tags, so we simulate unclosed thinking during streaming
-                const _replyPrefixes = ['Hey', 'Hi ', 'Hi!', 'Hello', 'Sure', 'Yes', 'No ', 'No,', 'Yo', 'OK', 'Here', 'Absolutely', 'Of course', 'Great', 'Alright', 'Thanks', 'Welcome', 'Good ', "I'm happy", "I'd be"];
-                if (!hasUnclosedThink && !/<(?:think(?:ing)?|thought)(?:\s+[^>]*)?>|<\|channel>thought/i.test(normalizedRoundText)) {
-                  const _trimmedRT = normalizedRoundText.trimStart();
-                  const _isReasoning = markdownModule.startsWithReasoningPrefix(_trimmedRT);
-                  if (_isReasoning) {
-                    // Check if we can see a reply boundary yet (newline then reply pattern)
-                    const _lines = _trimmedRT.split('\n');
-                    let _replyFound = false;
-                    for (let li = 1; li < _lines.length; li++) {
-                      const _l = _lines[li].trim();
-                      if (!_l) continue;
-                      if (_replyPrefixes.some(rp => _l.startsWith(rp))) {
-                        _replyFound = true;
-                        break;
-                      }
-                    }
-                    if (!_replyFound) {
-                      // Also check within-line: "reasoning text.Reply text"
-                      const _inlineReply = _replyPrefixes.some(rp => {
-                        const rx = new RegExp('[.!?]\\s*' + rp.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-                        const m = rx.exec(_trimmedRT);
-                        return m && m.index > 20;
-                      });
-                      if (!_inlineReply) hasUnclosedThink = true;
-                    }
-                  }
-                }
-                if (!hasUnclosedThink && /^<(?:think(?:ing)?|thought)(?:\s+[^>]*)?>\s*<\/(?:think(?:ing)?|thought)>/i.test(normalizedRoundText)) {
-                  // Empty <think></think> — the model likely put thinking outside the tags
-                  const afterEmpty = normalizedRoundText.replace(/^<(?:think(?:ing)?|thought)(?:\s+[^>]*)?>\s*<\/(?:think(?:ing)?|thought)>/i, '').trim();
-                  const closeTags = (afterEmpty.match(/<\/(?:think(?:ing)?|thought)>/gi) || []).length;
-                  if (closeTags === 0 && afterEmpty.length > 0) {
-                    hasUnclosedThink = true; // still waiting for real closing tag
-                  }
-                }
-                // Detect false close: <think>short</think> where real thinking follows untagged
-                // Only applies when there's a second </think> later (model leaked thinking outside tags)
-                // Do NOT trigger if the text after </think> contains tool calls (that's real content)
-                if (!hasUnclosedThink && isThinking) {
-                  const _thinkMatch = normalizedRoundText.match(/<(?:think(?:ing)?|thought)(?:\s+[^>]*)?>([\s\S]*?)<\/(?:think(?:ing)?|thought)>/i);
-                  const _thinkLen = _thinkMatch ? _thinkMatch[1].trim().length : 0;
-                  if (_thinkLen < 20) {
-                    const _afterClose = normalizedRoundText.replace(/<(?:think(?:ing)?|thought)(?:\s+[^>]*)?>([\s\S]*?)<\/(?:think(?:ing)?|thought)>/i, '').trim();
-                    // Only keep waiting if there's trailing text that looks like thinking (not tool calls)
-                    const _hasToolCall = /```(?:bash|python|web_search|read_file|write_file|create_document|edit_document|manage_|generate_image)/i.test(_afterClose);
-                    const _hasOrphanClose = /<\/(?:think(?:ing)?|thought)>/i.test(_afterClose);
-                    if (!_hasToolCall && (_hasOrphanClose || (Date.now() - thinkingStartTime) < 500)) {
-                      hasUnclosedThink = true; // keep waiting for real </think>
-                    }
-                  }
-                }
-
+                const parsed = markdownModule.extractThinkingBlocks(roundText);
+                const hasUnclosedThink = parsed.open;
                 if (hasUnclosedThink && !isThinking) {
                   isThinking = true;
                   thinkingStartTime = Date.now();
@@ -2694,34 +2561,36 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
                   _liveThinkSpinnerSlot = thinkContent.querySelector('.live-think-spinner-slot');
                   _liveThinkTimerEl = thinkContent.querySelector('.live-think-timer');
                   _liveThinkToggle = thinkContent.querySelector('.live-think-toggle');
+                  _liveThinkSection.querySelector('.thinking-header').addEventListener('click', () => {
+                    if (isThinking && _liveThinkInner) {
+                      _liveThinkInner.textContent = markdownModule.extractThinkingBlocks(roundText).thinkingBlocks.join('\n\n');
+                    }
+                  });
                   // Live timer
                   _thinkTimerStart = Date.now();
                   _thinkTimerRAF = 0;
                   function _tickThinkTimer() {
                     if (!_liveThinkTimerEl || !_liveThinkTimerEl.isConnected) return;
                     var s = ((Date.now() - _thinkTimerStart) / 1000).toFixed(1);
-                    _liveThinkTimerEl.textContent = _formatThinkStats(s, _liveThinkTokenCount);
+                    if (_liveThinkTimerEl.textContent !== _formatThinkStats(s)) _liveThinkTimerEl.textContent = _formatThinkStats(s);
                     _thinkTimerRAF = requestAnimationFrame(_tickThinkTimer);
                   }
                   _thinkTimerRAF = requestAnimationFrame(_tickThinkTimer);
                   if (_liveThinkSpinnerSlot) {
                     _liveThinkSpinnerSlot.appendChild(spinnerModule.createIndicator(12));
                   }
-                } else if (hasUnclosedThink && isThinking) {
+                  if (parsed.content) {
+                    const before = document.createElement('div');
+                    before.className = 'live-answer-prefix';
+                    before.innerHTML = markdownModule.mdToHtml(_streamDisplayText(parsed.content));
+                    thinkContent.prepend(before);
+                  }
+                }
+                if (hasUnclosedThink && isThinking) {
                   if (_liveThinkInner) {
-                    // Extract raw thinking text (strip known thinking wrappers and prefixes)
-                    var thinkText = markdownModule.normalizeThinkingMarkup(_streamDisplayText(roundText))
-                      .replace(/<\/?(?:think(?:ing)?|thought)(?:\s+[^>]*)?>/gi, '')
-                      .replace(/<\|channel>thought\s*\n?/gi, '')
-                      .replace(/<\|channel>response\s*\n?/gi, '')
-                      .replace(/<channel\|>/gi, '');
-                    thinkText = thinkText.replace(/^\s*Thinking(?:\s+Process)?:\s*/i, '');
-                    _liveThinkTokenCount = _estimateThinkingTokens(thinkText);
-                    _liveThinkInner.innerHTML = markdownModule.mdToHtml(thinkText);
-                    if (_liveThinkTimerEl) {
-                      var _elapsedLive = thinkingStartTime ? ((Date.now() - thinkingStartTime) / 1000).toFixed(1) : '';
-                      _liveThinkTimerEl.textContent = _formatThinkStats(_elapsedLive, _liveThinkTokenCount);
-                    }
+                    var thinkText = parsed.thinkingBlocks.join('\n\n');
+                    // Keep model diagnostics inert. No active links, images or Run buttons.
+                    if (_liveThinkContent.classList.contains('expanded')) _liveThinkInner.textContent = thinkText;
                     // Keep thinking box scrolled to bottom, but let user scroll up
                     var _followThinking = true;
                     var thinkBox = _liveThinkInner.closest('.thinking-content');
@@ -2735,25 +2604,12 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
                   return;
                 } else if (!hasUnclosedThink && isThinking) {
                   isThinking = false;
-                  var _thinkTextLen = _liveThinkInner ? _liveThinkInner.textContent.trim().length : 0;
-
-                  // If thinking was trivially short (< 20 chars), remove the section entirely
-                  // Models sometimes emit <think>The</think> or similar noise
-                  if (_thinkTextLen < 20 && _liveThinkSection) {
-                    _liveThinkSection.remove();
-                    _liveThinkSection = null;
-                    _liveThinkContent = null;
-                    _liveThinkInner = null;
-                    _liveThinkHeader = null;
-                    _liveThinkSpinnerSlot = null;
-                    _liveThinkTimerEl = null;
-                    _liveThinkTokenCount = 0;
-                    _liveThinkToggle = null;
-                    _liveThinkDomId = null;
-                    // Fall through to normal streaming
-                    if (spinner && spinner.element) spinner.destroy();
+                  _liveThinkSection?.parentElement?.querySelector('.live-answer-prefix')?.remove();
+                  if (_liveThinkInner) _liveThinkInner.textContent = parsed.thinkingBlocks.join('\n\n');
+                  if (!parsed.thinkingBlocks.length) {
+                    cancelAnimationFrame(_thinkTimerRAF);
+                    _liveThinkSection?.remove();
                     _renderStream();
-                    _scheduleThinkingSpinner();
                     return;
                   }
 
@@ -2763,14 +2619,14 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
                   var elapsed = thinkingStartTime ? ((Date.now() - thinkingStartTime) / 1000).toFixed(1) : null;
                   // Embed thinking time in the <think> tag for persistence on reload
                   if (elapsed) {
-                    accumulated = accumulated.replace(/<think>/i, '<think time="' + elapsed + '">');
-                    roundText = roundText.replace(/<think>/i, '<think time="' + elapsed + '">');
+                    accumulated = accumulated.replace(/<think( data-encoded)?>/i, '<think$1 time="' + elapsed + '">');
+                    roundText = roundText.replace(/<think( data-encoded)?>/i, '<think$1 time="' + elapsed + '">');
                   }
                   if (_liveThinkHeader) _liveThinkHeader.textContent = 'Thought for';
                   if (_liveThinkSpinnerSlot) _liveThinkSpinnerSlot.remove();
                   // Move timer to right side of header
                   if (_liveThinkTimerEl && elapsed) {
-                    _liveThinkTimerEl.textContent = _formatThinkStats(elapsed, _liveThinkTokenCount);
+                    _liveThinkTimerEl.textContent = _formatThinkStats(elapsed);
                     _liveThinkTimerEl.style.marginLeft = 'auto';
                     _liveThinkTimerEl.style.marginRight = '5px';
                     var _hdrRow = _liveThinkTimerEl.closest('.thinking-header');
@@ -2816,8 +2672,6 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
                   if (spinner && spinner.element) spinner.destroy();
                   _renderStream();
                   _scheduleThinkingSpinner();
-                  // Feed streaming TTS with accumulated text
-                  if (streamingTTS) window.aiTTSManager.streamingUpdate(roundText);
                 }
       }
 
@@ -2825,22 +2679,22 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
       while (true) {
         const { done, value } = await reader.read();
         _lastReaderActivity = Date.now();
-        if (done) break;
-
-        buffer += decoder.decode(value, { stream: true });
+        if (done && !buffer) break;
+        buffer += done ? decoder.decode() + '\n' : decoder.decode(value, { stream: true });
         const lines = buffer.split('\n');
         buffer = lines.pop() || '';
 
         for (const line of lines) {
           // Log SSE event types (e.g. "event: error") for debugging
-          if (line.startsWith('event: ')) {
-            const evtType = line.slice(7).trim();
+          if (line.startsWith('event:')) {
+            const evtType = line.slice(6).trim();
             if (evtType === 'error') _nextIsError = true;
             continue;
           }
-          if (line.startsWith('data: ')) {
-            const data = line.slice(6);
-            if (data && data !== '[DONE]') markFirstVisibleOutput();
+          if (line.startsWith('data:')) {
+            const data = line.slice(5).trim();
+            if (!data) continue;
+            if (data !== '[DONE]') markFirstVisibleOutput();
 
             // (thinking spinner removal is handled in agent_step / tool_start / content handlers)
 
@@ -2899,13 +2753,13 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
                 cancelAnimationFrame(_thinkTimerRAF);
                 var _elapsedDone = thinkingStartTime ? ((Date.now() - thinkingStartTime) / 1000).toFixed(1) : null;
                 if (_elapsedDone) {
-                  accumulated = accumulated.replace(/<think>/i, '<think time="' + _elapsedDone + '">');
-                  roundText = roundText.replace(/<think>/i, '<think time="' + _elapsedDone + '">');
+                  accumulated = accumulated.replace(/<think( data-encoded)?>/i, '<think$1 time="' + _elapsedDone + '">');
+                  roundText = roundText.replace(/<think( data-encoded)?>/i, '<think$1 time="' + _elapsedDone + '">');
                 }
                 if (_liveThinkHeader) _liveThinkHeader.textContent = 'Thought for';
                 if (_liveThinkSpinnerSlot) _liveThinkSpinnerSlot.remove();
                 if (_liveThinkTimerEl && _elapsedDone) {
-                  _liveThinkTimerEl.textContent = _formatThinkStats(_elapsedDone, _liveThinkTokenCount);
+                  _liveThinkTimerEl.textContent = _formatThinkStats(_elapsedDone);
                   _liveThinkTimerEl.style.marginLeft = 'auto';
                   _liveThinkTimerEl.style.marginRight = '5px';
                   var _hdrDone = _liveThinkTimerEl.closest('.thinking-header');
@@ -2949,7 +2803,7 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
               // Handle SSE error events (e.g. HTTP 404 from provider). Only a
               // bare status (no event type) is a stream error — a tool event
               // may legitimately carry status: 404 in its payload.
-              if (_nextIsError || (typeof json.status === 'number' && json.type === undefined && json.status >= 400)) {
+              if (_nextIsError || json.type === 'error' || (json.error && !SSE_HANDLERS[json.type]) || (typeof json.status === 'number' && json.type === undefined && json.status >= 400)) {
                 _nextIsError = false;
                 _streamSawError = true;
                 const errMsg = json.text
@@ -2969,19 +2823,21 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
                   // Preserve any partial text that already streamed, then append
                   // the error instead of replacing the whole body with it.
                   try { _renderStream(); } catch (_) {}
-                  const errDiv = document.createElement('div');
-                  errDiv.style.cssText = 'color: var(--color-error); font-style: italic; padding: 4px 0;';
-                  errDiv.textContent = errMsg;
-                  roundHolder.querySelector('.body').appendChild(errDiv);
+                  renderInterrupted(roundHolder || holder, roundText, errMsg);
                   uiModule.scrollHistory();
                 }
                 try { await reader.cancel(); } catch (_) {}
                 break readLoop;
               }
-              if (json.delta || json.type === 'agent_prep' || json.type === 'tool_start' || json.type === 'tool_output' || json.type === 'tool_progress' || json.type === 'agent_step' || json.type === 'loop_breaker_triggered' || json.type === 'intent_nudge_exhausted' || json.type === 'doc_stream_open' || json.type === 'doc_stream_delta' || json.type === 'research_progress') {
+              if (json.delta || json.type === 'agent_prep' || json.type === 'tool_start' || json.type === 'tool_output' || json.type === 'tool_progress' || json.type === 'agent_step' || json.type === 'loop_breaker_triggered' || json.type === 'intent_nudge_exhausted' || json.type === 'doc_stream_open' || json.type === 'doc_stream_delta' || json.type === 'research_progress' || json.type === 'subagent_spawned' || json.type === 'subagent_updated' || json.type === 'subagent_finished') {
                 clearResponseTimeout();
                 clearProcessingProbe();
                 clearFirstTokenWaitTimers();
+              }
+              if (_thinkOpen && ['agent_step', 'tool_start'].includes(json.type)) {
+                accumulated += '</think>';
+                roundText += '</think>';
+                _thinkOpen = false;
               }
               if (json.type === 'agent_prep') {
                 SSE_HANDLERS.agent_prep(json);
@@ -2989,28 +2845,6 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
                 _handleSseDelta(json);
               } else if (json.type && SSE_HANDLERS[json.type]) {
                 SSE_HANDLERS[json.type](json);
-              } else if (json.error) {
-                // --- Backend error (timeout, connection issue, etc.) ---
-                console.error('Stream error from backend:', json.error);
-                _streamSawError = true;
-                if (spinner && spinner.element) spinner.destroy();
-                const bgErr = _backgroundStreams.get(streamSessionId);
-                if (bgErr) {
-                  if (!_isBg) _backgroundStreams.delete(streamSessionId);
-                  else {
-                    bgErr.status = 'error'; bgErr.error = String(json.error);
-                    if (sessionModule.clearStreaming) sessionModule.clearStreaming(streamSessionId);
-                  }
-                }
-                if (!_isBg) {
-                  const errDiv = document.createElement('div');
-                  errDiv.style.cssText = 'color: var(--color-error); font-style: italic; padding: 4px 0;';
-                  errDiv.textContent = `[Error: ${json.error}]`;
-                  roundHolder.querySelector('.body').appendChild(errDiv);
-                  uiModule.scrollHistory();
-                }
-                try { await reader.cancel(); } catch (_) {}
-                break readLoop;
               }
             } catch (e) {
               console.error('Error parsing SSE data:', e);
@@ -3020,11 +2854,14 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
       }
 
       // A provider error was already surfaced above; don't re-render over it and
-      // don't let the "closed before completion" throw trigger auto-recovery.
+      // skip the generic connection error when the provider already explained it.
       if (_streamSawError) {
         if (spinner && spinner.element) { try { spinner.destroy(); } catch (_) {} spinner = null; }
         _cancelThinkingTimer();
         _removeThinkingSpinner();
+        cancelAnimationFrame(_thinkTimerRAF);
+        if (_liveThinkSpinnerSlot?.isConnected) _liveThinkSpinnerSlot.remove();
+        if (isThinking && _liveThinkHeader?.isConnected) _liveThinkHeader.textContent = 'Interrupted';
         _clearAllToolTickers(document, 'Interrupted');
         // Don't let a failed continue/regen leak its pending state into the
         // next send (it would merge into the old holder / attach old variants).
@@ -3040,6 +2877,7 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
         throw new Error('Stream closed before completion');
       }
 
+      if (!roundHolder && !_isBgNow()) _ensureVisibleRoundForDelta();
       _renderStream();
       if (spinner && spinner.element) { try { spinner.destroy(); } catch (_) {} spinner = null; }
       _cancelThinkingTimer();
@@ -3065,40 +2903,7 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
             characterName: _charNameFinal || holder._characterName,
           });
         }
-        holder.dataset.raw = accumulated;
-
-        // Anti-stall: a turn that ran tools but ended with essentially no
-        // final prose usually means the model stopped mid-task (the case
-        // where you had to type "did you finish?"). Offer a one-click
-        // Continue that resumes exactly where it left off — reuses the same
-        // resume mechanism as the user-stop "[Message interrupted]" button.
-        try {
-          const _usedTools = holder.querySelector('.agent-thread-node');
-          const _proseLen = (accumulated || '').replace(/<[^>]*>/g, '').trim().length;
-          if (_usedTools && _proseLen < 24 && !holder.querySelector('.agent-continue-btn')) {
-            const _stall = document.createElement('div');
-            _stall.className = 'stopped-indicator';
-            const _lbl = document.createElement('span');
-            _lbl.style.cssText = 'font-style:italic;opacity:0.7;';
-            _lbl.textContent = 'Paused mid-task';
-            _stall.appendChild(_lbl);
-            const _cont = document.createElement('button');
-            _cont.className = 'continue-btn agent-continue-btn';
-            _cont.title = 'Continue — pick up where it left off';
-            _cont.textContent = '▸';
-            _cont.addEventListener('click', () => {
-              _stall.remove();
-              const mi = uiModule.el('message');
-              if (mi) {
-                mi.value = 'Continue — you stopped before finishing. Pick up exactly where you left off and complete the task.';
-                const sb = document.querySelector('.send-btn');
-                if (sb) sb.click();
-              }
-            });
-            _stall.appendChild(_cont);
-            (holder.querySelector('.body') || holder).appendChild(_stall);
-          }
-        } catch (_) {}
+        if (holder === roundHolder) holder.dataset.raw = accumulated;
 
         // Clear streaming minHeight lock
         const _streamContent = roundHolder.querySelector('.stream-content');
@@ -3117,41 +2922,8 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
 
           // If thinking was collapsed in-place during streaming, preserve it
           var _liveReplyEl = _finalBody && _finalBody.querySelector('.live-reply-content');
-          var _extracted = _liveReplyEl ? markdownModule.extractThinkingBlocks(finalDisplay) : null;
-          var _finalReply = '';
-          if (_liveReplyEl) {
-            // Try standard extraction first (for native <think> tags)
-            if (_extracted?.thinkingBlocks?.length) {
-              _finalReply = (_extracted.content || '').trim();
-            } else {
-              // Non-tag thinking: extract reply from raw text
-              // Handle garbled thinking tag: "Thinking: reasoning\n<think>reply"
-              const _garbledMatch = finalDisplay.match(/^[\s\S]+?<(?:think(?:ing)?|thought)(?:\s+[^>]*)?>\s*([\s\S]*?)(?:<\/(?:think(?:ing)?|thought)>)?\s*$/i);
-              if (_garbledMatch && _garbledMatch[1].trim()) {
-                _finalReply = _garbledMatch[1].trim();
-              } else {
-                // Pure non-tag: find reply boundary by prefix patterns
-                const _rs2 = ['Hey', 'Hi ', 'Hi!', 'Hello', 'Sure', 'Yes', 'No ', 'No,', 'Yo', 'OK', 'Here', 'Absolutely', 'Of course', 'Great', 'Alright', 'Thanks', 'Welcome', 'Good ', "I'm happy", "I'd be"];
-                const _fr = (finalDisplay || '').trimStart();
-                if (markdownModule.startsWithReasoningPrefix(_fr)) {
-                  const _fLines = _fr.split('\n');
-                  for (let _fi = 1; _fi < _fLines.length; _fi++) {
-                    const _fl = _fLines[_fi].trim();
-                    if (!_fl) continue;
-                    if (_rs2.some(rp => _fl.startsWith(rp))) { _finalReply = _fLines.slice(_fi).join('\n'); break; }
-                  }
-                  // Within-line check
-                  if (!_finalReply) {
-                    for (const rp of _rs2) {
-                      const rx = new RegExp('[.!?]\\s*(' + rp.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ')');
-                      const m = rx.exec(_fr);
-                      if (m && m.index > 20) { _finalReply = _fr.slice(m.index + 1).trim(); break; }
-                    }
-                  }
-                }
-              }
-            }
-          }
+          const finalParts = markdownModule.extractThinkingBlocks(finalDisplay);
+          const _finalReply = finalParts.content;
           if (_liveReplyEl && _finalReply) {
             // Render reply into the live-reply container (thinking bar already showing)
             var _replyHtml = markdownModule.mdToHtml(markdownModule.squashOutsideCode(_finalReply));
@@ -3168,6 +2940,9 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
             _finalBody.innerHTML = (_sourcesData ? _buildSourcesBox(_sourcesData, _sourcesType, _wasExpanded) : '')
               + markdownModule.processWithThinking(markdownModule.squashOutsideCode(finalDisplay))
               + (_findingsData ? chatRenderer.buildFindingsBox(_findingsData) : '');
+          }
+          if (!_finalReply && (finalParts.open || finalParts.thinkingBlocks.length) && !lastToolThread && !_streamSawError) {
+            _finalBody.insertAdjacentHTML('beforeend', markdownModule.noAnswerNotice);
           }
         } else if (_sourcesHtml) {
           var _sourcesOnlyBody = roundHolder.querySelector('.body');
@@ -3207,6 +2982,7 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
           if (_ragBox) holder.querySelector('.body').appendChild(_ragBox);
         }
 
+        if (uiModule.getAutoScroll()) turnThreads.forEach(chatRenderer.summarizeThread);
         // Bound long-session DOM cost (collapse old completed tool threads).
         chatRenderer.capChatHistoryDom();
 
@@ -3219,6 +2995,7 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
 
         // Attach footer to the last visible bubble (roundHolder for multi-round agent, holder for single)
         const footerTarget = (roundHolder && roundHolder !== holder && roundHolder.style.display !== 'none') ? roundHolder : holder;
+        chatRenderer.linkAgentTeam(footerTarget, turnThreads);
         if (!footerTarget.querySelector('.msg-footer')) {
           footerTarget.appendChild(createMsgFooter(footerTarget));
         }
@@ -3226,40 +3003,8 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
         if (_researchingStreamIds.has(streamSessionId)) {
           _appendViewReportLink(footerTarget, streamSessionId);
         }
-        // Also store raw on the footer target so copy/TTS work
-        if (footerTarget !== holder) footerTarget.dataset.raw = accumulated;
-        if (addAITTSButton && accumulated && window.aiTTSManager?._provider !== 'disabled' && window.aiTTSManager?.available) {
-          addAITTSButton(footerTarget, accumulated);
-        }
-        // TTS auto-play: streaming mode flushes remaining text, non-streaming enqueues full message
-        if (accumulated && window.aiTTSManager && window.aiTTSManager.autoPlay) {
-          const ttsBtn = holder.querySelector('.ai-tts-button');
-          if (ttsBtn) {
-            var ICON_PLAY_TTS = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" stroke="none"><polygon points="6 3 20 12 6 21 6 3"/></svg>';
-            var ICON_STOP_TTS = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" stroke="none"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>';
-            const resetFn = () => {
-              ttsBtn.innerHTML = ICON_PLAY_TTS;
-              ttsBtn.classList.remove('playing', 'loading');
-              ttsBtn.style.color = '#6b7280';
-              ttsBtn.title = 'Read aloud';
-            };
-            if (streamingTTS) {
-              // Flush remaining partial sentence and attach the real button
-              window.aiTTSManager.streamingEnd(accumulated);
-              window.aiTTSManager.streamingAttachButton(ttsBtn, resetFn);
-              // If still playing sentences from the stream, show stop icon
-              if (window.aiTTSManager.isPlaying || window.aiTTSManager._processing) {
-                ttsBtn.innerHTML = ICON_STOP_TTS;
-                ttsBtn.classList.add('playing');
-                ttsBtn.style.color = '#ccc';
-                ttsBtn.title = 'Stop';
-              }
-            } else {
-              // Non-streaming fallback (autoPlay toggled mid-stream, etc.)
-              window.aiTTSManager.enqueue(accumulated, ttsBtn, resetFn);
-            }
-          }
-        }
+        // Also store raw on the footer target so copy works
+        if (footerTarget !== holder) footerTarget.dataset.raw = finalDisplay;
         if (metrics) {
           displayMetrics(_metricsTargetForTurn() || footerTarget, metrics);
         }
@@ -3305,7 +3050,6 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
       } // end if (!_isBgFinal)
 
     } catch (err) {
-      _renderStream();
       // Clean up any active spinner (e.g. "Generating response" during tool calls)
       if (spinner && spinner.element) spinner.destroy();
       _cancelThinkingTimer();
@@ -3331,164 +3075,22 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
           }
         }
       } else {
-        // Stop streaming TTS on any error/abort
-        if (streamingTTS && window.aiTTSManager) window.aiTTSManager.stop();
 
-        if (currentAbort && currentAbort.signal.aborted) {
-          const abortReason = currentAbort._reason || '';
-          // Timeout-triggered aborts should remain visible instead of disappearing.
-          if (timedOut || abortReason === 'timeout') {
-            const timeoutMsg = _isAgent
-              ? 'Agent response timed out. Try again, switch to a faster model, or reduce tool usage.'
-              : 'Response timed out. Try again.';
-
-            if (holder && !accumulated) {
-              holder.querySelector('.body').innerHTML =
-                `<div style="color: var(--color-error); font-style: italic; padding: 4px 0;">[${timeoutMsg}]</div>`;
-            } else if (holder && accumulated) {
-              const timeoutNote = document.createElement('div');
-              timeoutNote.className = 'stopped-indicator';
-              timeoutNote.innerHTML =
-                `<span style="color: var(--color-error);">[${timeoutMsg}]</span>`;
-              holder.querySelector('.body').appendChild(timeoutNote);
-            }
-            currentAbort = null;
-            return;
-          }
-
-          if (abortReason === 'offline') {
-            const offlineMsg = 'Endpoint offline — switch model or try again.';
-            if (holder && !accumulated) {
-              holder.querySelector('.body').innerHTML =
-                `<div style="color: var(--color-error); font-style: italic; padding: 4px 0;">[${offlineMsg}]</div>`;
-            } else if (holder && accumulated) {
-              const offlineNote = document.createElement('div');
-              offlineNote.className = 'stopped-indicator';
-              offlineNote.innerHTML =
-                `<span style="color: var(--color-error);">[${offlineMsg}]</span>`;
-              holder.querySelector('.body').appendChild(offlineNote);
-            }
-            currentAbort = null;
-            return;
-          }
-
-          if (abortReason === 'recovery') {
-            const recoveryMsg = 'Streaming was interrupted after the tab went inactive. Partial output was preserved.';
-            if (holder && !accumulated) {
-              holder.querySelector('.body').innerHTML =
-                `<div style="color: var(--color-error); font-style: italic; padding: 4px 0;">[${recoveryMsg}]</div>`;
-            } else if (holder && accumulated) {
-              const recoveryNote = document.createElement('div');
-              recoveryNote.className = 'stopped-indicator';
-              recoveryNote.innerHTML =
-                `<span style="color: var(--color-error);">[${recoveryMsg}]</span>`;
-              holder.querySelector('.body').appendChild(recoveryNote);
-            }
-            currentAbort = null;
-            return;
-          }
-
-          if (abortReason === 'stale-local') {
-            const staleMsg = 'Stream connection ended. Composer unlocked; send again if needed.';
-            if (holder && !accumulated) {
-              holder.querySelector('.body').innerHTML =
-                `<div style="opacity:0.7;font-style:italic;padding:4px 0;">[${staleMsg}]</div>`;
-            } else if (holder && accumulated) {
-              const staleNote = document.createElement('div');
-              staleNote.className = 'stopped-indicator';
-              staleNote.innerHTML = `<span style="opacity:0.7;">[${staleMsg}]</span>`;
-              holder.querySelector('.body').appendChild(staleNote);
-            }
-            currentAbort = null;
-            return;
-          }
-
-          // User-initiated stop (or browser navigation abort).
-          // Stopped before any text arrived — keep the bubble as a
-          // "Cancelled by user" record (so it survives a refresh).
-          if (holder && !accumulated) {
-            _renderCancelledBubble(holder);
-          }
-
-          // But just in case the stop button didn't render it, render it here
-          if (holder && accumulated && !currentHolder) {
-            holder.dataset.raw = accumulated;
-            holder.querySelector('.body').innerHTML = markdownModule.processWithThinking(
-              markdownModule.squashOutsideCode(accumulated)
-            );
-
-            if (window.hljs) {
-              holder.querySelectorAll('pre code').forEach((block) => {
-                window.hljs.highlightElement(block);
-              });
-            }
-
-            const stoppedIndicator = document.createElement('div');
-            stoppedIndicator.className = 'stopped-indicator';
-            const stoppedLabel = document.createElement('span');
-            stoppedLabel.textContent = '[Message interrupted]';
-            stoppedIndicator.appendChild(stoppedLabel);
-            const continueBtn = document.createElement('button');
-            continueBtn.className = 'continue-btn';
-            continueBtn.title = 'Continue';
-            continueBtn.textContent = '\u25B8';
-            continueBtn.addEventListener('click', () => {
-              stoppedIndicator.remove();
-              _hideUserBubble = true;
-              _pendingContinue = holder;
-              const cutoff = accumulated;
-              const msgInput = uiModule.el('message');
-              if (msgInput) {
-                msgInput.value = 'Your previous response was interrupted. It ended with:\n\n' + cutoff.slice(-500) + '\n\nDo NOT repeat what you already said. Continue exactly from where you were cut off.';
-                const sb = document.querySelector('.send-btn');
-                if (sb) sb.click();
-              }
-            });
-            stoppedIndicator.appendChild(continueBtn);
-            holder.querySelector('.body').appendChild(stoppedIndicator);
-
-            // The server's cancellation path already saves the partial with
-            // stopped:true; mark-stopped here raced it and could flag the
-            // previous answer instead.
-
-            if (!holder.querySelector('.msg-footer')) {
-              holder.appendChild(createMsgFooter(holder));
-            }
-
-            uiModule.scrollHistory();
-          }
-
-          // Now clear the abort controller
-          currentAbort = null;
-        } else {
-          console.error(err);
-          // Stream died with a tool node still spinning. Its per-node tickers
-          // (_elapsedTicker 50ms / _waveInterval 100ms) are normally cleared in
-          // `tool_output`, which will never arrive now — without this sweep they
-          // fire forever on the orphaned node (and auto-recover compounds it per
-          // nudge). Safe here: auto-recover's new send is deferred 200ms, so no
-          // fresh running nodes exist yet.
-          _clearAllToolTickers(document, 'Disconnected');
-          // Stream died unexpectedly — the "silently died" case. Re-engage the
-          // model immediately (no wait) with a completion handshake, up to the
-          // cap. Only auto-recover from connection-class failures; deterministic
-          // errors (unsupported tools, 4xx/5xx, parse failures) surface right away
-          // instead of burning the nudge budget on a guaranteed-to-fail retry.
-          if (!(_isRecoverableStreamErr(err) && _tryAutoRecover(holder, accumulated, streamSessionId))) {
-            // Use the bubble this stream owns. `:last-of-type` matches by tag,
-            // not class, so it silently missed whenever a later sibling existed
-            // (tool threads, the queued host) and the error was never shown.
-            const errorHolder = holder && holder.querySelector('.body');
-            if (errorHolder) {
-              let errMsg = `Error: ${err.message}`;
-              // Add hint for tool-call errors
-              if (err.message && (err.message.includes('tool') || err.message.includes('auto'))) {
-                errMsg += '\n\nThis model may not support tools — try switching to Chat mode.';
-              }
-              typewriterInto(errorHolder, errMsg);
-            }
-          }
+        const reason = abortCtrl?._reason;
+        const stopped = reason === 'stop';
+        const notice = timedOut || reason === 'timeout' ? 'Response timed out.'
+          : reason === 'offline' ? 'Model offline. Check your connection or switch models.'
+          : stopped ? 'Response stopped.'
+          : reason || _isRecoverableStreamErr(err) ? 'Connection interrupted.'
+          : err.message || 'Unable to finish this reply.';
+        _clearAllToolTickers(document, stopped ? 'Stopped' : 'Interrupted');
+        const target = roundHolder || holder;
+        if (target && !target.querySelector('.chat-recovery')) {
+          if (stopped && !roundText && !accumulated) _renderCancelledBubble(target);
+          else renderInterrupted(target, roundText, notice, stopped ? null : streamSessionId);
         }
+        if (currentAbort === abortCtrl) currentAbort = null;
+        _pendingContinue = _pendingVariants = _pendingVariantLabel = null;
       }
     } finally {
       clearResponseTimeout();
@@ -3511,13 +3113,11 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
         // Reset button to idle state
         updateSubmitButton('idle', submitBtn);
 
-        // Re-enable message input; on mobile blur to dismiss keyboard
+        // Leave focus alone while the reader is navigating the transcript.
         if (messageInput) {
           messageInput.disabled = false;
-          if (window.innerWidth <= 768) {
-            messageInput.blur();
-          } else {
-            messageInput.focus();
+          if (window.innerWidth > 768 && document.activeElement === document.body && uiModule.getAutoScroll()) {
+            messageInput.focus({ preventScroll: true });
           }
         }
 
@@ -3603,6 +3203,7 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
   // defeating the whole point. Only the Stop button cancels the server run.
   export function abortCurrentRequest(stopServer = false) {
     if (currentAbort) {
+      if (stopServer) currentAbort._reason = "stop";
       currentAbort.abort();
       // Don't set to null here - let catch block handle it
     }
@@ -3621,14 +3222,6 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
   }
 
   // ── Stall watchdog ──────────────────────────────────────────────
-  // Auto-recover a turn whose stream died (connection drop) or went silent:
-  // preserve the partial, then re-submit a completion handshake by reusing the
-  // existing continue/resume path. Returns false at the cap so the caller can
-  // surface the failure instead of nudging forever.
-  // Only auto-recover from connection-class failures (the genuine "silently
-  // died" case). Deterministic errors — unsupported tools, HTTP 4xx/5xx, JSON
-  // parse failures — will fail identically on retry, so surfacing them
-  // immediately is both more honest and avoids wasting the nudge budget.
   function _isRecoverableStreamErr(err) {
     if (!err) return false;
     const m = (err.message || '').toLowerCase();
@@ -3639,40 +3232,36 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
     return /network|failed to fetch|fetch|connection|reset|closed|aborted|stream|tim(?:e|ed)\s?out|econn|eof/.test(m);
   }
 
-  function _tryAutoRecover(holder, accumulated, sessionId) {
-    if (_autoNudges >= _AUTO_NUDGE_CAP) return false;
-    _autoNudges++;
-    if (holder && accumulated) {
-      holder.dataset.raw = accumulated;
-      try {
-        holder.querySelector('.body').innerHTML =
-          markdownModule.processWithThinking(markdownModule.squashOutsideCode(accumulated));
-      } catch (_) {}
-    }
-    _pendingContinue = holder || null;   // merge the continuation into the same bubble
-    _hideUserBubble = true;              // no user bubble for the handshake
-    _autoContinuePending = true;         // don't reset the counter on this submit
-    const _abandon = () => {             // clear the pending flags so they can't
-      _pendingContinue = null;           // leak into whatever chat is now open
-      _hideUserBubble = false;
-      _autoContinuePending = false;
-    };
-    // Defer so the stream's finally resets state first — otherwise the send
-    // button is still in "stop" mode and clicking it would toggle, not send.
-    setTimeout(() => {
-      // The stream that died may not be the chat the user is now looking at —
-      // never inject the recovery handshake into the wrong conversation.
-      if (sessionId && sessionModule.getCurrentSessionId() !== sessionId) { _abandon(); return; }
-      const msgInput = uiModule.el('message');
-      const sb = document.querySelector('.send-btn');
-      if (!msgInput || !sb) { _abandon(); return; }
-      const tail = (accumulated || '').slice(-400);
-      msgInput.value = tail
-        ? `The stream dropped before you finished. It ended with:\n\n${tail}\n\nIf the task is fully complete, reply with just: DONE. Otherwise continue exactly where you left off and finish it — do not repeat what you already wrote.`
-        : `The stream dropped before you produced anything. If the task is already done, reply with just: DONE. Otherwise complete it now.`;
-      sb.click();
-    }, 200);
-    return true;
+  function renderInterrupted(wrap, raw, notice, sid = null) {
+    if (!wrap) return;
+    const text = markdownModule.streamPreview(_streamDisplayText(raw));
+    const body = wrap.querySelector('.body');
+    wrap.dataset.raw = text;
+    wrap.style.display = '';
+    if (body) body.innerHTML = markdownModule.processWithThinking(markdownModule.squashOutsideCode(text));
+    const bar = chatRenderer.showRecovery(wrap, notice);
+    uiModule.scrollHistory();
+    if (!sid) return;
+    // A detached server run can outlive its reader. Never replay the prompt automatically.
+    const current = () => bar.isConnected && sessionModule.getCurrentSessionId() === sid &&
+      !isStreaming && !_sendInFlight && !wrap.matches(':has(~ .msg-user)');
+    fetch(API_BASE + '/api/chat/stream_status/' + encodeURIComponent(sid), { cache: 'no-store' })
+      .then(res => res.ok ? res.json() : null)
+      .then(status => {
+        if (!(status?.active || status?.status === 'streaming') || !current()) return;
+        chatRenderer.showRecovery(wrap, 'The response is still running.', async event => {
+          const button = event.currentTarget;
+          if (isStreaming || _sendInFlight || hasActiveStream(sid) || wrap.matches(':has(~ .msg-user)')) {
+            uiModule.showToast('Open the latest response to reconnect.');
+            return;
+          }
+          button.disabled = true;
+          const resumed = await resumeStream(sid, wrap);
+          if (!resumed && button.isConnected) {
+            chatRenderer.showRecovery(wrap, 'Could not reconnect. Check chat history before retrying.');
+          }
+        });
+      }).catch(() => {});
   }
 
   function _removeStallBanner() {
@@ -3693,16 +3282,10 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
     bar.innerHTML = `<span class="stall-banner-txt">Quiet for ${label} — still working?</span>`;
     const cont = document.createElement('button');
     cont.className = 'stall-banner-btn';
-    cont.textContent = 'Nudge it';
-    cont.title = 'Stop the stalled stream and ask it to continue';
+    cont.textContent = 'Keep waiting';
     cont.addEventListener('click', () => {
       _removeStallBanner();
-      const mi = uiModule.el('message');
-      if (mi) {
-        mi.value = 'Are you still working? If you stopped, continue exactly where you left off and finish the task.';
-        const sb = document.querySelector('.send-btn');
-        if (sb) sb.click();
-      }
+      _stallBannerShown = true;
     });
     const stop = document.createElement('button');
     stop.className = 'stall-banner-btn stall-banner-stop';
@@ -3726,7 +3309,9 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
         cache: 'no-store',
       });
       if (!isStreaming || _backgroundStreams.has(sid)) return;
-      if (res.status !== 404) return;
+      if (res.status !== 404 && (!res.ok || (await res.json()).active !== false)) return;
+      if (!isStreaming || _streamSessionId !== sid || sessionModule.getCurrentSessionId() !== sid ||
+          Date.now() - _lastReaderActivity < STALE_LOCAL_STREAM_MS) return;
 
       console.warn('[stream-watchdog] Local stream was stale and server has no active stream. Unlocking composer.');
       if (currentAbort && !currentAbort.signal.aborted) {
@@ -3769,22 +3354,7 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
    *  Called from both abort paths when no tokens had streamed yet. */
   function _renderCancelledBubble(holder) {
     if (!holder) return;
-    holder.dataset.raw = '';
-    const body = holder.querySelector('.body');
-    if (body) {
-      body.innerHTML = '';
-      const indicator = document.createElement('div');
-      indicator.className = 'stopped-indicator';
-      const label = document.createElement('span');
-      label.style.fontStyle = 'italic';
-      label.style.opacity = '0.7';
-      label.textContent = '[Cancelled by user]';
-      indicator.appendChild(label);
-      body.appendChild(indicator);
-    }
-    if (typeof createMsgFooter === 'function' && !holder.querySelector('.msg-footer')) {
-      holder.appendChild(createMsgFooter(holder));
-    }
+    renderInterrupted(holder, '', 'Response cancelled.');
     // Both the Stop handler and the abort catch call this for the same holder.
     // Persist once, or every cancel writes two empty assistant rows.
     if (holder._cancelPersisted) return;
@@ -3871,7 +3441,7 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
    * reloaded from the DB so its full render stays faithful. Returns true if it
    * attached, false to let the caller fall back to spinner+poll.
    */
-  export async function resumeStream(sessionId) {
+  export async function resumeStream(sessionId, previous = null) {
     if (!sessionId) return false;
     if (hasActiveStream(sessionId)) return false;
 
@@ -3882,6 +3452,11 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
       return false;
     }
     if (!res.ok || !res.body) return false;
+    if (sessionModule.getCurrentSessionId() !== sessionId || hasActiveStream(sessionId) ||
+        (previous && (!previous.isConnected || _sendInFlight))) {
+      await res.body.cancel().catch(() => {});
+      return false;
+    }
 
     const box = document.getElementById('chat-history');
     if (!box) return false;
@@ -3912,6 +3487,9 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
     const decoder = new TextDecoder();
     let buffer = '';
     let roundText = '';
+    let resumeThinking = false;
+    let complete = false;
+    let resumeError = '';
     let docFenceOpened = false;
     let gotDelta = false;
     let leftSession = false;
@@ -3927,11 +3505,11 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
     };
 
     const renderDelta = () => {
-      const dt = markdownModule.normalizeThinkingMarkup(_streamDisplayText(roundText, { final: docFenceOpened }));
+      const dt = markdownModule.normalizeThinkingMarkup(markdownModule.streamPreview(_streamDisplayText(roundText, { final: docFenceOpened })));
       if (docFenceOpened && !dt.trim()) {
         _showDocumentWritingStatus(contentDiv);
       } else {
-        contentDiv.innerHTML = markdownModule.mdToHtml(markdownModule.squashOutsideCode(dt));
+        contentDiv.innerHTML = markdownModule.processWithThinking(markdownModule.squashOutsideCode(dt));
       }
       uiModule.scrollHistory();
     };
@@ -3947,15 +3525,16 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
           break;
         }
         const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const parts = buffer.split('\n\n');
+        if (done && !buffer) break;
+        buffer += done ? decoder.decode() + '\n\n' : decoder.decode(value, { stream: true });
+        const parts = buffer.split(/\r?\n\r?\n/);
         buffer = parts.pop();
         for (const part of parts) {
-          const line = part.split('\n').find(l => l.startsWith('data: '));
+          const line = part.split('\n').find(l => l.startsWith('data:'));
           if (!line) continue;
-          const payload = line.slice(6);
+          const payload = line.slice(5).trim();
           if (payload === '[DONE]') {
+            complete = true;
             try { await reader.cancel(); } catch (_) {}
             break readLoop;
           }
@@ -3964,19 +3543,23 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
           // Resumed streams can carry `event: error`; without this the failure
           // was silently swallowed and the bubble just stopped. Only a bare
           // status is an error — a tool event may carry status: 404.
-          if (/(^|\n)event: error/.test(part)
+          if (json.type === 'error' || /(^|\n)event: error/.test(part)
               || (typeof json.status === 'number' && json.type === undefined && json.status >= 400)) {
             const _err = json.error;
             const errMsg = json.text
               || (_err && (_err.message || _err))
               || ('Error ' + (json.status || 'unknown'));
-            roundText += (roundText ? '\n\n' : '') + '*[Stream error: ' + errMsg + ']*';
-            renderDelta();
+            if (resumeThinking) { roundText += '</think>'; resumeThinking = false; }
+            resumeError = errMsg;
             try { await reader.cancel(); } catch (_) {}
             break readLoop;
           }
           if (json.delta) {
-            roundText += json.delta;
+            if (Boolean(json.thinking) !== resumeThinking) {
+              resumeThinking = Boolean(json.thinking);
+              roundText += resumeThinking ? '<think data-encoded>' : '</think>';
+            }
+            roundText += json.thinking ? markdownModule.encodeReasoning(json.delta) : json.delta;
             if (!docFenceOpened && (roundText.includes('```create_document\n') || roundText.includes('```document\n') || roundText.includes('```documen\n'))) {
               docFenceOpened = true;
               rich = true;
@@ -3991,6 +3574,14 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
             if (documentModule) documentModule.streamDocDelta(json.content || json.delta || '');
           } else if (json.type === 'metrics') {
             metricsData = json.data || metricsData;
+          } else if (json.type === 'subagent_spawned' || json.type === 'subagent_updated' || json.type === 'subagent_finished') {
+            if (json.session_id && json.session_id !== sessionId) continue;
+            rich = true;
+            renderAgentEvent(holder, json, {
+              onCancel: (id) => _agentControl(sessionId, id, 'cancel'),
+              onRetry: (id) => _agentControl(sessionId, id, 'retry'),
+              onInspect: (id) => agentsModule.openPanel(id),
+            });
           } else if (json.type === 'tool_start' || json.type === 'tool_output' ||
                      json.type === 'tool_progress' || json.type === 'agent_step' ||
                      json.type === 'web_sources' || json.type === 'rag_sources' ||
@@ -4001,7 +3592,7 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
         }
       }
     } catch (e) {
-      // Network drop or parse failure: fall through to the reload below.
+      resumeError = 'Connection interrupted.';
     }
 
     cleanup();
@@ -4010,6 +3601,15 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
 
     const onThisSession = sessionModule.getCurrentSessionId &&
                           sessionModule.getCurrentSessionId() === sessionId;
+
+    if (!complete && onThisSession) {
+      const target = previous && !roundText ? previous : holder;
+      if (target === previous) holder.remove();
+      else previous?.remove();
+      renderInterrupted(target, roundText || target.dataset.raw || '', resumeError || 'Connection interrupted.', sessionId);
+      return true;
+    }
+    previous?.remove();
 
     // Plain text reply: finalize in place. Replace the live bubble with a
     // canonical single message (markdown + footer actions + metrics) using the
@@ -5387,18 +4987,7 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
         }
       }
 
-      // Strip any thinking markup from the answer. A reasoning model may emit
-      // an inline <think>…</think> block, a bare </think> (no opener), or — when
-      // its reasoning came via reasoning_content — a stray leading <think> that
-      // never closes (so it would otherwise hide the whole answer). Peel all of
-      // those off so what's left is just the rewritten text.
-      const _stripThink = (t) => {
-        t = markdownModule.normalizeThinkingMarkup(t || '');
-        t = t.replace(/<(?:think(?:ing)?|thought)(?:\s+[^>]*)?>[\s\S]*?<\/(?:think(?:ing)?|thought)>/gi, '');   // complete blocks
-        if (/<\/(?:think(?:ing)?|thought)>/i.test(t)) t = t.replace(/^[\s\S]*?<\/(?:think(?:ing)?|thought)>/i, '');  // reasoning w/o opener
-        return t.replace(/<\/?(?:think(?:ing)?|thought)(?:\s+[^>]*)?>/gi, '').trim();        // any orphan tag
-      };
-      newText = _stripThink(newText);
+      newText = markdownModule.extractThinkingBlocks(newText).content;
 
       // Nothing left after stripping (or an empty stream) → real failure, not a
       // blank bubble.
@@ -5589,6 +5178,11 @@ import { wireArrowUpRecall, getLastUserMessageFromChatHistory } from './composer
   // "needs many clicks" bug.
   if (!window.__zephyrus_thread_click_bound) {
     document.body.addEventListener('click', async (e) => {
+      const receipt = e.target.closest('.agent-receipt');
+      if (receipt) {
+        agentsModule.openPanel(receipt.dataset.agentId || null);
+        return;
+      }
       const copy = e.target.closest('.agent-output-copy');
       if (copy) {
         const output = copy.closest('.agent-thread-node')?.querySelector('.agent-tool-output');

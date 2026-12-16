@@ -62,5 +62,6 @@ def test_toast_has_dismiss_button():
     assert "toast-close-btn" in ui
     assert "aria-label" in ui
     assert "Dismiss" in ui
-    assert ui.count("toast-close-btn") >= 2
+    assert "renderToast(msg, options);" in ui
+    assert "renderToast(msg, { duration: 6000 }, true);" in ui
 

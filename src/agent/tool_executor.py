@@ -9,6 +9,7 @@ import asyncio
 import json
 import logging
 import re
+import time
 from collections import Counter
 from dataclasses import dataclass, field
 from typing import Optional
@@ -54,6 +55,12 @@ class ToolExecutionContext:
     ody_doc_stream_create_mode: bool
     ody_doc_finetune_mode: bool
     execute_fn: object
+    model: Optional[str] = None
+    endpoint_url: Optional[str] = None
+    headers: Optional[dict] = None
+    fallbacks: Optional[list] = None
+    context_length: int = 0
+    incognito: bool = False
 
 
 async def execute_tool_blocks(
@@ -88,9 +95,12 @@ async def execute_tool_blocks(
             }
             logger.info("Tool blocked before start by policy: %s", block.tool_type)
         else:
-            yield (
-                sse({"type": "tool_start", "tool": block.tool_type, "command": cmd_display, "full_command": full_command, "round": ctx.round_num})
-            )
+            start = {"type": "tool_start", "tool": block.tool_type, "command": cmd_display,
+                     "full_command": full_command, "round": ctx.round_num}
+            if block.tool_type == "spawn_agent":
+                # Compare with created_at on the server clock, including remote desktops.
+                start["requested_at"] = time.time()
+            yield sse(start)
 
             # Streaming progress for long-running tools (bash, python).
             # The bash/python branches inside _direct_fallback emit
@@ -111,6 +121,12 @@ async def execute_tool_blocks(
                         owner=ctx.owner,
                         progress_cb=_push_progress,
                         workspace=ctx.workspace,
+                        model=ctx.model,
+                        endpoint_url=ctx.endpoint_url,
+                        headers=ctx.headers,
+                        fallbacks=ctx.fallbacks,
+                        context_length=ctx.context_length,
+                        incognito=ctx.incognito,
                     )
                 finally:
                     # Sentinel so the drainer knows to stop.
@@ -328,6 +344,13 @@ async def execute_tool_blocks(
 
         # Emit tool_output (include ui_event data if present)
         tool_output_data = {"type": "tool_output", "tool": block.tool_type, "command": cmd_display, "output": output_text, "exit_code": result.get("exit_code")}
+        if block.tool_type == "spawn_agent" and result.get("agents"):
+            # Keep only the display fields needed to reopen the right agent.
+            from src.subagents.state import RECEIPT_FIELDS
+            tool_output_data["agent_receipts"] = [
+                {key: agent.get(key) for key in RECEIPT_FIELDS}
+                for agent in result["agents"] if isinstance(agent, dict)
+            ]
         if is_doc_tool and "action" in result:
             tool_output_data.update({
                 "doc_id": result.get("doc_id"),
@@ -450,6 +473,8 @@ async def execute_tool_blocks(
             # error styling treat every tool the same way.
             "exit_code": _tool_event_exit_code(result),
         }
+        if "agent_receipts" in tool_output_data:
+            tool_event["agent_receipts"] = tool_output_data["agent_receipts"]
         if result.get("image_url"):
             for ik in ("image_url", "image_prompt", "image_model", "image_size", "image_quality"):
                 if result.get(ik):

@@ -26,7 +26,10 @@ export function initWorkbench({ getWorkspace, openWorkspaceBrowser }) {
   let lastSignature = '';
   let lastNodes = [];
   let returningToTool = false;
-  const nodes = () => [...history.querySelectorAll('.agent-thread-node')];
+  const nodes = () => [...history.querySelectorAll('.agent-thread-node')].flatMap(node => {
+    const agents = node.querySelectorAll('.agent-receipt');
+    return agents.length ? [...agents] : [node];
+  });
   const describe = node => ({
     name: node.querySelector('.agent-thread-tool')?.textContent.trim() || 'Tool',
     command: node.querySelector('.agent-thread-preview')?.textContent.trim()
@@ -39,9 +42,9 @@ export function initWorkbench({ getWorkspace, openWorkspaceBrowser }) {
     const all = nodes();
     const query = search.value.trim().toLowerCase();
     const visible = all.map(node => ({ node, ...describe(node) })).filter(item =>
-      (!errorsOnly.checked || item.status === 'Error')
+      (!errorsOnly.checked || ['Error', 'Failed', 'Interrupted', 'Timed out', 'Conflict'].includes(item.status))
       && `${item.name} ${item.command}`.toLowerCase().includes(query));
-    summary.textContent = `${visible.length} of ${all.length} tool calls`;
+    summary.textContent = `${visible.length} of ${all.length} activities`;
     // Avoid replacing focused rows for unrelated transcript/token updates.
     const signature = JSON.stringify(visible.map(({ name, command, status }) => [name, command, status]));
     if (signature === lastSignature && list.childElementCount
@@ -74,6 +77,16 @@ export function initWorkbench({ getWorkspace, openWorkspaceBrowser }) {
       row.addEventListener('click', () => {
         returningToTool = true;
         drawer.close();
+        if (node.matches('.agent-receipt')) {
+          node.focus({ preventScroll: true });
+          node.scrollIntoView({ block: 'center', behavior: 'instant' });
+          return;
+        }
+        if (node.classList.contains('step-folded')) {
+          let summary = node.previousElementSibling;
+          while (summary && !summary.classList.contains('step-summary')) summary = summary.previousElementSibling;
+          summary?.click();
+        }
         node.classList.add('open');
         const target = node.querySelector('.agent-thread-header') || node;
         target.setAttribute('tabindex', '0');
@@ -106,8 +119,8 @@ export function initWorkbench({ getWorkspace, openWorkspaceBrowser }) {
     if (folderHint) folderHint.textContent = path ? 'Project selected. Describe your task below.' : 'Give the agent a place to work';
     if (chatMode) workspaceButton.title = 'Switch to Agent mode to use a workspace';
     const all = nodes();
-    const running = all.filter(node => node.classList.contains('running')).length;
-    const errors = all.filter(node => node.classList.contains('error')).length;
+    const running = all.filter(node => node.dataset.state === 'running' || node.classList.contains('running')).length;
+    const errors = all.filter(node => ['failed', 'timed-out'].includes(node.dataset.state) || node.classList.contains('error')).length;
     const status = busy ? (running ? `Running ${running} tool${running === 1 ? '' : 's'}` : 'Working…') : 'Ready';
     if (state.textContent !== status) state.textContent = status;
     state.dataset.busy = String(busy);

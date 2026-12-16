@@ -1977,9 +1977,14 @@ async function loadMcpServers() {
   if (!list) return;  // MCP section not visible / not yet rendered
   try {
     const res = await fetch('/api/mcp/servers', { credentials: 'same-origin' });
+    if (!res.ok) throw new Error('MCP status unavailable');
     const servers = await res.json();
     if (!servers.length) { list.innerHTML = '<div class="admin-empty">No MCP servers configured</div>'; return; }
     list.innerHTML = servers.map(s => {
+      if (s.is_builtin) {
+        return `<div class="admin-user-row"><span class="admin-user-name">${esc(s.name)}</span>
+          <span class="admin-badge">${esc(s.status)} · ${s.tool_count} tools</span></div>`;
+      }
       const statusColor = s.needs_oauth ? '#e5a33a' : s.status === 'connected' ? 'var(--fg)' : s.status === 'error' ? 'var(--red)' : 'color-mix(in srgb, var(--fg) 50%, transparent)';
       const toolInfo = s.status === 'connected' ? `${s.enabled_tool_count}/${s.tool_count} tools enabled` : '';
       const statusText = s.needs_oauth ? 'Needs authorization' : s.status === 'connected' ? `Connected (${toolInfo})` : s.status === 'error' ? `Error: ${s.error || 'unknown'}` : 'Disconnected';
@@ -2663,7 +2668,7 @@ function initWebhookForm() {
 const featureLabels = {
   web_search: 'Web Search', deep_research: 'Deep Research',
   memory: 'Memory', document_editor: 'Document Editor', rag: 'RAG Knowledge Base', sensitive_filter: 'Sensitive Info Filter',
-  gallery: 'Gallery'
+  gallery: 'Gallery', subagents: 'Dynamic Subagents'
 };
 
 async function loadFeatures() {

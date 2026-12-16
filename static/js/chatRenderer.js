@@ -1,10 +1,11 @@
+import fileHandlerModule from './fileHandler.js';
 ﻿// static/js/chatRenderer.js
 // Extracted from chat.js — message rendering, sources, images, metrics
 
 import uiModule from './ui.js';
+import { restoreTeamMembers, delegatedTasks, taskStatus, taskSummary, agentDestination, updateDelegation, isTerminal } from './agentState.js';
 import markdownModule from './markdown.js';
 import { svgifyEmoji } from './markdown.js';
-import { addAITTSButton } from './tts-ai.js';
 import { providerLogo, providerLabel } from './providers.js';
 import settingsModule from './settings.js';
 import spinnerModule from './spinner.js';
@@ -84,6 +85,7 @@ function _makeActionBtn(className, title, text, handler) {
   btn.className = className;
   btn.type = 'button';
   btn.title = title;
+  btn.setAttribute('aria-label', title);
   btn.textContent = text;
   btn.addEventListener('click', handler);
   return btn;
@@ -972,7 +974,7 @@ function _mapOutsideFences(text, fn) {
       else if (p === fenceTok) { inFence = false; }
       continue;
     }
-    if (!inFence) parts[i] = fn(p);
+    if (!inFence) parts[i] = p.split(/(`+[^\n`]+`+)/).map((part, j) => j % 2 ? part : fn(part)).join('');
   }
   return parts.join('');
 }
@@ -981,21 +983,19 @@ function _mapOutsideFences(text, fn) {
  * Strip tool invocation blocks from text before rendering.
  */
 export function stripToolBlocks(text) {
-  let cleaned = text.replace(TOOL_CALL_RE, '');
-  if (EXEC_FENCE_RE) cleaned = cleaned.replace(EXEC_FENCE_RE, stripExecutedFence);
-  cleaned = cleaned.replace(DSML_TOOL_RE, '');
-  cleaned = cleaned.replace(DSML_INVOKE_RE, '');
-  cleaned = cleaned.replace(DSML_STRAY_RE, '');
-  cleaned = cleaned.replace(XML_TOOL_CALL_RE, '');
-  cleaned = cleaned.replace(XML_INVOKE_RE, '');
-  cleaned = cleaned.replace(RAW_OPENAI_TOOL_JSON_RE, '');
-  // These three match ordinary words / narration, so only run them on prose.
-  cleaned = _mapOutsideFences(cleaned, (seg) => seg
+  const source = EXEC_FENCE_RE ? text.replace(EXEC_FENCE_RE, stripExecutedFence) : text;
+  const cleaned = _mapOutsideFences(source, seg => seg
+    .replace(TOOL_CALL_RE, '')
+    .replace(DSML_TOOL_RE, '')
+    .replace(DSML_INVOKE_RE, '')
+    .replace(DSML_STRAY_RE, '')
+    .replace(XML_TOOL_CALL_RE, '')
+    .replace(XML_INVOKE_RE, '')
+    .replace(RAW_OPENAI_TOOL_JSON_RE, '')
     .replace(QWEN_ROLE_MARKER_RE, '')
     .replace(QWEN_BARE_MARKER_RE, '')
-    .replace(TOOL_NARRATION_RE, ''));
-  // Collapse blank runs in prose only — code fences keep their blank lines.
-  cleaned = _mapOutsideFences(cleaned, (seg) => seg.replace(/\n{3,}/g, '\n\n'));
+    .replace(TOOL_NARRATION_RE, '')
+    .replace(/\n{3,}/g, '\n\n'));
   return cleaned.trim();
 }
 
@@ -1004,13 +1004,17 @@ export function stripToolBlocks(text) {
  * displays it — tool blocks and <think> reasoning stripped. dataset.raw keeps
  * the full model output (chat.js even embeds the elapsed time into the
  * <think> tag for reload persistence), so copying it verbatim leaks the
- * thinking block (#3722). Falls back to the raw text when stripping leaves
- * nothing (e.g. turns interrupted mid-thinking).
+ * thinking block (#3722). Never fall back to hidden text.
  */
 export function copyMessageText(msgElement) {
-  const raw = msgElement.dataset.raw || msgElement.querySelector('.body')?.textContent || '';
-  const { content } = markdownModule.extractThinkingBlocks(stripToolBlocks(raw));
-  return content || raw;
+  if (msgElement.classList.contains('msg-user')) return msgElement.dataset.raw || msgElement.querySelector('.body')?.textContent || '';
+  const raw = msgElement.dataset.raw ?? msgElement.querySelector('.body')?.dataset.raw;
+  if (raw == null) {
+    const body = msgElement.querySelector('.body')?.cloneNode(true);
+    body?.querySelectorAll('.thinking-section, .chat-no-answer, button').forEach(el => el.remove());
+    return body?.textContent?.trim() || '';
+  }
+  return markdownModule.extractThinkingBlocks(stripToolBlocks(raw)).content;
 }
 
 /**
@@ -1083,6 +1087,141 @@ var TOOL_LABELS = {
   search_chats: 'Chats', manage_bg_jobs: 'Jobs', api_call: 'API',
 };
 
+// A collapsed step should never echo shell input, search terms or raw JSON.
+export function toolTarget(ev) {
+  if (!['read_file', 'write_file', 'edit_file', 'list_files'].includes(ev.tool)) return '';
+  let path = ev.diff?.file;
+  if (!path) {
+    try {
+      const input = typeof ev.command === 'string' ? JSON.parse(ev.command) : ev.command;
+      path = input?.path || input?.file_path || input?.directory;
+    } catch {
+      if (!/^\s*[\[{"']|[\r\n]/.test(ev.command)) path = ev.command;
+    }
+  }
+  return typeof path === 'string' ? path.trim().slice(-120) : '';
+}
+
+export function summarizeThread(thread) {
+  if (thread.querySelector('.step-summary')) return;
+  let run = [];
+  function fold() {
+    if (run.length < 3) return;
+    const rows = run;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'step-summary';
+    function expand(open) {
+      button.setAttribute('aria-expanded', String(open));
+      button.textContent = open ? 'Hide activity' : 'Show activity';
+      for (const row of rows) row.classList.toggle('step-folded', !open);
+    }
+    button.addEventListener('click', () => expand(button.getAttribute('aria-expanded') !== 'true'));
+    rows[0].before(button);
+    expand(false);
+  }
+  for (const row of Array.from(thread.children)) {
+    if (row.matches('.agent-thread-node:not(.running,.open,.error,:focus-within)') &&
+        row.querySelector('.agent-thread-status')?.textContent === 'Finished' &&
+        !row.querySelector('details,img,.agent-receipt,[aria-expanded="true"]') &&
+        !row.dataset.keepVisible) {
+      run.push(row);
+    } else {
+      fold();
+      run = [];
+    }
+  }
+  fold();
+}
+
+// Keep the team discoverable even after many subsequent tool calls.
+export function linkAgentTeam(answer, threads) {
+  const groups = [...threads].flatMap(thread => [...thread.querySelectorAll('.agent-receipts')]);
+  if (!groups.length || answer.querySelector('.team-link')) return;
+  const members = groups.flatMap(group => [...group.querySelectorAll('.agent-receipt .agent-thread-tool')]);
+  if (!members.length) return;
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'team-link';
+  button.textContent = (members.length > 1 ? 'View agent team' : 'View agent') + ' \u00b7 ' +
+    members.map(member => member.textContent).join(', ');
+  // Status refreshes replace the receipt markup. Keep the stable tool node.
+  const teamNode = groups[0].closest('.agent-thread-node');
+  button.onclick = () => {
+    const group = teamNode?.querySelector('.agent-receipts');
+    if (!group?.isConnected) return;
+    uiModule.setAutoScroll(false);
+    group.querySelector('.agent-receipt')?.focus({ preventScroll: true });
+    group.scrollIntoView({ block: 'center', behavior: 'instant' });
+  };
+  answer.querySelector('.body')?.before(button);
+}
+
+function decorateAnswer(wrap) {
+  if (!wrap.classList.contains('msg-ai') || wrap.querySelector('.answer-jump')) return;
+  const body = wrap.querySelector('.body');
+  if (!body || body.textContent.length < 900) return;
+  const headings = [...body.querySelectorAll('h1,h2,h3,h4')].filter(h =>
+    h.textContent.trim() && !h.closest('details,.thinking-section,pre,.agent-thread'));
+  if (headings.length < 3) return;
+  const menu = document.createElement('select');
+  menu.className = 'answer-jump';
+  menu.setAttribute('aria-label', 'Jump to section');
+  menu.add(new Option('Jump to section', ''));
+  headings.forEach((h, i) => menu.add(new Option(h.textContent.trim().slice(0, 100), String(i))));
+  menu.onchange = () => {
+    const heading = headings[menu.selectedIndex - 1];
+    if (!heading) return;
+    menu.selectedIndex = 0;
+    uiModule.setAutoScroll(false);
+    heading.tabIndex = -1;
+    heading.focus({ preventScroll: true });
+    heading.scrollIntoView({ block: 'start', behavior: 'instant' });
+  };
+  body.before(menu);
+}
+
+export function showRecovery(wrap, notice, reconnect = null) {
+  if (!wrap) return;
+  wrap.classList.remove('streaming');
+  wrap.querySelector('.chat-recovery')?.remove();
+  const bar = document.createElement('div');
+  bar.className = 'chat-recovery';
+  const label = document.createElement('span');
+  label.setAttribute('role', 'status');
+  label.textContent = notice;
+  bar.appendChild(label);
+  function action(name, handler) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = name;
+    button.onclick = handler;
+    bar.appendChild(button);
+  }
+  const partial = copyMessageText(wrap);
+  if (reconnect) action('Reconnect', reconnect);
+  else {
+    let user = wrap.previousElementSibling;
+    while (user && !user.classList.contains('msg-user')) user = user.previousElementSibling;
+    const prompt = user?.dataset.raw;
+    const draft = text => {
+      const input = document.getElementById('message');
+      if (!input || input.disabled || input.value.trim() || fileHandlerModule.getPendingCount()) {
+        uiModule.showToast('Finish your current draft first.');
+        return;
+      }
+      input.value = text;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.focus();
+    };
+    if (partial) action('Continue', () => draft('Continue from where the answer stopped. The last part was:\n\n' + partial.slice(-500)));
+    if (prompt) action('Edit and retry', () => draft(prompt));
+  }
+  if (partial && !wrap.querySelector('.msg-footer')) action('Copy', () => uiModule.copyToClipboard(partial));
+  wrap.appendChild(bar);
+  return bar;
+}
+
 function toolLabel(name) {
   var key = String(name || '').toLowerCase();
   if (TOOL_LABELS[key]) return TOOL_LABELS[key];
@@ -1106,6 +1245,29 @@ export function buildToolNodeInnerHtml(ev) {
   var esc = uiModule.esc;
   ev = ev || {};
   var ok = (ev.exit_code === 0 || ev.exit_code == null);
+
+  if (ev.tool === 'spawn_agent') {
+    const tasks = delegatedTasks(ev);
+    const rows = tasks.map(agent => {
+      const id = /^a[0-9]+$/.test(agent.agent_id) ? agent.agent_id : '';
+      const role = agent.role && !agent.name.toLowerCase().includes(agent.role.toLowerCase())
+        ? `<span class="agent-receipt-role">${esc(agent.role)}</span>` : '';
+      const duplicate = tasks.some(other => other !== agent && other.name === agent.name);
+      const name = duplicate && id ? agent.name + ' #' + id : agent.name;
+      const action = id ? agentDestination(agent).label : 'Open agents';
+      const status = taskStatus(agent);
+      return `<button type="button" class="agent-receipt" data-agent-id="${id}" data-state="${status.toLowerCase().replace(/[^a-z]/g, '-')}">
+        <span class="agent-receipt-head"><span class="agent-thread-tool">${esc(name)}</span>${role}
+          <span class="agent-thread-status">${esc(status)}</span></span>
+        <span class="agent-thread-preview">${esc(agent.task)}</span>
+        <span class="agent-receipt-action">${action} &#8250;</span>
+      </button>`;
+    }).join('');
+    const error = !ok && ev.output ? `<div class="agent-task-error">${esc(ev.output)}</div>` : '';
+    const summary = tasks.length > 1
+      ? `<div class="agent-batch" role="status">${tasks.length} agents &middot; ${esc(taskSummary(tasks))}</div>` : '';
+    return `<div class="agent-receipts">${summary}${rows}${error}</div>`;
+  }
 
   var outHtml = '';
   if (ev.output && ev.output.trim()) {
@@ -1147,18 +1309,8 @@ export function buildToolNodeInnerHtml(ev) {
   // Hide the raw JSON command when a diff says it better.
   var cmdHtml = (ev.command && !(ev.diff && ev.diff.text)) ? `<div class="agent-tool-label">${['bash', 'python'].includes(ev.tool) ? 'Command' : 'Input'}</div><pre class="agent-thread-cmd">${esc(ev.command)}</pre>` : '';
 
-  var preview = '';
-  if (ev.command) {
-    var firstLine = String(ev.command).split('\n')[0].trim();
-    if (['read_file', 'write_file', 'edit_file'].includes(ev.tool)) {
-      try {
-        const input = JSON.parse(ev.command);
-        const path = input?.path || input?.file_path;
-        if (typeof path === 'string') firstLine = path;
-      } catch (_) { /* Plain-text file commands already start with the path. */ }
-    }
-    if (firstLine) preview = `<span class="agent-thread-preview">${esc(firstLine)}</span>`;
-  }
+  const target = toolTarget(ev);
+  const preview = target ? `<span class="agent-thread-preview">${esc(target)}</span>` : '';
   var exitHtml = (typeof ev.exit_code === 'number' && ev.exit_code !== 0)
     ? `<span class="agent-thread-exit">exit ${ev.exit_code}</span>` : '';
 
@@ -1203,6 +1355,66 @@ export function buildFindingsBox(findings, expanded) {
     + '<div class="sources-content' + expandedClass + '" id="' + id + '">'
     + '<div class="sources-content-inner">' + lines + '</div>'
     + '</div></div>';
+}
+
+// One request per chat, including when multiple background batches are active.
+// The panel and chat use the same server records when stream events are delayed.
+const agentWatches = new Map();
+export function watchDelegation(node, event, sid) {
+  if (!sid || event.tool !== 'spawn_agent') return;
+  const live = event.type === 'tool_start';
+  const tasks = delegatedTasks(event);
+  if (!tasks.some(t => !isTerminal(t.status) && (live || t.agent_id || (t.status === 'submitted' && t.task)))) return;
+  const request = { ...event, agent_receipts: tasks };
+  node.agentRequest = request;
+  let watch = agentWatches.get(sid);
+  if (!watch) {
+    watch = new Map();
+    agentWatches.set(sid, watch);
+    setTimeout(() => refreshDelegations(sid, watch), 350);
+  }
+  watch.set(node, { request, since: live ? (event.requested_at ?? Date.now() / 1000 - 2) : Infinity });
+}
+
+async function refreshDelegations(sid, watch) {
+  const current = () => window.sessionModule?.getCurrentSessionId() === sid;
+  const valid = (node, entry) => current() && node.isConnected && node.agentRequest === entry.request;
+  for (const [node, entry] of watch) if (!valid(node, entry)) watch.delete(node);
+  if (!watch.size) { agentWatches.delete(sid); return; }
+  try {
+    const pending = [...watch];
+    const response = await fetch('/api/chat/' + encodeURIComponent(sid) + '/agents?compact=true', { signal: AbortSignal.timeout(10000) });
+    if (!response.ok) {
+      if ([401, 403, 404].includes(response.status)) watch.clear();
+      return;
+    }
+    const { agents } = await response.json();
+    for (const [node, entry] of pending) {
+      if (!valid(node, entry)) continue;
+      const tasks = entry.request.agent_receipts;
+      const before = tasks.map(t => [t.agent_id, taskStatus(t)]);
+      if (entry.since === Infinity) restoreTeamMembers(tasks, agents);
+      for (const agent of agents) {
+        const known = tasks.find(t => t.agent_id === agent.agent_id);
+        if (!known && !(agent.created_at >= entry.since)) continue;
+        if (known && isTerminal(known.status) && !isTerminal(agent.status)) continue;
+        updateDelegation(tasks, agent);
+      }
+      if (tasks.some((t, i) => t.agent_id !== before[i][0] || taskStatus(t) !== before[i][1])) {
+        const focused = [...node.querySelectorAll('.agent-receipt')].indexOf(document.activeElement);
+        node.innerHTML = buildToolNodeInnerHtml(entry.request);
+        node.querySelectorAll('.agent-receipt')[focused]?.focus({ preventScroll: true });
+      }
+      if (tasks.every(t => isTerminal(t.status)) ||
+          (entry.since === Infinity && !tasks.some(t => !isTerminal(t.status) && agents.some(a => a.agent_id === t.agent_id)))) {
+        watch.delete(node);
+      }
+    }
+  } catch { /* A transient network error can recover on the next refresh. */ }
+  finally {
+    if (watch.size) setTimeout(() => refreshDelegations(sid, watch), 1500);
+    else agentWatches.delete(sid);
+  }
 }
 
 /** Append report button + continue research prompt. */
@@ -1607,7 +1819,7 @@ export function hideWelcomeScreen() {
   // Update send button — switches from muted arrow to + Chat
   if (window._updateSendBtnIcon) setTimeout(window._updateSendBtnIcon, 50);
   const ib = document.getElementById('incognito-btn');
-  if (ib) ib.style.display = ib.classList.contains('active') ? '' : 'none';
+  if (ib) ib.style.display = 'none';
 }
 
 export function showWelcomeScreen() {
@@ -1637,20 +1849,6 @@ export function showWelcomeScreen() {
   }
 }
 
-// ── Dynamic action buttons (show 3 most recent, rest under ···) ──
-const _ACTION_RECENTS_KEY = 'zephyrus-msg-actions-recent';
-const _MAX_VISIBLE = 2;
-
-function _getRecentActions() {
-  try { return JSON.parse(localStorage.getItem(_ACTION_RECENTS_KEY) || '[]'); } catch { return []; }
-}
-function _trackAction(id) {
-  let recent = _getRecentActions().filter(x => x !== id);
-  recent.unshift(id);
-  if (recent.length > 10) recent.length = 10;
-  localStorage.setItem(_ACTION_RECENTS_KEY, JSON.stringify(recent));
-}
-
 // Body-portaled menus must sit above every open tool window and dock chip.
 // The codebase-wide convention (notes, tasks, gallery, …) is topPortalZ();
 // the CSS fallback (z-index:100) loses that contest, leaving the menu
@@ -1663,6 +1861,7 @@ function _raiseToPortal(menu) {
  * Create a footer row for an AI message with timestamp and action buttons.
  */
 export function createMsgFooter(msgElement) {
+  decorateAnswer(msgElement);
   const footer = document.createElement('div');
   footer.className = 'msg-footer';
 
@@ -1674,6 +1873,7 @@ export function createMsgFooter(msgElement) {
     { id: 'copy', icon: COPY_ICON, title: 'Copy message', cls: 'footer-copy-btn', html: true, handler(e) {
       e.stopPropagation();
       const btn = e.currentTarget;
+      if (!copyMessageText(msgElement)) { uiModule.showToast('No answer to copy yet'); return; }
       uiModule.copyToClipboard(copyMessageText(msgElement));
       btn.innerHTML = CHECK_ICON;
       setTimeout(() => { btn.innerHTML = COPY_ICON; }, 1500);
@@ -1704,27 +1904,13 @@ export function createMsgFooter(msgElement) {
     }},
   ];
 
-  // Filter out unavailable actions (e.g. TTS when not enabled)
-  const availableActions = allActions.filter(a => !a.available || a.available());
-
-  // Determine which 3 to show: use recent order, fallback to defaults
-  const recent = _getRecentActions();
-  const defaults = ['copy', 'delete', 'fork'];
-  const order = recent.length > 0 ? recent : defaults;
-  const sorted = [...availableActions].sort((a, b) => {
-    const ai = order.indexOf(a.id), bi = order.indexOf(b.id);
-    if (ai >= 0 && bi >= 0) return ai - bi;
-    if (ai >= 0) return -1;
-    if (bi >= 0) return 1;
-    return 0;
-  });
-  const visible = sorted.slice(0, _MAX_VISIBLE);
-  const overflow = sorted.slice(_MAX_VISIBLE);
+  // Keep muscle memory stable. Destructive actions always require the menu.
+  const visible = allActions.filter(a => a.id === 'copy' || a.id === 'regen');
+  const overflow = allActions.filter(a => !visible.includes(a));
 
   // Render visible buttons
   function _addBtn(action, container) {
     const btn = _makeActionBtn(action.cls, action.title, action.html ? '' : action.icon, (e) => {
-      _trackAction(action.id);
       action.handler(e);
     });
     if (action.html) btn.innerHTML = action.icon;
@@ -1740,6 +1926,7 @@ export function createMsgFooter(msgElement) {
     moreBtn.className = 'msg-action-btn msg-more-btn';
     moreBtn.type = 'button';
     moreBtn.title = 'More actions';
+    moreBtn.setAttribute('aria-label', moreBtn.title);
     moreBtn.innerHTML = MORE_ICON;
     moreBtn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -1762,7 +1949,6 @@ export function createMsgFooter(msgElement) {
         item.innerHTML = `<span class="overflow-icon">${a.icon}</span> ${a.title}`;
         item.addEventListener('click', (ev) => {
           ev.stopPropagation();
-          _trackAction(a.id);
           closeMenu();
           a.handler(ev);
         });
@@ -1798,7 +1984,8 @@ export function createMsgFooter(msgElement) {
     if (pinnedCount) parts.push(`${pinnedCount} pinned`);
     if (recalledCount) parts.push(`${recalledCount} recalled`);
     pill.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:3px"><path d="M12 2a7 7 0 0 1 7 7c0 2.5-1.3 4.8-3.5 6-.3.2-.5.5-.5.9V18h-6v-2.1c0-.4-.2-.7-.5-.9C6.3 13.8 5 11.5 5 9a7 7 0 0 1 7-7z"/><path d="M9 18h6v1a3 3 0 0 1-6 0v-1z"/><path d="M12 2v7"/><path d="M8.5 6.5L12 9l3.5-2.5"/></svg><span class="memory-used-pill-text">${parts.join(', ')}</span>`;
-    pill.title = mems.map(m => `[${m.type}] ${m.text}`).join('\n');
+    pill.title = 'Show memories used for this answer';
+    pill.setAttribute('aria-label', pill.title + ' (' + parts.join(', ') + ')');
 
     pill.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -1864,18 +2051,6 @@ export function createMsgFooter(msgElement) {
 /**
  * Create a footer row for a user message with action buttons (same system as AI footer).
  */
-const _USER_ACTION_RECENTS_KEY = 'zephyrus-user-actions-recent';
-
-function _getUserRecentActions() {
-  try { return JSON.parse(localStorage.getItem(_USER_ACTION_RECENTS_KEY) || '[]'); } catch { return []; }
-}
-function _trackUserAction(id) {
-  let recent = _getUserRecentActions().filter(x => x !== id);
-  recent.unshift(id);
-  if (recent.length > 10) recent.length = 10;
-  localStorage.setItem(_USER_ACTION_RECENTS_KEY, JSON.stringify(recent));
-}
-
 export function createUserMsgFooter(msgElement) {
   const footer = document.createElement('div');
   footer.className = 'msg-footer';
@@ -1905,22 +2080,11 @@ export function createUserMsgFooter(msgElement) {
     }},
   ];
 
-  const recent = _getUserRecentActions();
-  const defaults = ['edit', 'delete', 'copy'];
-  const order = recent.length > 0 ? recent : defaults;
-  const sorted = [...allActions].sort((a, b) => {
-    const ai = order.indexOf(a.id), bi = order.indexOf(b.id);
-    if (ai >= 0 && bi >= 0) return ai - bi;
-    if (ai >= 0) return -1;
-    if (bi >= 0) return 1;
-    return 0;
-  });
-  const visible = sorted.slice(0, _MAX_VISIBLE);
-  const overflow = sorted.slice(_MAX_VISIBLE);
+  const visible = allActions.filter(a => a.id === 'edit' || a.id === 'copy');
+  const overflow = allActions.filter(a => !visible.includes(a));
 
   visible.forEach(a => {
     const btn = _makeActionBtn(a.cls, a.title, a.html ? '' : a.icon, (ev) => {
-      _trackUserAction(a.id);
       a.handler(ev);
     });
     if (a.html) btn.innerHTML = a.icon;
@@ -1933,6 +2097,7 @@ export function createUserMsgFooter(msgElement) {
     moreBtn.className = 'msg-action-btn msg-more-btn';
     moreBtn.type = 'button';
     moreBtn.title = 'More actions';
+    moreBtn.setAttribute('aria-label', moreBtn.title);
     moreBtn.innerHTML = MORE_ICON;
     moreBtn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -1953,7 +2118,6 @@ export function createUserMsgFooter(msgElement) {
         item.innerHTML = `<span class="overflow-icon">${a.icon}</span> ${a.title}`;
         item.addEventListener('click', (ev) => {
           ev.stopPropagation();
-          _trackUserAction(a.id);
           closeMenu();
           a.handler(ev);
         });
@@ -1984,7 +2148,8 @@ export function displayMetrics(messageElement, metrics) {
     .querySelectorAll('.response-metrics, .metrics-divider, .ctx-divider, .ctx-ring')
     .forEach((el) => el.remove());
 
-  const metricsContainer = document.createElement('span');
+  const metricsContainer = document.createElement('button');
+  metricsContainer.type = 'button';
   metricsContainer.className = 'response-metrics';
 
   const responseTime = metrics.response_time;
@@ -2012,20 +2177,9 @@ export function displayMetrics(messageElement, metrics) {
     }
   }
 
-  // Keep token counts in the Message Stats popup; the footer should stay slim.
-  const costStr0 = cost !== null ? `$${cost < 0.01 ? cost.toFixed(4) : cost.toFixed(3)}` : null;
-  const hasTps = tps != null && tps !== 'undefined';
-  const metricsLabel = hasTps
-    ? `${tps} tok/s`
-    : costStr0
-      ? costStr0
-      : responseTime != null
-        ? `${responseTime}s`
-        : '';
-  if (!metricsLabel) return;
-  metricsContainer.textContent = metricsLabel;
-  metricsContainer.style.cursor = 'pointer';
-  metricsContainer.title = 'Click for details';
+  metricsContainer.textContent = 'Details';
+  metricsContainer.title = 'View response time, tokens and cost';
+  metricsContainer.setAttribute('aria-label', 'Message details');
   const metricsDivider = document.createElement('span');
   metricsDivider.className = 'metrics-divider';
   // Middot, not pipe. The footer row mixed this pipe with the middot the
@@ -2115,7 +2269,9 @@ export function displayMetrics(messageElement, metrics) {
     const circ = 2 * Math.PI * r;
     const fill = circ * (ctxPct / 100);
     const ctxColor = ctxPct >= 85 ? 'var(--red, #e06c75)' : ctxPct >= 70 ? '#ff9900' : 'var(--green, #98c379)';
-    ctxRing = document.createElement('span');
+    ctxRing = document.createElement('button');
+    ctxRing.type = 'button';
+    ctxRing.setAttribute('aria-label', ctxPct + '% of context used. View details');
     ctxRing.className = 'ctx-ring';
     ctxRing.title = `${ctxPct}% context used — click for details`;
     ctxRing.style.cursor = 'pointer';
@@ -2125,7 +2281,7 @@ export function displayMetrics(messageElement, metrics) {
       <circle cx="7" cy="7" r="${r}" fill="none" stroke="var(--ctx-stroke)" stroke-width="${stroke}"
         stroke-dasharray="${fill} ${circ - fill}" stroke-dashoffset="${circ * 0.25}"
         stroke-linecap="round" transform="rotate(-90 7 7)"/>
-    </svg><span class="ctx-ring-pct">${Math.round(ctxPct)}%</span>`;
+    </svg><span class="ctx-ring-pct">${ctxPct < 1 ? '&lt;1' : Math.round(ctxPct)}%</span>`;
 
     ctxRing.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -2477,6 +2633,7 @@ export function addMessage(role, content, modelName, metadata) {
 
       const maxRound = Math.max(...Object.keys(toolsByRound).map(Number), roundTexts.length);
 
+      const turnThreads = new Set();
       for (let r = 0; r < maxRound; r++) {
         const roundNum = r + 1;
         const txt = resolveDocumentPlaceholderLinks((roundTexts[r] || '').trim(), metadata);
@@ -2547,13 +2704,16 @@ export function addMessage(role, content, modelName, metadata) {
             // needs to see, not something to click for.
             node.className = 'agent-thread-node' + (ok ? '' : ' error open');
             // Canonical tool/diff renderer (also used by the live stream).
+            if (ev.ask_user || ev.diff || ev.image_url || ['write_file', 'edit_file', 'spawn_agent'].includes(ev.tool)) node.dataset.keepVisible = '1';
             node.innerHTML = buildToolNodeInnerHtml(ev);
+            if (ev.tool === 'spawn_agent') watchDelegation(node, ev, window.sessionModule?.getCurrentSessionId());
             // Click handling is delegated globally \u2014 see chat.js init.
             threadWrap.appendChild(node);
           }
           // Check if next round has text — extend line down to connect
           const nextTxt = (roundTexts[r + 1] || '').trim();
           if (nextTxt) threadWrap.classList.add('has-bottom');
+          turnThreads.add(threadWrap);
           lastWrap = threadWrap;
 
           for (const ev of roundTools) {
@@ -2564,13 +2724,16 @@ export function addMessage(role, content, modelName, metadata) {
         }
       }
 
+      for (const thread of turnThreads) summarizeThread(thread);
       const firstWrap = lastMsgAi || lastWrap;
       if (firstWrap && firstWrap.classList.contains('msg-ai')) {
         if (metadata?.memories_used?.length) firstWrap._memoriesUsed = metadata.memories_used;
+        if (turnThreads.size && firstWrap === lastWrap) linkAgentTeam(firstWrap, turnThreads);
         firstWrap.appendChild(createMsgFooter(firstWrap));
         if (metadata) displayMetrics(firstWrap, metadata);
       }
 
+      if (metadata?.stopped && lastWrap) showRecovery(lastWrap, 'Response stopped.');
       if (window.hljs) {
         box.querySelectorAll('pre code:not(.hljs)').forEach(b => window.hljs.highlightElement(b));
       }
@@ -2650,7 +2813,7 @@ export function addMessage(role, content, modelName, metadata) {
     const b = document.createElement('div');
     b.className = 'body';
 
-    let text = markdownModule.squashOutsideCode(stripToolBlocks(textRaw || ''));
+    let text = markdownModule.squashOutsideCode(role === 'assistant' ? stripToolBlocks(textRaw || '') : textRaw || '');
     if (role === 'assistant') {
       text = resolveDocumentPlaceholderLinks(text, metadata);
     }
@@ -2699,14 +2862,15 @@ export function addMessage(role, content, modelName, metadata) {
     // If thinking is stored in metadata (not in text), reconstruct the full display
     if (role === 'assistant' && metadata?.thinking) {
       const thinkTime = metadata.thinking_time || null;
-      const thinkHtml = markdownModule.processWithThinking(
-        '<think' + (thinkTime ? ` time="${thinkTime}"` : '') + '>' + metadata.thinking + '</think>\n\n' + text
-      );
-      b.innerHTML = sourcesPrefix + thinkHtml + findingsSuffix;
-	    } else {
-	      b.innerHTML = sourcesPrefix + markdownModule.processWithThinking(text) + findingsSuffix;
-	    }
-	    b.dataset.raw = text;
+      b.innerHTML = sourcesPrefix + markdownModule.createThinkingSection(metadata.thinking, 0, thinkTime)
+        + markdownModule.processWithThinking(text) + findingsSuffix;
+    } else {
+      b.innerHTML = sourcesPrefix + (role === 'assistant' ? markdownModule.processWithThinking(text) : markdownModule.mdToHtml(text)) + findingsSuffix;
+    }
+    if (role === 'assistant' && b.querySelector('.thinking-section') && !markdownModule.extractThinkingBlocks(text).content && !sourcesPrefix && !findingsSuffix) {
+      b.insertAdjacentHTML('beforeend', markdownModule.noAnswerNotice);
+    }
+    b.dataset.raw = text;
 
     // The vision/OCR caption is stripped from the displayed text above (so the
     // bubble doesn't show the raw model output) but no longer rendered as an
@@ -2747,44 +2911,6 @@ export function addMessage(role, content, modelName, metadata) {
 
     wrap.appendChild(r);
     wrap.appendChild(b);
-
-    // Add stopped indicator + continue button for messages that were stopped by user
-    if (role === 'assistant' && metadata?.stopped) {
-      const stoppedIndicator = document.createElement('div');
-      stoppedIndicator.className = 'stopped-indicator';
-      const stoppedLabel = document.createElement('span');
-      // Differentiate between "stopped mid-stream" (had content, can continue)
-      // and "cancelled before any content" — the latter has no Continue affordance.
-      stoppedLabel.textContent = metadata.cancelled
-        ? '[Cancelled by user]'
-        : '[Message interrupted]';
-      stoppedIndicator.appendChild(stoppedLabel);
-      // Continue button only makes sense when there's partial content to
-      // resume from \u2014 skip it for fully-cancelled (empty) turns.
-      if (!metadata.cancelled) {
-        const continueBtn = document.createElement('button');
-        continueBtn.className = 'continue-btn';
-        continueBtn.title = 'Continue';
-        continueBtn.textContent = '\u25B8';
-        continueBtn.addEventListener('click', () => {
-          stoppedIndicator.remove();
-          if (window.chatModule) {
-            window.chatModule.setHideUserBubble();
-            window.chatModule.setPendingContinue(wrap);
-            const rawText = wrap.dataset.raw || wrap.querySelector('.body')?.textContent || '';
-            const cutoff = rawText;
-            const msgInput = document.getElementById('message');
-            if (msgInput) {
-              msgInput.value = 'Your previous response was interrupted. It ended with:\n\n' + cutoff.slice(-500) + '\n\nDo NOT repeat what you already said. Continue exactly from where you were cut off.';
-              const sb = document.querySelector('.send-btn');
-              if (sb) sb.click();
-            }
-          }
-        });
-        stoppedIndicator.appendChild(continueBtn);
-      }
-      b.appendChild(stoppedIndicator);
-    }
 
     if (metadata?.edited) {
       const editedIndicator = document.createElement('div');
@@ -2908,6 +3034,9 @@ export function addMessage(role, content, modelName, metadata) {
     }
 
     box.appendChild(wrap);
+    if (role === 'assistant' && metadata?.stopped) {
+      showRecovery(wrap, metadata.cancelled ? 'Response cancelled.' : 'Response stopped.');
+    }
     if (role === 'assistant' && markdownModule.renderMermaid) {
       markdownModule.renderMermaid(wrap);
     }
@@ -2936,7 +3065,7 @@ const chatRenderer = {
   updateSessionCostUI,
   roleTimestamp,
   stripToolBlocks,
-  copyMessageText,
+  copyMessageText, toolTarget, summarizeThread, showRecovery, linkAgentTeam,
   safeToolScreenshotSrc,
   safeDisplayImageSrc,
   removeAskUserCards,
@@ -2944,6 +3073,7 @@ const chatRenderer = {
   buildSourcesBox,
   buildRagSourcesBox,
   buildToolNodeInnerHtml,
+  watchDelegation,
   capChatHistoryDom,
   buildFindingsBox,
   appendReportButton,

@@ -267,7 +267,7 @@ async function showModelSelector() {
 
     const desc = document.createElement('p');
     desc.style.cssText = 'color:color-mix(in srgb, var(--fg) 55%, transparent);font-size:0.85em;margin:0 0 12px;';
-    desc.textContent = 'Select models to compare side-by-side. Send the same prompt to all.';
+    desc.textContent = 'Choose models to compare their answers to one prompt.';
     body.appendChild(desc);
 
     // Options row
@@ -1279,7 +1279,7 @@ async function showModelSelector() {
       state._cachedModels = fetched;
       _modelsLoaded = true;
       if (models.length < 1) {
-        listContainer.innerHTML = '<div style="color:var(--color-error);font-size:0.85em;padding:12px 0;text-align:center;">No models available</div>';
+        listContainer.innerHTML = '<div class="tool-empty" role="status"><strong>No models available</strong><span>Connect a model endpoint or launch a model in Cookbook.</span></div>';
         return;
       }
       // Validate saved selections against available models

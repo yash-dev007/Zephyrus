@@ -7,7 +7,7 @@
 //   - Other static assets (images/fonts/libs): cache-first with bg refresh.
 //   - API / non-GET: never cached.
 // Bump CACHE_NAME whenever the precache list or SW logic changes.
-const CACHE_NAME = 'zephyrus-v367';
+const CACHE_NAME = 'zephyrus-v372';
 
 // Core shell precached on install so repeat opens are instant without any
 // network wait. Keep this list in sync with the <script type="module"> tags
@@ -17,6 +17,7 @@ const PRECACHE = [
   '/static/style.css',
   '/static/workbench.css',
   '/static/design-v1.css',
+  '/static/tool-windows.css',
   '/static/loader.css',
   '/static/js/loadingIndicator.js',
   '/static/js/workbench.js',
@@ -28,15 +29,15 @@ const PRECACHE = [
   '/static/js/sessions.js',
   '/static/js/memory.js',
   '/static/js/skills.js',
+  '/static/js/skillForm.js',
+  '/static/js/skillDuplicates.js',
   '/static/js/tourHints.js',
   '/static/js/fileHandler.js',
-  '/static/js/voiceRecorder.js',
   '/static/js/models.js',
   '/static/js/rag.js',
   '/static/js/presets.js',
   '/static/js/search.js',
   '/static/js/spinner.js',
-  '/static/js/tts-ai.js',
   '/static/js/document.js',
   '/static/js/gallery.js',
   '/static/js/chatRenderer.js',
@@ -54,6 +55,7 @@ const PRECACHE = [
   '/static/js/init.js',
   '/static/js/slashCommands.js',
   '/static/js/slashAutocomplete.js',
+  '/static/js/composerPopup.js',
   '/static/js/skillPicker.js',
   '/static/js/notes.js',
   '/static/js/tasks.js',
@@ -70,6 +72,7 @@ const PRECACHE = [
   '/static/icons/icon-512.png',
   '/static/icons/icon-maskable-512.png',
   '/static/icons/Zephyrus-Logo.png',
+  '/static/fonts/Bubbledot.woff2',
 ];
 
 self.addEventListener('install', (e) => {

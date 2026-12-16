@@ -7,7 +7,7 @@ import { IS_MAC, isAltGrEvent } from './platform.js';
 const _defaultKeybinds = {
   search: 'ctrl+k', toggle_sidebar: 'ctrl+alt+b', new_session: 'ctrl+alt+n',
   fav_session: 'ctrl+alt+f', delete_session: 'ctrl+alt+d',
-  cancel: 'escape', tts: 'alt+shift+t',
+  cancel: 'escape',
   incognito: 'ctrl+alt+i', settings: 'ctrl+,', focus_input: 'ctrl+/',
   // Open-tool shortcuts (Calendar bound by default; rest unbound).
   open_calendar: 'ctrl+alt+c', open_compare: '', open_cookbook: '',
@@ -177,18 +177,6 @@ export function initKeyboardShortcuts(modules) {
         if (sb) sb.classList.remove('hidden');
       }
       if (typeof syncRailSide === 'function') syncRailSide();
-      return;
-    }
-    if (_matchesCombo(e, kb.tts)) {
-      e.preventDefault();
-      var mgr = window.aiTTSManager;
-      if (!mgr || !mgr.available) return;
-      if (mgr.isPlaying || mgr._processing) { mgr.stop(); return; }
-      var allAI = document.querySelectorAll('#chat-history .msg-ai');
-      for (var i = allAI.length - 1; i >= 0; i--) {
-        var ttsBtn = allAI[i].querySelector('.ai-tts-button');
-        if (ttsBtn) { ttsBtn.click(); return; }
-      }
       return;
     }
     if (_matchesCombo(e, kb.fav_session)) {

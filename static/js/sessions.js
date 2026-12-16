@@ -1,7 +1,8 @@
 ﻿// Session Management Functions
 // This module handles all session-related operations
 
-import Storage, { KEYS } from './storage.js';
+import Storage from './storage.js';
+import { getWorkspace } from './workspace.js';
 import { discardPrivatePlan, markPrivatePlan, setPlanMode } from './planState.js';
 import uiModule, { autoResize, styledPrompt } from './ui.js';
 import chatRenderer from './chatRenderer.js';
@@ -1024,7 +1025,7 @@ function _workspaceLabel(path) {
 }
 
 function _currentWorkspace() {
-  return _normalizeWorkspace(Storage.get(KEYS.WORKSPACE, ''));
+  return _normalizeWorkspace(getWorkspace());
 }
 
 function _createDateSectionHeader(label, kind = 'session') {
@@ -2273,7 +2274,21 @@ export function createDirectChat(url, modelId, endpointId, draft = {}) {
   if (msgInput) { msgInput.disabled = false; msgInput.value = ''; msgInput.focus(); }
 }
 
-/** Actually create the session in the DB. Called on first message send. */
+/** An agent can be the first action in a draft, before the first chat message. */
+export async function ensureAgentSession() {
+  if (currentSessionId) return currentSessionId;
+  const scope = draftScope;
+  if (!_pendingChat) {
+    const res = await fetch(`${API_BASE}/api/default-chat`);
+    const config = res.ok ? await res.json() : null;
+    if (currentSessionId || scope !== draftScope) return null;
+    if (!config?.endpoint_url || !config.model) return null;
+    _pendingChat = { url: config.endpoint_url, modelId: config.model, endpointId: config.endpoint_id };
+  }
+  return await materializePendingSession() ? currentSessionId : null;
+}
+
+/** Create the session on first send or first agent task. */
 export async function materializePendingSession() {
   const pending = _pendingChat;
   if (!pending) return false;
@@ -2299,7 +2314,7 @@ export async function materializePendingSession() {
   if (pending.endpointId) {
     fd.append('endpoint_id', pending.endpointId);
   }
-  const _workspace = Storage.get(KEYS.WORKSPACE, '') || '';
+  const _workspace = getWorkspace();
   if (_workspace) fd.append('workspace', _workspace);
 
   let res;
@@ -3685,6 +3700,7 @@ const sessionModule = {
   selectSession,
   createDirectChat,
   materializePendingSession,
+  ensureAgentSession,
   hasPendingChat,
   getPendingChat,
   getCurrentSessionId,

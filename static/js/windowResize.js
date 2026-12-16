@@ -157,15 +157,21 @@ export function makeWindowResizable(content, options = {}) {
     if (target && target.closest && target.closest(INTERACTIVE)) return false;
     const edges = edgesAt(cx, cy);
     if (!(edges.l || edges.r || edges.t || edges.b)) return false;
-    begin(cx, cy, edges);
-    return true;
+    return (x, y) => {
+      if (!resizing) {
+        if (Math.max(Math.abs(x - cx), Math.abs(y - cy)) <= 4) return;
+        begin(cx, cy, edges);
+      }
+      move(x, y);
+    };
   }
 
   // Capture phase: pre-empt the header's drag listener (which lives on a
   // descendant and fires in the bubble phase) when the grab lands on a border.
   content.addEventListener('mousedown', (ev) => {
     if (ev.button !== 0) return;
-    if (!armFrom(ev.target, ev.clientX, ev.clientY)) return;
+    const track = armFrom(ev.target, ev.clientX, ev.clientY);
+    if (!track) return;
     ev.preventDefault();
     ev.stopPropagation();
     const mu = () => {
@@ -178,7 +184,7 @@ export function makeWindowResizable(content, options = {}) {
     // finish instead of running away on every subsequent mousemove.
     const mm = (e) => {
       if (e.buttons === 0) { mu(); return; }
-      move(e.clientX, e.clientY);
+      track(e.clientX, e.clientY);
     };
     document.addEventListener('mousemove', mm);
     document.addEventListener('mouseup', mu);
@@ -190,10 +196,11 @@ export function makeWindowResizable(content, options = {}) {
   content.addEventListener('touchstart', (ev) => {
     const t = ev.touches[0];
     if (!t) return;
-    if (!armFrom(ev.target, t.clientX, t.clientY)) return;
+    const track = armFrom(ev.target, t.clientX, t.clientY);
+    if (!track) return;
     ev.preventDefault();
     ev.stopPropagation();
-    const tm = (e) => { const tt = e.touches[0]; if (tt) move(tt.clientX, tt.clientY); };
+    const tm = (e) => { const tt = e.touches[0]; if (tt) track(tt.clientX, tt.clientY); };
     const te = () => {
       end();
       document.removeEventListener('touchmove', tm);

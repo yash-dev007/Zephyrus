@@ -31,7 +31,7 @@ function render(metadata) {
     replyModelPair: () => ({ actualModel: 'model', requestedModel: 'model' }),
     modelRouteLabel: () => 'model', sameModelName: () => true,
     applyModelColor() {}, roleTimestamp: () => new Element(),
-    createMsgFooter: () => new Element(), displayMetrics() {},
+    linkAgentTeam() {}, summarizeThread() {}, createMsgFooter: () => new Element(), displayMetrics() {},
   });
   vm.runInContext(addSource, context);
   context.addMessage('assistant', 'Final answer', 'model', metadata);

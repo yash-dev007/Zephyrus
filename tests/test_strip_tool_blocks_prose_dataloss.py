@@ -82,3 +82,9 @@ def test_leaked_role_markers_on_their_own_line_are_stripped():
 def test_unclosed_fence_is_treated_as_code():
     text = "```yaml\n  stderr: true"
     assert _strip(text) == text
+
+
+def test_tool_examples_in_markdown_survive():
+    text = 'Use `<tool_call>sample</tool_call>`.\n\n~~~json\n{"function":{"name":"sample"},"id":"a","type":"function"}\n~~~'
+    assert _strip(text) == text
+    assert _strip("Answer\n<tool_call>hidden</tool_call>") == "Answer"

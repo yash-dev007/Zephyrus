@@ -5,6 +5,9 @@
 // content), publish/draft toggle, delete, and "run as slash" via the
 // /<skill-name> path.
 
+import { findSkillDuplicates } from './skillDuplicates.js';
+import { bindSkillForm, startSkill } from './skillForm.js';
+import { composeWithSkill, loadSkillSlashCatalog, openSkillPicker } from './slashCommands.js';
 import uiModule from './ui.js';
 import * as spinnerModule from './spinner.js';
 import { bindMenuDismiss, dismissOrRemove } from './escMenuStack.js';
@@ -13,6 +16,33 @@ import { topPortalZ } from './toolWindowZOrder.js';
 const API = window.location.origin;
 let skills = [];
 let loaded = false;
+let availableNames = new Set();
+
+function refreshAvailability() {
+  loadSkillSlashCatalog(true).catch(() => {
+    uiModule.showError('Chat availability could not be checked. Reopen Skills to retry.');
+  });
+}
+
+function _resetSkillFilters() {
+  document.getElementById('skills-search').value = '';
+  document.getElementById('skills-sort').value = 'sort:' + _skillsSort;
+  _showDraftsOnly = _showPublishedOnly = false;
+  _confMax = null;
+  if (_selectMode) _exitSelectMode();
+}
+
+function showSkillNotice(container, message, label, action) {
+  const notice = document.createElement('div');
+  notice.className = 'skill-notice';
+  notice.setAttribute('role', 'status');
+  const button = document.createElement('button');
+  button.className = 'memory-toolbar-btn';
+  button.textContent = label;
+  button.onclick = action;
+  notice.append(message, button);
+  container.replaceChildren(notice);
+}
 let _loadPromise = null;
 
 function esc(s) { return uiModule.esc(String(s ?? '')); }
@@ -52,13 +82,10 @@ function _fetchSkillMarkdown(name) {
 export async function loadSkills(cascade = false) {
   // Play the domino-in entrance on this load (set when the tab is opened,
   // not for the silent re-loads after an edit/delete).
+  if (cascade && document.querySelector('#skills-list .skill-md-editor')) return;
   if (cascade) _cascadeNext = true;
-  if (cascade && loaded && !_pendingFocusSkill && !_loadPromise && _playSkillsCascade()) {
-    _cascadeNext = false;
-    updateCount();
-    return;
-  }
   if (_loadPromise) return _loadPromise;
+  refreshAvailability();
   _loadPromise = (async () => {
     try {
       const res = await fetch(`${API}/api/skills`);
@@ -76,6 +103,7 @@ export async function loadSkills(cascade = false) {
         _seen.add(k);
         return true;
       });
+      duplicateGroups = null;
       _loadSkillApprovalThreshold();
       _mdCache.clear();
       loaded = true;
@@ -93,6 +121,10 @@ export async function loadSkills(cascade = false) {
       }
     } catch (e) {
       console.error('Failed to load skills:', e);
+      loaded = false;
+      const list = document.getElementById('skills-list');
+      list?.closest('.admin-card')?.classList.remove('skills-has-expanded');
+      if (list) showSkillNotice(list, 'Could not load skills.', 'Retry', () => loadSkills());
     } finally {
       _loadPromise = null;
     }
@@ -114,12 +146,14 @@ function _focusSkillRow(name) {
     setTimeout(() => card.classList.remove('skill-row-flash'), 2000);
     // Expand it so the linked skill opens to its SKILL.md directly.
     _expandSkillCard(card, name);
+    card.querySelector('.skill-card-textcol').focus();
   }, 200);
 }
 
 // Open the Memory modal → Skills tab → focus a specific skill row.
 // Used by the chat anchor-link delegate ([name](#skill-<name>)).
 export function openSkill(name) {
+  if (name) _resetSkillFilters();
   _pendingFocusSkill = name || null;
   // Open the memory modal if not already open.
   const memBtn = document.getElementById('tool-memory-btn');
@@ -127,8 +161,10 @@ export function openSkill(name) {
   // Switch to the skills tab (triggers lazy loadSkills()).
   setTimeout(() => {
     const tab = document.querySelector('.memory-tab[data-memory-tab="skills"]');
-    if (tab) tab.click();
-    else loadSkills();  // fallback if tab structure differs
+    if (tab) {
+      tab.click();
+      if (!name) document.querySelector('#skills-list .skill-md-editor, #skills-search')?.focus();
+    } else loadSkills();
   }, 120);
 }
 
@@ -187,94 +223,6 @@ function _sourcePill(sk) {
   if (sk.source !== 'teacher-escalation') return '';
   const teacher = sk.teacher_model || 'teacher';
   return `<span class="memory-cat-badge" title="Created by teacher escalation: ${esc(teacher)}" style="background:color-mix(in srgb, var(--color-warning, #f0ad4e) 22%, transparent);">teacher-created</span>`;
-}
-
-function _skillTokens(sk) {
-  return new Set(String([
-    sk.name || '',
-    sk.description || '',
-    sk.when_to_use || '',
-    ...(sk.tags || []),
-  ].join(' ')).toLowerCase()
-    .replace(/-\d+\b/g, '')
-    .split(/[^a-z0-9]+/)
-    .filter(t => t.length > 2 && !['the', 'and', 'with', 'for', 'from', 'using'].includes(t)));
-}
-
-function _baseSkillName(name) {
-  return String(name || '').replace(/-\d+$/, '');
-}
-
-function _scoreDuplicateKeeper(sk) {
-  return [
-    (sk.status === 'published') ? 100000 : 0,
-    (sk.uses || 0) * 100,
-    Math.round((sk.confidence || 0) * 100),
-    sk.audit_by_teacher ? -5 : 0,
-    -String(sk.name || '').length / 1000,
-  ].reduce((a, b) => a + b, 0);
-}
-
-function _duplicateMeta(list) {
-  const parent = new Map();
-  const byBase = new Map();
-  const byToken = new Map();
-  const tokenCounts = new Map();
-  function find(name) {
-    while (name !== parent.get(name)) {
-      parent.set(name, parent.get(parent.get(name)));
-      name = parent.get(name);
-    }
-    return name;
-  }
-
-  // Only skills with a common token can meet the Jaccard threshold.
-  // Count shared tokens while indexing, including transitive matches.
-  for (const skill of list) {
-    const name = skill.name || skill.id;
-    if (!name) continue;
-    parent.set(name, name);
-    const base = _baseSkillName(name);
-    if (byBase.has(base)) parent.set(name, find(byBase.get(base)));
-    else byBase.set(base, name);
-
-    const tokens = _skillTokens(skill);
-    tokenCounts.set(name, tokens.size);
-    const overlaps = new Map();
-    for (const token of tokens) {
-      if (!byToken.has(token)) byToken.set(token, []);
-      const previous = byToken.get(token);
-      for (const other of previous) overlaps.set(other, (overlaps.get(other) || 0) + 1);
-      previous.push(name);
-    }
-    for (const [other, shared] of overlaps) {
-      if (shared / (tokens.size + tokenCounts.get(other) - shared) >= 0.38) {
-        parent.set(find(other), find(name));
-      }
-    }
-  }
-  const groups = new Map();
-  for (const sk of list) {
-    const n = sk.name || sk.id;
-    if (!n) continue;
-    const root = find(n);
-    if (!groups.has(root)) groups.set(root, []);
-    groups.get(root).push(sk);
-  }
-  const meta = new Map();
-  let idx = 1;
-  for (const group of groups.values()) {
-    if (group.length < 2) continue;
-    const sorted = group.slice().sort((a, b) => _scoreDuplicateKeeper(b) - _scoreDuplicateKeeper(a));
-    const keep = sorted[0].name || sorted[0].id;
-    const groupNames = sorted.map(s => s.name || s.id).filter(Boolean);
-    for (const sk of sorted) {
-      const n = sk.name || sk.id;
-      meta.set(n, { group: idx, keep: n === keep, keepName: keep, names: groupNames });
-    }
-    idx++;
-  }
-  return meta;
 }
 
 function _auditModelPills(sk) {
@@ -501,11 +449,33 @@ function _buildSkillCard(sk, dm) {
       ${_auditModelPills(sk)}
       ${_necessityPill(sk)}
       ${_duplicatePriorityPill(sk)}
-      <span class="skill-stats" title="used ${uses}× (opened/invoked) · matched ${matched}× (offered in prompt)">${_auditMarks(sk)}<span class="skill-conf" style="color:${confColor};">${conf}%</span> · ${uses}u${matched ? ` · ${matched}m` : ''}</span>
+      <span class="skill-stats" title="used ${uses}× (opened/invoked) · matched ${matched}× (offered in prompt)">${_auditMarks(sk)}<span class="skill-conf" style="color:${confColor};">${conf}%</span> · ${uses} uses</span>
       <span class="skill-chevron-up" title="Collapse"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15"/></svg></span>
       <button class="skill-kebab-btn" title="Actions" aria-label="Actions"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg></button>
     </div>
   `;
+  const title = header.querySelector('.skill-card-textcol');
+  if (!_selectMode) {
+    title.tabIndex = 0;
+    title.setAttribute('role', 'button');
+    title.setAttribute('aria-expanded', 'false');
+    title.addEventListener('keydown', event => {
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      event.preventDefault();
+      title.click();
+    });
+    const use = document.createElement('button');
+    use.className = 'memory-toolbar-btn skill-use';
+    use.textContent = 'Use in chat';
+    use.dataset.name = name;
+    use.hidden = !availableNames.has(name);
+    use.setAttribute('aria-label', 'Use ' + name + ' in chat');
+    use.onclick = () => {
+      document.getElementById('close-memory-modal').click();
+      composeWithSkill(name);
+    };
+    header.querySelector('.skill-kebab-btn').before(use);
+  }
   card.appendChild(header);
 
   // Kebab dropdown (collapsed-bar quick actions: same set + icons as the
@@ -534,6 +504,7 @@ function _buildSkillCard(sk, dm) {
 
   const editBtn = document.createElement('button');
   editBtn.className = 'doclib-card-text-btn doclib-card-action-btn';
+  editBtn.dataset.act = 'edit';
   editBtn.innerHTML = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1px;margin-right:3px;"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.12 2.12 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>Edit';
   editBtn.addEventListener('click', (e) => { e.stopPropagation(); _toggleSkillEdit(card, name); });
 
@@ -615,6 +586,7 @@ function _buildSkillCard(sk, dm) {
     const _lpCancel = () => { if (hold) { clearTimeout(hold); hold = null; } start = null; };
     card.addEventListener('pointerdown', (e) => {
       if (e.target.closest('.skill-kebab-btn, .skill-select-cb, button, input, textarea')) return;
+      if (card.querySelector('.skill-md-editor')) return;
       start = { x: e.clientX, y: e.clientY };
       hold = setTimeout(() => {
         hold = null;
@@ -636,16 +608,8 @@ function _buildSkillCard(sk, dm) {
   return card;
 }
 
-let _lastDuplicateList = [];
-let _lastDuplicateMeta = new Map();
-
-function _duplicatesForRender(sorted) {
-  if (sorted.length !== _lastDuplicateList.length || sorted.some((sk, i) => sk !== _lastDuplicateList[i])) {
-    _lastDuplicateMeta = _duplicateMeta(sorted);
-    _lastDuplicateList = sorted;
-  }
-  return _lastDuplicateMeta;
-}
+// Search and sorting must not change which skill is recommended to keep.
+let duplicateGroups;
 
 function renderSkillsList() {
   const container = document.getElementById('skills-list');
@@ -657,12 +621,20 @@ function renderSkillsList() {
   container.querySelectorAll('.doclib-card-expanded').forEach(_collapseSkillCardEl);
   container.querySelectorAll('.skill-test-running').forEach(card => _setCardRunning(card, false));
   const sorted = _getFilteredSkills();
-  const dupeMeta = _duplicatesForRender(sorted);
+  duplicateGroups ??= findSkillDuplicates(skills);
   if (!sorted.length) {
     const selectBtn = document.getElementById('skills-select-btn');
     if (selectBtn) selectBtn.disabled = true;
     if (_selectMode) _exitSelectMode();
-    container.innerHTML = `<div style="text-align:center;opacity:0.4;padding:24px 0;font-size:11px;">${loaded ? 'No skills yet, use agent for it to auto extract them.' : 'Loading…'}</div>`;
+    if (skills.length) {
+      showSkillNotice(container, 'No skills match your search or filter.', 'Clear filters', () => {
+        _resetSkillFilters();
+        renderSkillsList();
+        document.getElementById('skills-search').focus();
+      });
+    } else if (loaded) {
+      showSkillNotice(container, 'Try saving a routine, like turning meeting notes into action items.', 'Create your first skill', startSkill);
+    }
     return;
   }
 
@@ -681,7 +653,7 @@ function renderSkillsList() {
   // doesn't hide the list container along with everything else.
   container.classList.add('doclib-grid');
   const fragment = document.createDocumentFragment();
-  for (const sk of sorted) fragment.appendChild(_buildSkillCard(sk, dupeMeta.get(sk.name || sk.id)));
+  for (const sk of sorted) fragment.appendChild(_buildSkillCard(sk, duplicateGroups.get(sk.name || sk.id)));
   container.replaceChildren(fragment);
 
   // Domino-in cascade when the Skills tab is (re)opened — same sleek
@@ -716,6 +688,7 @@ function renderSkillsList() {
 // heights skills.js pinned on the card/preview/<pre> (otherwise a collapsed
 // card keeps its full expanded height) and detach its resize listener.
 function _collapseSkillCardEl(c) {
+  c.querySelector('.skill-card-textcol')?.setAttribute('aria-expanded', 'false');
   c.classList.remove('doclib-card-expanded', 'skill-expand-instant');
   c.style.removeProperty('height');
   const pv = c.querySelector('.doclib-card-preview');
@@ -741,6 +714,7 @@ async function _expandSkillCard(card, name) {
   // Collapse any other expanded sibling (full cleanup, not just the class).
   if (grid) grid.querySelectorAll('.doclib-card-expanded').forEach(_collapseSkillCardEl);
   card.classList.add('doclib-card-expanded');
+  card.querySelector('.skill-card-textcol').setAttribute('aria-expanded', 'true');
   if (switching) card.classList.add('skill-expand-instant');
   // Explicit class on the admin-card so CSS doesn't depend on :has()
   // (Firefox mobile builds without :has left the expand at ~50%).
@@ -757,7 +731,7 @@ async function _expandSkillCard(card, name) {
     card.style.removeProperty('height');
     const preview = card.querySelector('.doclib-card-preview');
     const header = card.querySelector('.skill-card-header');
-    const pre = card.querySelector('.skill-md-pre') || card.querySelector('.skill-md-editor');
+    const pre = card.querySelector('.skill-md-editor') || card.querySelector('.skill-md-pre');
     if (preview) { preview.style.removeProperty('height'); preview.style.removeProperty('flex'); preview.style.removeProperty('max-height'); }
     if (pre) { pre.style.removeProperty('height'); pre.style.removeProperty('flex'); }
 
@@ -841,9 +815,25 @@ async function _toggleSkillEdit(card, name) {
   if (pre) pre.style.display = 'none';
   preview.prepend(ta);
   ta.focus();
-  // Flip the Edit button label to "Save".
-  const editBtn = [...preview.querySelectorAll('.doclib-card-action-btn')].find(b => /Edit|Save/.test(b.textContent));
-  if (editBtn) editBtn.innerHTML = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1px;margin-right:3px;"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>Save';
+  ta.setAttribute('aria-label', 'Edit instructions for ' + name);
+  const edit = preview.querySelector('[data-act="edit"]');
+  const label = edit.innerHTML;
+  edit.textContent = 'Save';
+  const cancel = document.createElement('button');
+  cancel.className = edit.className;
+  cancel.dataset.act = 'cancel';
+  cancel.textContent = 'Cancel';
+  cancel.onclick = () => {
+    if (ta.readOnly) return;
+    ta.remove();
+    cancel.remove();
+    edit.innerHTML = label;
+    pre.style.removeProperty('display');
+    card._fillH?.();
+    edit.focus();
+  };
+  edit.before(cancel);
+  card._fillH?.();
 }
 
 async function _saveSkillEdit(card, name) {
@@ -900,8 +890,10 @@ async function _setSkillStatus(name, status) {
       body: JSON.stringify({ status }),
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    _resetSkillFilters();
+    _pendingFocusSkill = name;
     await _refreshSkillsAfterWrite();
-    uiModule.showToast(status === 'published' ? 'Skill approved' : 'Skill moved to draft');
+    uiModule.showToast(status === 'published' ? 'Skill published' : 'Skill moved to draft');
   } catch (e) { uiModule.showError('Update failed: ' + e.message); }
 }
 
@@ -1278,7 +1270,10 @@ function _findSkillCard(name) {
 function _mergeSkillState(state) {
   if (!state || !state.name) return;
   const idx = skills.findIndex(s => (s.name || s.id) === state.name);
-  if (idx >= 0) skills[idx] = { ...skills[idx], ...state };
+  if (idx >= 0) {
+    skills[idx] = { ...skills[idx], ...state };
+    duplicateGroups = null;
+  }
 }
 
 function _applySkillStateToHeader(card, state, fallbackVerdict) {
@@ -1291,6 +1286,7 @@ function _applySkillStateToHeader(card, state, fallbackVerdict) {
     if (confEl) { confEl.textContent = conf + '%'; confEl.style.color = _confColor(conf); }
   }
   if (state?.status) {
+    if (card.dataset.skillStatus !== state.status) refreshAvailability();
     card.dataset.skillStatus = state.status;
     const publish = card.querySelector('[data-act="publish"]');
     if (publish) _updatePublishButton(publish, state.status === 'published');
@@ -1499,7 +1495,7 @@ async function _loadSkillApprovalThreshold() {
 function _selectedNonPassingSkills() {
   return skills.filter(sk => {
     const name = sk.name || sk.id;
-    if (!_selectedNames.has(name)) return false;
+    if (!_selectedNames.has(name) || sk._duplicateKeep) return false;
     const conf = Number(sk.confidence || 0);
     const necessity = _necessityKind(sk);
     if (necessity === 'duplicate' || necessity === 'trivial' || necessity === 'irrelevant') return true;
@@ -1583,88 +1579,22 @@ async function _bulkAudit() {
   await _auditAllSkills({ names: ordered });
 }
 
-async function importSkillFromUrl() {
-  const input = document.getElementById('skill-import-url');
-  const url = (input?.value || '').trim();
-  if (!url) {
-    uiModule.showError('Paste a GitHub or skills.sh URL first');
-    return;
-  }
-  const btn = document.getElementById('skill-import-url-btn');
-  if (btn) btn.disabled = true;
-  try {
-    const res = await fetch(`${API}/api/skills/import-from-url`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.detail || data.error || `HTTP ${res.status}`);
-    if (input) input.value = '';
-    await _refreshSkillsAfterWrite();
-    const name = data.skill?.name || 'skill';
-    uiModule.showToast(`Imported ${name} (${data.files || 1} file(s))`);
-    if (name) openSkill(name);
-  } catch (err) {
-    uiModule.showError('Import failed: ' + err.message);
-  } finally {
-    if (btn) btn.disabled = false;
-  }
-}
-
-async function addSkill() {
-  const name = document.getElementById('new-skill-name')?.value.trim()
-    || document.getElementById('new-skill-title')?.value.trim();
-  const description = document.getElementById('new-skill-description')?.value.trim()
-    || document.getElementById('new-skill-title')?.value.trim();
-  const whenToUse = document.getElementById('new-skill-when')?.value.trim()
-    || document.getElementById('new-skill-problem')?.value.trim() || '';
-  const procedureRaw = document.getElementById('new-skill-procedure')?.value.trim()
-    || document.getElementById('new-skill-solution')?.value.trim() || '';
-  const tagsRaw = document.getElementById('new-skill-tags')?.value.trim();
-  const category = document.getElementById('new-skill-category')?.value.trim() || 'general';
-
-  if (!description && !name) {
-    uiModule.showError('Description (or name) is required');
-    return;
-  }
-  const procedure = procedureRaw
-    ? procedureRaw.split('\n').map(s => s.replace(/^\s*(?:[-*]|\d+[.)])\s+/, '').trim()).filter(Boolean)
-    : [];
-  const tags = tagsRaw ? tagsRaw.split(',').map(t => t.trim()).filter(Boolean) : [];
-
-  try {
-    const res = await fetch(`${API}/api/skills/add`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        name: name || undefined,
-        description,
-        category,
-        when_to_use: whenToUse,
-        procedure,
-        tags,
-        status: 'draft',
-      }),
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    ['new-skill-name', 'new-skill-title', 'new-skill-description', 'new-skill-when',
-     'new-skill-problem', 'new-skill-procedure', 'new-skill-solution', 'new-skill-tags',
-     'new-skill-category']
-      .forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
-    await _refreshSkillsAfterWrite();
-    uiModule.showToast('Draft saved. Open Skills to review and publish it.');
-  } catch (err) {
-    uiModule.showError('Failed to add skill: ' + err.message);
-  }
-}
-
 document.addEventListener('DOMContentLoaded', () => {
-  document.getElementById('skill-import-url-btn')?.addEventListener('click', importSkillFromUrl);
-  document.getElementById('skill-import-url')?.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') importSkillFromUrl();
+  document.getElementById('overflow-skills-btn')?.addEventListener('click', () => openSkillPicker());
+  bindSkillForm(async name => {
+    if (_loadPromise) await _loadPromise;
+    _pendingFocusSkill = name;
+    _resetSkillFilters();
+    loaded = false;
+    document.querySelector('[data-memory-tab="skills"]').click();
+    await loadSkills();
   });
-  document.getElementById('add-skill-btn')?.addEventListener('click', addSkill);
+  document.addEventListener('zephyrus:skill-catalog', event => {
+    availableNames = new Set(event.detail.map(skill => skill.name));
+    document.querySelectorAll('#skills-list .skill-use').forEach(button => {
+      button.hidden = !availableNames.has(button.dataset.name);
+    });
+  });
   document.getElementById('skills-search')?.addEventListener('input', renderSkillsList);
   document.getElementById('skills-sort')?.addEventListener('change', (e) => {
     // Dropdown holds two optgroups: Sort (sort:<key>) and Filter (filter:<key>).
@@ -1691,16 +1621,6 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('skills-bulk-delete')?.addEventListener('click', _bulkDelete);
   document.getElementById('skills-bulk-delete-nonpassing')?.addEventListener('click', _bulkDeleteNonPassing);
   document.getElementById('skills-bulk-publish')?.addEventListener('click', _bulkApprove);
-  document.getElementById('new-skill-title')?.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') addSkill();
-  });
-  document.getElementById('new-skill-name')?.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') addSkill();
-  });
 });
 
 export default { loadSkills, openSkill };
-
-// Populate the Skills badge on first load so the count is right before the
-// user clicks into the tab. Cheap fetch — same as the lazy path.
-document.addEventListener('DOMContentLoaded', () => { loadSkills(); });

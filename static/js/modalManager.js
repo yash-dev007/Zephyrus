@@ -1334,6 +1334,23 @@ export function close(id) {
   _renderDock();
 }
 
+// Normalize legacy text glyphs and SVG buttons without replacing their handlers.
+function setWindowIcon(button, label, path) {
+  if (!button || button.dataset.windowIcon === label) return;
+  button.dataset.windowIcon = label;
+  if (!button.hasAttribute('aria-label')) button.setAttribute('aria-label', label);
+  if (!button.title) button.title = label;
+  button.innerHTML = `<svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="${path}"/></svg>`;
+}
+
+export function prepareWindowControls(modal) {
+  const header = modal.querySelector('.modal-header');
+  if (!header) return;
+  if (Object.hasOwn(_AUTO_WIRE, modal.id)) injectMinimizeButton(modal, modal.id);
+  setWindowIcon(header.querySelector('.modal-minimize-btn, .minimize-btn, [data-minimize]'), 'Minimize', 'M3 8h10');
+  setWindowIcon(header.querySelector('.close-btn, .modal-close, .modal-close-btn'), 'Close', 'M3.5 3.5l9 9M12.5 3.5l-9 9');
+}
+
 /** Inject a minimize (`_`) button next to the close button in a modal.
  * Skips if a minimize button already exists (any class containing "minimize"). */
 export function injectMinimizeButton(modal, modalId) {
@@ -1355,8 +1372,7 @@ export function injectMinimizeButton(modal, modalId) {
   const btn = document.createElement('button');
   btn.type = 'button';
   btn.className = 'modal-minimize-btn';
-  btn.title = 'Minimize';
-  btn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="5" y1="18" x2="19" y2="18"/></svg>';
+  setWindowIcon(btn, 'Minimize', 'M3 8h10');
   // Anchor the _/X pair to the right edge regardless of the header's
   // justify-content. Some headers (cookbook) use `space-between`, which
   // would otherwise distribute three children as left/center/right and
@@ -1397,6 +1413,7 @@ const _AUTO_WIRE = {
   'research-overlay':     { rail: 'rail-research',  sidebar: 'tool-research-btn' },
   'settings-modal':       { rail: null,             sidebar: 'tool-settings-btn' },
   'compare-model-overlay':{ rail: 'rail-compare',   sidebar: 'tool-compare-btn' },
+  'agents-modal':         { rail: 'rail-agents',    sidebar: 'tool-agents-btn' },
   'ge-shortcuts-modal':   { rail: null,             sidebar: null },
   // Prompt window opens from the overflow menu (no rail/sidebar button), but
   // wiring it here makes tab-down use the new .minimized-dock-chip instead of
@@ -1429,23 +1446,18 @@ function _autoRegister(id) {
   return _state.get(id);
 }
 
-// Watch the document for tool modals being added/shown and inject the `_`
-// button next to the close button. We do NOT pre-register here — only inject
-// the button. Registration happens when the modal is actually minimized,
-// either via the `_` button click or via swipe-dismiss.
-function _scanAndWire() {
+// ui.js prepares dynamic windows on open. Initialize static and non-modal
+// tool headers once, without polling the entire tool list every second.
+function prepareStaticControls() {
   for (const id of Object.keys(_AUTO_WIRE)) {
     const modal = document.getElementById(id);
-    if (!modal) continue;
-    injectMinimizeButton(modal, id);
+    if (modal) prepareWindowControls(modal);
   }
 }
-const _scanTimer = setInterval(_scanAndWire, 1000);
-// First scan after DOM ready
-if (document.readyState !== 'loading') {
-  setTimeout(_scanAndWire, 100);
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', prepareStaticControls, { once: true });
 } else {
-  document.addEventListener('DOMContentLoaded', () => setTimeout(_scanAndWire, 100));
+  prepareStaticControls();
 }
 
 // Tools that survive a swipe-down as a dock chip. Anything else falls

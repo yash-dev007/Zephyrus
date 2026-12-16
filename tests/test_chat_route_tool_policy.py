@@ -171,6 +171,8 @@ def drive_chat_stream(
     memory_command=None,
     post_tasks=None,
     prior_mode="chat",
+    real_intent=False,
+    rounds=30,
 ):
     """Call the REAL chat_stream route; capture stream_agent_loop kwargs.
 
@@ -228,7 +230,7 @@ def drive_chat_stream(
         table = {
             "disabled_tools": list(global_disabled),
             "agent_max_tool_calls": 0,
-            "agent_max_rounds": 30,
+            "agent_max_rounds": rounds,
         }
         monkeypatch.setattr(settings_mod, "get_setting", lambda key, default=None: table.get(key, default))
 
@@ -239,7 +241,8 @@ def drive_chat_stream(
     monkeypatch.setattr(chat_routes, "coerce_message_and_session",
                         lambda body, message, session, sm, allow_empty=False: ((message or "hello"), (session or session_id)))
     monkeypatch.setattr(chat_routes, "build_chat_context", fake_build_ctx)
-    monkeypatch.setattr(chat_routes, "_classify_tool_intent", lambda message: None)
+    if not real_intent:
+        monkeypatch.setattr(chat_routes, "_classify_tool_intent", lambda message: None)
     monkeypatch.setattr(chat_routes, "_is_contextual_web_followup", lambda message, sess: False)
     monkeypatch.setattr(chat_routes, "_ensure_current_request_is_latest_user", lambda messages, current: messages)
     monkeypatch.setattr(chat_routes, "_is_image_generation_session", lambda sess, owner=None: False)
@@ -295,6 +298,14 @@ def test_agent_max_rounds_setting_is_forwarded(monkeypatch):
         monkeypatch, {}, global_disabled=[], session_id="sess-rounds",
     )
     assert captured["max_rounds"] == 30
+
+
+def test_agent_max_rounds_zero_means_unlimited(monkeypatch):
+    """0 is the documented "unlimited" value and must not be clamped to 1."""
+    captured, _, _, _ = drive_chat_stream(
+        monkeypatch, {}, global_disabled=[], session_id="sess-rounds-0", rounds=0,
+    )
+    assert captured["max_rounds"] == 0
 
 
 # ── Bash toggle matrix (issue #3229 + privilege fallback) ────────────
@@ -598,3 +609,21 @@ def test_plan_preserves_independent_reader_denials(monkeypatch, fields, privileg
     assert "skill" in captured["disabled_tools"]
     assert options["allow_tool_preprocessing"]
     assert not options["allow_document_creation"]
+
+
+@pytest.mark.parametrize("query,enabled,allowed,mode,blocked", [
+    ("search about psycology on wikipedia", True, True, "agent", False),
+    ("retry on wikipedia", True, True, "agent", False),
+    ("retry on wikipedia", False, True, "agent", True),
+    ("search about psychology", True, True, "agent", True),
+    ("search wikipedia for psychology", False, True, "agent", True),
+    ("search wikipedia for psychology", True, False, "agent", True),
+    ("search wikipedia for psychology", True, True, "chat", True),
+])
+def test_site_search_browser_policy(monkeypatch, query, enabled, allowed, mode, blocked):
+    captured, _, _, _ = drive_chat_stream(
+        monkeypatch, {"message": query, "mode": mode, "allow_web_search": str(enabled).lower()},
+        privs={"can_use_browser": allowed}, real_intent=True,
+    )
+    assert ("builtin_browser" in captured["disabled_tools"]) == blocked
+    assert "bash" in captured["disabled_tools"]

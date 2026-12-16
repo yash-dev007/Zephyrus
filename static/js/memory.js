@@ -188,39 +188,26 @@ async function syncToggles() {
   // The Skills header toggle owns the `skills_enabled` pref (was never wired —
   // toggling it did nothing, so skills stayed on). Now it actually gates skill
   // injection (see chat_helpers.py: uprefs.skills_enabled).
-  await syncPrefToggle('skills-enabled-header-toggle', 'skills_enabled', 'Skills enabled', 'Skills disabled', false);
+  await syncPrefToggle('skills-enabled-header-toggle', 'skills_enabled', 'Automatic skill matching on', 'Automatic skill matching off', false);
   await syncPrefToggle('auto-memory-toggle', 'auto_memory', 'Auto-extract memories enabled', 'Auto-extract memories disabled', false);
   await syncPrefToggle('auto-skills-toggle', 'auto_skills', 'Auto-extract skills enabled', 'Auto-extract skills disabled', false);
   await syncPrefToggle('auto-approve-skills-toggle', 'auto_approve_skills', 'Auto-approve skills enabled', 'Auto-approve skills disabled', false);
   await syncPrefSlider('skill-confidence-slider', 'skill_min_confidence', 'skill-confidence-label', 0.85);
   await syncPrefNumber('skill-max-input', 'skill_max_injected', 3);
 
-  // Reflect the header toggle into the sidebar dim + modal body opacity.
+  // Memory recall does not disable Skills or the rest of Brain.
   const headerToggle = document.getElementById('memory-enabled-header-toggle');
   if (headerToggle) {
-    const modalBody = document.querySelector('.memory-modal-body');
-    if (modalBody) modalBody.style.opacity = headerToggle.checked ? '' : '0.3';
     reflectMemoryToggleInSidebar(headerToggle.checked);
     if (!headerToggle.dataset.boundUx) {
       headerToggle.dataset.boundUx = '1';
       headerToggle.addEventListener('change', () => {
-        if (modalBody) modalBody.style.opacity = headerToggle.checked ? '' : '0.3';
         reflectMemoryToggleInSidebar(headerToggle.checked);
       });
     }
   }
 
-  // Same dim treatment for the Skills toggle — dims the skills panel when off.
-  const skillsToggle = document.getElementById('skills-enabled-header-toggle');
-  if (skillsToggle) {
-    const skillsPanel = document.querySelector('[data-memory-panel="skills"]');
-    const applyDim = () => { if (skillsPanel) skillsPanel.style.opacity = skillsToggle.checked ? '' : '0.3'; };
-    applyDim();
-    if (!skillsToggle.dataset.boundUx) {
-      skillsToggle.dataset.boundUx = '1';
-      skillsToggle.addEventListener('change', applyDim);
-    }
-  }
+
 }
 
 function reflectMemoryToggleInSidebar(enabled) {
@@ -690,21 +677,25 @@ export function renderMemoryList() {
     if (selectBtn) selectBtn.disabled = true;
     if (selectMode) exitSelectMode();
     const searchTerm = document.getElementById('memory-search')?.value?.trim() || '';
-    const _smiley = '<span style="vertical-align:-3px;margin-left:6px;">' + uiModule.emptyStateIcon('smiley') + '</span>';
-    if (searchTerm || activeCategory !== 'all') {
-      memoryList.innerHTML = `<div class="memory-empty">No matches.</div>`;
-    } else {
-      memoryList.innerHTML = `<div class="memory-empty" style="display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;">
-        <span>No memories yet${_smiley}</span>
-        <span style="opacity:0.7;font-size:11px;display:block;">
-          <a href="#" data-mem-goto-add style="color:var(--accent,var(--red));text-decoration:underline;">Import in Add tab</a>
-        </span>
-      </div>`;
-      memoryList.querySelector('[data-mem-goto-add]')?.addEventListener('click', (e) => {
-        e.preventDefault();
-        document.querySelector('.memory-tab[data-memory-tab="add"]')?.click();
-      });
-    }
+    const filteredOut = searchTerm || activeCategory !== 'all';
+    memoryList.innerHTML = `<div class="memory-empty" role="status">
+      <strong>${filteredOut ? 'No matching memories' : 'No memories yet'}</strong>
+      <span>${filteredOut ? 'Try another search or category.' : 'Save a preference to use in future chats.'}</span>
+      <button type="button" class="memory-toolbar-btn">${filteredOut ? 'Clear filters' : 'Add memory'}</button>
+    </div>`;
+    memoryList.querySelector('button').onclick = () => {
+      if (filteredOut) {
+        activeCategory = 'all';
+        document.getElementById('memory-search').value = '';
+        buildCategoryChips();
+        renderMemoryList();
+        updateMemoryCount();
+        document.getElementById('memory-search').focus();
+      } else {
+        document.querySelector('.memory-tab[data-memory-tab="add"]').click();
+        document.getElementById('new-memory-input').focus();
+      }
+    };
     return;
   }
 
@@ -1062,9 +1053,8 @@ async function saveInlineEdit(id, newText, newCategory) {
 }
 
 export function updateMemoryCount() {
-  const h2Count = document.getElementById('memory-count-h2');
   const tabCount = document.getElementById('memory-count'); // optional (may be absent)
-  if (!h2Count && !tabCount) return;
+  if (!tabCount) return;
 
   const searchInput = document.getElementById('memory-search');
   const searchTerm = searchInput ? searchInput.value.toLowerCase().trim() : '';
@@ -1079,10 +1069,7 @@ export function updateMemoryCount() {
   }
 
   const num = visible.length === scopeTotal ? `${scopeTotal}` : `${visible.length}/${scopeTotal}`;
-  // Header (next to the "Memories" title) reads "N memories", like the
-  // Documents header. The bare number still feeds any tab badge if present.
-  if (h2Count) h2Count.textContent = `${num} ${scopeTotal === 1 && visible.length === scopeTotal ? 'memory' : 'memories'}`;
-  if (tabCount) tabCount.textContent = num;
+  tabCount.textContent = num;
 }
 
 export async function addNewMemory() {

@@ -9,7 +9,7 @@ import spinnerModule from './spinner.js';
 import { registerMenuDismiss, dismissTopMenu, dismissOrRemove } from './escMenuStack.js';
 import { nextToolWindowZ, topToolWindowZ } from './toolWindowZOrder.js';
 
-let toastEl = null;
+let activeToast;
 let autoScrollEnabled = true;
 let hoveredToggleCard = null;
 let hoveredToggleWindow = null;
@@ -221,234 +221,193 @@ export async function copyToClipboard(text) {
   }
 }
 
-// Wire swipe-to-dismiss on the shared toast element. Runs once, the first
-// time a toast is shown. Tracks horizontal touch drag; if the user drags
-// more than DISMISS_PX, the toast slides off in the drag direction and
-// hides early. Anything less snaps back. Desktop unaffected (touch
-// listeners only fire from a touchscreen — mouse is handled by the
-// existing × button and auto-hide timer).
-function _wireToastSwipe(el) {
-  if (!el || el._swipeWired) return;
-  el._swipeWired = true;
-  const DISMISS_PX = 70;
-  let startX = 0, currentX = 0, swiping = false;
-  el.addEventListener('touchstart', (e) => {
-    if (!el.classList.contains('show')) return;
-    const t = e.touches[0];
-    if (!t) return;
-    startX = t.clientX;
-    currentX = t.clientX;
-    swiping = true;
-    // Kill the slide-in transition mid-flight so the touch tracks the
-    // finger 1:1 instead of fighting a still-running animation.
-    el.style.transition = 'none';
-  }, { passive: true });
-  el.addEventListener('touchmove', (e) => {
-    if (!swiping) return;
-    const t = e.touches[0];
-    if (!t) return;
-    currentX = t.clientX;
-    const dx = currentX - startX;
-    el.style.transform = `translateX(${dx}px)`;
-    // Fade as the toast leaves the rest position — visual cue for
-    // approaching the dismiss threshold.
-    el.style.opacity = String(Math.max(0.2, 1 - Math.abs(dx) / 200));
-  }, { passive: true });
-  const endSwipe = () => {
-    if (!swiping) return;
-    swiping = false;
-    const dx = currentX - startX;
-    // Restore the transition so the next mutation animates.
-    el.style.transition = '';
-    if (Math.abs(dx) > DISMISS_PX) {
-      // Fling off in the drag direction, then hide.
-      el.style.transform = `translateX(${dx > 0 ? '120%' : '-120%'})`;
-      el.style.opacity = '0';
-      clearTimeout(el._hideTimer);
-      setTimeout(() => {
-        el.classList.remove('show');
-        el.classList.add('exiting');
-        el.style.transform = '';
-        el.style.opacity = '';
-      }, 180);
-    } else {
-      // Snap back to rest.
-      el.style.transform = '';
-      el.style.opacity = '';
-    }
-  };
-  el.addEventListener('touchend', endSwipe);
-  el.addEventListener('touchcancel', endSwipe);
-}
-
-/**
- * Show success toast message
- */
 export function showToast(msg, durationOrOpts) {
-  if (!toastEl) {
-    toastEl = document.getElementById('toast');
-  }
-  _wireToastSwipe(toastEl);
-  toastEl.textContent = '';
-  toastEl.classList.remove('error');
-
-  let duration = 1200, actionLabel = null, onAction = null, actionHint = null, actionIcon = null, leadingIcon = null;
-  if (typeof durationOrOpts === 'object' && durationOrOpts) {
-    duration = durationOrOpts.duration || 5000;
-    actionLabel = durationOrOpts.action;
-    onAction = durationOrOpts.onAction;
-    actionHint = durationOrOpts.actionHint || null;
-    actionIcon = durationOrOpts.actionIcon || null;
-    leadingIcon = durationOrOpts.leadingIcon || null;
-  } else if (typeof durationOrOpts === 'number') {
-    duration = durationOrOpts;
-  }
-
-  const textSpan = document.createElement('span');
-  if (leadingIcon === 'check') {
-    const icon = document.createElement('span');
-    icon.className = 'toast-checkmark';
-    icon.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>';
-    toastEl.appendChild(icon);
-  } else if (leadingIcon === 'spinner') {
-    const wp = spinnerModule.createWhirlpool(14);
-    const icon = wp.element;
-    icon.classList.add('toast-whirlpool');
-    icon.style.cssText = 'width:14px;height:14px;margin:0 8px 0 0;display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;';
-    toastEl.appendChild(icon);
-  }
-  textSpan.textContent = msg;
-  toastEl.appendChild(textSpan);
-
-  if (actionLabel && onAction) {
-    // Wrap the action in a small column so we can stack a Ctrl-Z-style hint
-    // directly under the button.
-    const stack = document.createElement('span');
-    stack.style.cssText = 'display:inline-flex;flex-direction:column;align-items:center;gap:1px;margin-left:10px;line-height:1;';
-
-    const btn = document.createElement('button');
-    if (actionIcon) {
-      btn.innerHTML = `<span style="display:inline-flex;align-items:center;gap:5px;">${actionIcon}<span></span></span>`;
-      btn.querySelector('span span').textContent = actionLabel;
-    } else {
-      btn.textContent = actionLabel;
-    }
-    btn.style.cssText = 'padding:2px 10px;border:1px solid var(--fg);border-radius:4px;background:none;color:var(--fg);cursor:pointer;font-size:12px;pointer-events:auto;display:inline-flex;align-items:center;';
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      e.preventDefault();
-      toastEl.classList.remove('show');
-      onAction();
-    });
-    stack.appendChild(btn);
-
-    if (actionHint && window.innerWidth > 768) {
-      const hint = document.createElement('span');
-      hint.textContent = actionHint;
-      hint.style.cssText = 'font-size:9px;opacity:0.55;letter-spacing:0.4px;text-transform:uppercase;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;margin-top:1px;pointer-events:none;';
-      stack.appendChild(hint);
-    }
-
-    toastEl.appendChild(stack);
-    toastEl.style.pointerEvents = 'auto';
-  } else {
-    toastEl.style.pointerEvents = '';
-  }
-
-  // Close button for all toasts — dismiss without waiting for timeout.
-  const closeBtn = document.createElement('button');
-  closeBtn.type = 'button';
-  closeBtn.className = 'toast-close-btn';
-  closeBtn.setAttribute('aria-label', 'Dismiss');
-  closeBtn.title = 'Dismiss';
-  closeBtn.textContent = '×';
-  closeBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    e.preventDefault();
-    clearTimeout(toastEl._hideTimer);
-    toastEl.classList.add('exiting');
-    toastEl.classList.remove('show');
-    toastEl.style.pointerEvents = '';
-  });
-  toastEl.appendChild(closeBtn);
-
-  // Pin to top-right via CSS — clear any legacy inline overrides so the
-  // slide-in-from-right / slide-out-to-left transition can run cleanly.
-  toastEl.style.left = '';
-  toastEl.style.transform = '';
-  toastEl.classList.remove('exiting');
-  toastEl.classList.add('show');
-  clearTimeout(toastEl._hideTimer);
-  toastEl._hideTimer = setTimeout(() => {
-    // Add `exiting` so the CSS rule slides it off to the LEFT instead of
-    // back to the right (where it came from). We piggyback on the same
-    // .toast base; .exiting overrides the resting transform.
-    toastEl.classList.add('exiting');
-    toastEl.classList.remove('show');
-    // Reset pointer-events so an action-toast (which sets it to 'auto'
-    // for its clickable button) doesn't leave the toast intercepting
-    // clicks after it's slid away. Was previously only cleared on the
-    // NEXT plain toast, so a lingering action-toast could appear to
-    // "lock" interaction near the top-right.
-    toastEl.style.pointerEvents = '';
-  }, duration);
+  const options = typeof durationOrOpts === 'number'
+    ? { duration: durationOrOpts }
+    : durationOrOpts || { duration: 2400 };
+  renderToast(msg, options);
 }
 
-/**
- * Show error toast message
- */
 export function showError(msg) {
-  if (!toastEl) {
-    toastEl = document.getElementById('toast');
+  renderToast(msg, { duration: 6000 }, true);
+}
+
+function renderToast(msg, options, error = false) {
+  const el = document.getElementById('toast');
+  if (!el) return;
+  // Only the current message owns listeners and a timer, even mid-swipe.
+  activeToast?.abort();
+  activeToast = new AbortController();
+  const { signal } = activeToast;
+  const { action, onAction, actionHint, actionIcon, leadingIcon } = options;
+  let remaining = options.duration ?? 5000;
+  let timer, started, startX;
+  let dx = 0;
+
+  function resetDrag() {
+    startX = undefined;
+    dx = 0;
+    el.style.transform = '';
+    el.style.opacity = '';
+    el.style.transition = '';
   }
-  _wireToastSwipe(toastEl);
-  toastEl.textContent = '';
-  toastEl.classList.add('error');
-  toastEl.style.left = '';
-  toastEl.style.transform = '';
-  toastEl.classList.remove('exiting');
-  toastEl.classList.add('show');
-  clearTimeout(toastEl._hideTimer);
 
-  const textSpan = document.createElement('span');
-  textSpan.textContent = msg;
-  toastEl.appendChild(textSpan);
+  function dismiss(event) {
+    event?.stopPropagation();
+    activeToast.abort();
+    el.classList.remove('show');
+    el.inert = true;
+    resetDrag();
+  }
 
-  const closeBtn = document.createElement('button');
-  closeBtn.type = 'button';
-  closeBtn.className = 'toast-close-btn';
-  closeBtn.setAttribute('aria-label', 'Dismiss');
-  closeBtn.title = 'Dismiss';
-  closeBtn.textContent = '×';
-  closeBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    e.preventDefault();
-    clearTimeout(toastEl._hideTimer);
-    toastEl.classList.add('exiting');
-    toastEl.classList.remove('show');
-    toastEl.style.pointerEvents = '';
-  });
-  toastEl.appendChild(closeBtn);
+  function pause() {
+    if (timer === undefined) return;
+    clearTimeout(timer);
+    timer = undefined;
+    remaining -= performance.now() - started;
+  }
 
-  toastEl._hideTimer = setTimeout(() => {
-    toastEl.classList.add('exiting');
-    toastEl.classList.remove('show');
-  }, 6000);
+  function resume() {
+    if (timer !== undefined || signal.aborted || startX !== undefined ||
+        el.matches(':focus-within') || (matchMedia('(hover: hover)').matches && el.matches(':hover'))) return;
+    started = performance.now();
+    timer = setTimeout(dismiss, remaining);
+  }
+
+  resetDrag();
+  el.replaceChildren();
+  el.inert = false;
+  el.classList.toggle('error', error);
+  if (error || leadingIcon === 'check') {
+    const icon = document.createElement('span');
+    icon.className = 'toast-icon';
+    const shape = error
+      ? '<circle cx="10" cy="10" r="8"/><path d="M10 6v4.5M10 14h.01"/>'
+      : '<path d="M3 10l4.5 4.5L17 5"/>';
+    icon.innerHTML = '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">' + shape + '</svg>';
+    el.append(icon);
+  } else if (leadingIcon === 'spinner') {
+    const icon = spinnerModule.createWhirlpool(14).element;
+    icon.classList.add('toast-icon');
+    el.append(icon);
+  }
+
+  const message = document.createElement('span');
+  message.className = 'toast-message';
+  message.textContent = msg;
+  el.append(message);
+
+  if (action && typeof onAction === 'function') {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'toast-action';
+    if (actionIcon) button.innerHTML = actionIcon;
+    button.append(action);
+    if (actionHint) {
+      const hint = document.createElement('kbd');
+      hint.textContent = actionHint;
+      button.append(hint);
+    }
+    button.addEventListener('click', event => {
+      dismiss(event);
+      onAction();
+    }, { signal });
+    el.append(button);
+  }
+
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.className = 'toast-close-btn';
+  close.setAttribute('aria-label', 'Dismiss notification');
+  close.innerHTML = '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/></svg>';
+  close.addEventListener('click', dismiss, { signal });
+  el.append(close);
+
+  signal.addEventListener('abort', pause, { once: true });
+  el.addEventListener('mouseenter', pause, { signal });
+  el.addEventListener('mouseleave', resume, { signal });
+  el.addEventListener('focusin', pause, { signal });
+  el.addEventListener('focusout', () => queueMicrotask(resume), { signal });
+  el.addEventListener('touchstart', event => {
+    pause();
+    startX = event.touches[0].clientX;
+    el.style.transition = 'none';
+  }, { signal, passive: true });
+  el.addEventListener('touchmove', event => {
+    if (startX === undefined) return;
+    dx = event.touches[0].clientX - startX;
+    el.style.transform = 'translateX(' + dx + 'px)';
+    el.style.opacity = Math.max(0.2, 1 - Math.abs(dx) / 200);
+  }, { signal, passive: true });
+  function finishDrag(event) {
+    if (event.type === 'touchend' && Math.abs(dx) > 70) return dismiss();
+    resetDrag();
+    resume();
+  }
+  el.addEventListener('touchend', finishDrag, { signal });
+  el.addEventListener('touchcancel', finishDrag, { signal });
+  el.classList.add('show');
+  resume();
 }
 
 /**
  * Smooth-scroll chat history to bottom using rAF lerp.
  * Throttled during streaming so it doesn't fight user scrolling.
  */
-let _scrollThrottleTimer = null;
+export function bindTranscriptScroll() {
+  const box = document.getElementById('chat-history');
+  const button = document.getElementById('scroll-bottom-btn');
+  const bar = document.querySelector('.chat-input-bar');
+  if (!box || !button || !bar) return;
+  let previous = box.scrollTop;
+  let touchY = 0;
+  const gap = () => box.scrollHeight - box.clientHeight - box.scrollTop;
+  function update() {
+    const show = !autoScrollEnabled && gap() > 2;
+    button.classList.toggle('show', show);
+    button.tabIndex = show ? 0 : -1;
+    button.setAttribute('aria-hidden', String(!show));
+  }
+  function position() {
+    const rect = bar.getBoundingClientRect();
+    button.style.bottom = (window.innerHeight - rect.top + 16) + 'px';
+    button.style.right = (window.innerWidth - rect.right + 8) + 'px';
+    update();
+  }
+  const pause = () => {
+    if (box.scrollTop > 0) setAutoScroll(false);
+  };
+  box.addEventListener('wheel', event => {
+    if (event.deltaY < 0 && !event.ctrlKey) pause();
+  }, { passive: true });
+  box.addEventListener('touchstart', event => { touchY = event.touches[0].clientY; }, { passive: true });
+  box.addEventListener('touchmove', event => {
+    const next = event.touches[0].clientY;
+    if (next > touchY) pause();
+    touchY = next;
+  }, { passive: true });
+  box.addEventListener('scroll', () => {
+    if (gap() <= 2) setAutoScroll(true);
+    else if (box.scrollTop < previous) setAutoScroll(false);
+    previous = box.scrollTop;
+    update();
+  }, { passive: true });
+  button.addEventListener('click', () => {
+    scrollHistoryInstant();
+    update();
+  });
+  const observer = new ResizeObserver(position);
+  observer.observe(bar);
+  observer.observe(box);
+  window.addEventListener('resize', position);
+  position();
+}
+
 export function scrollHistory() {
   if (!autoScrollEnabled) return;
   if (!_scrollBox) {
     _scrollBox = document.getElementById('chat-history');
   }
-  // Throttle: only start a new scroll animation every 500ms
-  if (_scrollThrottleTimer) return;
-  _scrollThrottleTimer = setTimeout(() => { _scrollThrottleTimer = null; }, 500);
   if (!_scrollRafId) {
     _scrollRafId = requestAnimationFrame(_smoothScrollStep);
   }
@@ -464,13 +423,7 @@ function _smoothScrollStep() {
   const current = box.scrollTop;
   const diff = target - current;
 
-  // If user scrolled up significantly, don't force them down
-  if (diff > 300) {
-    _scrollRafId = null;
-    return;
-  }
-
-  if (diff <= 1) {
+  if (diff <= 2 || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
     box.scrollTop = target;
     _scrollRafId = null;
     return;
@@ -487,6 +440,7 @@ function _smoothScrollStep() {
  * like loading history or switching sessions.
  */
 export function scrollHistoryInstant() {
+  setAutoScroll(true);
   if (!_scrollBox) {
     _scrollBox = document.getElementById('chat-history');
   }
@@ -836,6 +790,7 @@ const uiModule = {
   showError,
   styledConfirm,
   styledPrompt,
+  bindTranscriptScroll,
   scrollHistory,
   scrollHistoryInstant,
   setAutoScroll,
@@ -1195,6 +1150,7 @@ if (!window._odyEscExpandGuard) {
   const _isVisible = (m) => !m.classList.contains('hidden') && getComputedStyle(m).display !== 'none';
   const _promote = (m) => {
     if (!m?.classList?.contains('modal') || !_isVisible(m)) return;
+    Modals.prepareWindowControls(m);
     // Re-entry guard: setting style.zIndex itself fires the observer that
     // calls us back. Skip if this element is already pinned to the top
     // (matches the current counter) so we don't spin into an infinite loop.

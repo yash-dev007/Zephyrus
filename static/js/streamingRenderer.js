@@ -139,13 +139,9 @@ export function createStreamRenderer(contentEl, { render, hljs } = {}) {
 
   // Render the latest full source text.
   //
-  // PRECONDITION: callers must pass append-only text — each call's `fullText` must
-  // extend the previous one with the already-seen prefix UNCHANGED. Finalized
-  // blocks are frozen and never re-rendered, so a feed that rewrites earlier text
-  // would leave stale frozen blocks (corrected only by the next full re-render).
-  // chat.js satisfies this: its stripToolBlocks output only strips not-yet-finalized
-  // trailing tool syntax, never text that has already been frozen.
+  // Normalizing a provider marker can revise a previously committed block.
   function update(fullText) {
+    const revised = !fullText.startsWith(lastText);
     lastText = fullText;
     if (degraded) {
       fullRender(fullText);
@@ -157,7 +153,7 @@ export function createStreamRenderer(contentEl, { render, hljs } = {}) {
       // finalize() removes the marker — our tail marker is no longer a child of the
       // container. Rebuild from scratch so we never append onto foreign content or
       // touch a detached marker.
-      if (started && (!tailMarker || tailMarker.parentNode !== contentEl)) {
+      if (started && (revised || !tailMarker || tailMarker.parentNode !== contentEl)) {
         started = false;
         committedLen = 0;
         tailShownLen = 0;

@@ -146,6 +146,20 @@ export function makeWindowDraggable(modal, options = {}) {
 
   const _isFullscreen = () => fsClass && modal && modal.classList.contains(fsClass);
 
+  // Keep a click in normal layout. Pinning or undocking on press also
+  // changes the coordinate system before the user has moved the pointer.
+  const _trackPress = (cx, cy) => {
+    movedDuringDrag = false;
+    return (x, y) => {
+      if (!dragging) {
+        if (Math.max(Math.abs(x - cx), Math.abs(y - cy)) <= MOVE_THRESHOLD) return;
+        movedDuringDrag = true;
+        _startDrag(cx, cy);
+      }
+      _onMove(x, y);
+    };
+  };
+
   const _startDrag = (cx, cy) => {
     dragging = true;
     if (modal) modal.classList.add('modal-dragging');
@@ -165,6 +179,11 @@ export function makeWindowDraggable(modal, options = {}) {
     // Pin position so the drag follows the cursor instead of fighting a
     // centering transform / margin. Inline styles win unless CSS uses
     // !important (the fullscreen rules do, by design).
+    // A centered flex item may be narrower than its preferred width.
+    // Keep that width when it leaves flex layout, so text does not reflow.
+    if (!_isFullscreen() && !modal?.matches('.modal-left-docked, .modal-right-docked')) {
+      content.style.width = getComputedStyle(content).width;
+    }
     content.style.position = 'fixed';
     content.style.left = startLeft + 'px';
     content.style.top = startTop + 'px';
@@ -228,9 +247,6 @@ export function makeWindowDraggable(modal, options = {}) {
       return;
     }
     // Windowed: just follow the cursor.
-    if (Math.abs(cx - startX) > MOVE_THRESHOLD || Math.abs(cy - startY) > MOVE_THRESHOLD) {
-      movedDuringDrag = true;
-    }
     content.style.left = (startLeft + cx - startX) + 'px';
     content.style.top = (startTop + cy - startY) + 'px';
     // Corner guard: in the top fullscreen band the side docks stay OFF, so a
@@ -281,10 +297,13 @@ export function makeWindowDraggable(modal, options = {}) {
   header.addEventListener('mousedown', (e) => {
     if (mobileSkip > 0 && window.innerWidth <= mobileSkip) return;
     if (skipSelector && e.target.closest(skipSelector)) return;
+    if (e.button !== 0) return;
     e.preventDefault();
-    movedDuringDrag = false;
-    _startDrag(e.clientX, e.clientY);
-    const onMove = (ev) => _onMove(ev.clientX, ev.clientY);
+    const move = _trackPress(e.clientX, e.clientY);
+    const onMove = (ev) => {
+      if (!ev.buttons) { onUp(ev); return; }
+      move(ev.clientX, ev.clientY);
+    };
     const onUp = (ev) => {
       _onEnd(ev.clientX, ev.clientY);
       document.removeEventListener('mousemove', onMove);
@@ -294,6 +313,7 @@ export function makeWindowDraggable(modal, options = {}) {
       // expanded card / "back to list") runs and undoes the drag intent.
       if (movedDuringDrag) {
         const swallow = (clickEv) => {
+          if (clickEv.target.closest('button, input, select, a, [role="button"]')) return;
           clickEv.stopPropagation();
           clickEv.preventDefault();
         };
@@ -312,11 +332,10 @@ export function makeWindowDraggable(modal, options = {}) {
       if (skipSelector && e.target.closest(skipSelector)) return;
       const t = e.touches[0];
       if (!t) return;
-      movedDuringDrag = false;
-      _startDrag(t.clientX, t.clientY);
+      const move = _trackPress(t.clientX, t.clientY);
       const onMove = (ev) => {
         const tt = ev.touches[0];
-        if (tt) _onMove(tt.clientX, tt.clientY);
+        if (tt) move(tt.clientX, tt.clientY);
       };
       const onEnd = (ev) => {
         const tt = (ev.changedTouches && ev.changedTouches[0]) || null;

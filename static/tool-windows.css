@@ -1,0 +1,231 @@
+/* Shared tool interiors. Keep the outer geometry and docking in style.css. */
+:is(#research-overlay, #cookbook-modal, #calendar-modal, #compare-model-overlay,
+    #gallery-modal, #doclib-modal, #tasks-modal) > .modal-content {
+  padding-inline: clamp(12px, 1.5vw, 20px);
+  font-family: var(--font-ui);
+  background-color: var(--bg);
+}
+:is(#cookbook-modal, #doclib-modal, #tasks-modal, #gallery-modal, #notes-pane)
+:is(.memory-search-input, .gallery-search, .hwfit-search, .cookbook-dl-repo) {
+  min-height: 34px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  background: var(--surface-2);
+  color: var(--fg);
+  padding-inline: 11px;
+  font: 13px var(--font-ui);
+}
+:is(#cookbook-modal, #doclib-modal, #tasks-modal, #gallery-modal, #notes-pane)
+:is(.memory-search-input, .gallery-search, .hwfit-search, .cookbook-dl-repo):focus {
+  border-color: var(--fg-muted);
+}
+:is(#cookbook-modal, #doclib-modal, #gallery-modal, #tasks-modal)
+:is(.cookbook-tabs, .lib-tabs, .gallery-tabs, .tasks-tabs) {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  gap: clamp(10px, 1.4vw, 18px);
+  padding-inline: 0 !important;
+  margin-inline: 0;
+  border-bottom: 1px solid var(--border-subtle);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+:is(#cookbook-modal, #doclib-modal, #gallery-modal, #tasks-modal)
+:is(.cookbook-tab, .lib-tab, .gallery-tab, .tasks-tab) {
+  flex: none;
+  min-width: 0;
+  width: auto;
+  height: auto;
+  min-height: 36px;
+  padding: 8px 2px;
+  background: transparent;
+  color: var(--fg-muted);
+  border: 0;
+  border-radius: 0;
+  border-bottom: 2px solid transparent;
+  font: 500 13px/1.4 var(--font-ui);
+  white-space: nowrap;
+}
+:is(#cookbook-modal, #doclib-modal, #gallery-modal, #tasks-modal)
+:is(.cookbook-tab, .lib-tab, .gallery-tab, .tasks-tab):is(.active, :hover, :focus-visible) {
+  color: var(--fg-strong);
+}
+:is(#cookbook-modal, #doclib-modal, #gallery-modal, #tasks-modal)
+:is(.cookbook-tab, .lib-tab, .gallery-tab, .tasks-tab).active {
+  border-bottom-color: currentColor;
+}
+:is(#cookbook-modal, #doclib-modal, #gallery-modal, #tasks-modal)
+:is(.cookbook-tab, .lib-tab, .gallery-tab, .tasks-tab) > :is(svg, .gallery-tab-icon) { display: none; }
+#gallery-modal .gallery-tab-label { display: inline; font: inherit; }
+
+/* Use the window itself as the surface, keeping boundaries between sections. */
+#cookbook-modal .cookbook-group > .admin-card,
+#doclib-modal .admin-card[data-doclib-panel],
+#tasks-modal .modal-body > .admin-card,
+#research-pane .research-new-job,
+#gallery-modal .gallery-settings .admin-card {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  border-radius: 0;
+  padding: 10px 0;
+}
+#cookbook-modal .cookbook-group[data-backend-group="Search"] + .cookbook-group[data-backend-group="Search"],
+#cookbook-modal .cookbook-settings-stack > .admin-card + .admin-card {
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 8px;
+}
+:is(#cookbook-modal, #doclib-modal, #tasks-modal, #gallery-modal) .admin-card h2 {
+  font: 600 14px/1.4 var(--font-ui);
+  color: var(--fg-strong);
+  border: 0;
+  text-decoration: none;
+}
+:is(#cookbook-modal, #doclib-modal, #tasks-modal, #gallery-modal) .memory-desc {
+  color: var(--fg-muted);
+  opacity: 1;
+  font: 13px/1.45 var(--font-ui);
+}
+:is(#doclib-modal, #tasks-modal, #gallery-modal, #notes-pane)
+:is(.memory-toolbar-btn, .memory-sort-btn, .gallery-select-btn, .notes-select-trigger) {
+  min-height: 30px;
+  font: 12px var(--font-ui);
+  border-color: var(--border-subtle);
+  border-radius: 6px;
+}
+#cookbook-modal .hwfit-toolbar { gap: 8px; align-items: center; }
+#cookbook-modal .hwfit-toolbar .cookbook-field-input {
+  min-height: 32px;
+  font-family: var(--font-ui);
+  border-color: var(--border-subtle);
+  border-radius: 6px;
+}
+#cookbook-modal .hwfit-loading, #gallery-modal .gallery-empty {
+  font: 13px/1.5 var(--font-ui);
+  color: var(--fg-muted);
+  opacity: 1;
+}
+
+#research-pane .research-query-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+  font-size: 14px;
+}
+#research-pane .research-library-link {
+  font: 13px var(--font-ui);
+  color: var(--fg-muted);
+  border: 0;
+  background: transparent;
+  padding: 4px 0;
+  margin: 0;
+  cursor: pointer;
+}
+#research-pane .research-library-link:hover { color: var(--fg-strong); text-decoration: underline; }
+#research-pane .research-query {
+  background: var(--surface-2);
+  border-radius: 8px;
+  border-color: var(--border-subtle);
+  padding: 12px;
+  font: 14px/1.5 var(--font-ui);
+}
+#research-pane .research-query:focus { border-color: var(--fg-muted); box-shadow: none; }
+#research-pane .research-settings-toggle {
+  margin: 8px 0 0;
+  min-height: 32px;
+  padding: 0;
+  border: 0;
+  font-size: 13px;
+}
+#research-pane .research-settings-row { border: 0; gap: 12px; padding: 8px 0; }
+#research-pane .research-setting { top: 0; min-width: min(145px, 100%); }
+#research-pane .research-setting-label {
+  color: var(--fg-muted);
+  opacity: 1;
+  letter-spacing: normal;
+  text-transform: none;
+  font: 12px var(--font-ui);
+  margin-bottom: 5px;
+}
+#research-pane .research-controls-row button { font: 500 13px var(--font-ui); min-height: 34px; }
+#research-pane .research-jobs-list:empty { display: none; }
+
+.tool-empty, #calendar-modal .cal-empty-state {
+  text-align: center;
+  font: 13px/1.5 var(--font-ui);
+  color: var(--fg-muted);
+}
+.tool-empty { display: grid; gap: 6px; padding: 24px 8px; justify-items: center; }
+.tool-empty strong, #calendar-modal .cal-empty-title { font-size: 15px; color: var(--fg-strong); }
+#calendar-modal .cal-empty-msg { font: inherit; opacity: 1; max-width: 35ch; }
+#calendar-modal .cal-btn { min-height: 32px; font: 500 13px var(--font-ui); }
+#tasks-modal .admin-card:has(.tool-empty) > :is(.memory-toolbar, .memory-desc, div:first-child) { display: none !important; }
+#compare-model-overlay .compare-section-label {
+  font: 500 13px var(--font-ui);
+  color: var(--fg-muted);
+  text-transform: none;
+  letter-spacing: normal;
+}
+#compare-model-overlay .compare-section button:not(.active) { border-color: transparent; }
+#compare-model-overlay .compare-section button:enabled:not(.active) {
+  opacity: 1;
+  color: var(--fg-muted);
+}
+#compare-model-overlay .compare-section button:enabled:hover { color: var(--fg-strong); }
+#compare-model-overlay .compare-section button.active {
+  background: var(--surface-2);
+  color: var(--fg-strong);
+  border-color: var(--border);
+}
+#notes-pane .notes-pane-header { background: var(--bg); border-color: var(--border-subtle); }
+#notes-pane .notes-pane-header .modal-minimize-btn { width: 32px; height: 32px; }
+#notes-pane .notes-pane-title { font: 600 16px var(--font-ui); }
+#notes-pane .notes-search-bar { gap: 8px; }
+
+@media (max-width: 540px) {
+  :is(#cookbook-modal, #doclib-modal, #gallery-modal, #tasks-modal)
+  :is(.cookbook-tab, .lib-tab, .gallery-tab, .tasks-tab) {
+    font-size: 12px;
+    min-height: 40px;
+  }
+  #research-pane .research-setting { min-width: 42%; }
+  #research-pane .research-new-job { padding-inline: 8px; }
+  #cookbook-modal .hwfit-toolbar { flex-wrap: wrap; }
+  #cookbook-modal .hwfit-toolbar .hwfit-search { flex: 1 1 100%; order: -1; }
+  #gallery-modal .gallery-toolbar { flex-wrap: wrap; }
+  #gallery-modal .gallery-toolbar .gallery-search-wrap { flex: 1 1 100%; }
+  #gallery-modal .gallery-empty { grid-column: span 2; }
+}
+
+#cookbook-modal .hwfit-toolbar .hwfit-engine-btn { width: 118px; }
+#compare-model-overlay .compare-section-label { opacity: 1; }
+#notes-pane .notes-quick-add::before { content: none; }
+#notes-pane .notes-quick-add { background: var(--bg); box-shadow: none; border-color: var(--border); }
+#notes-pane .notes-empty-msg { font: 13px var(--font-ui); color: var(--fg-muted); opacity: 1; }
+@media (max-width: 768px) {
+  #compare-model-overlay :is(.compare-mode-current, .compare-type-current) { display: none; }
+  #compare-model-overlay .compare-section .compare-toggle-label {
+    display: inline;
+    font: 11px var(--font-ui);
+    color: inherit;
+  }
+  #compare-model-overlay .compare-section button {
+    min-width: 0;
+    min-height: 40px;
+    padding-inline: 2px;
+    height: auto;
+  }
+  #compare-model-overlay .compare-section button > svg { display: none; }
+  #notes-pane .notes-quick-add { top: 0; margin-top: 0; }
+  #notes-pane.notes-view-grid .notes-labels-bar { grid-row: span 12; }
+  #notes-pane.notes-view-grid .notes-quick-add { grid-row: span 17; }
+}
+
+#cookbook-modal .hwfit-search::placeholder { opacity: 1; color: var(--fg-muted); }
+#notes-pane .notes-empty-msg { text-align: center; padding: 22px 8px; grid-column: 1 / -1; }
+#notes-pane .notes-empty-msg button { margin-left: 8px; }
+#gallery-modal .gallery-tab:not(.active) { opacity: 1; }

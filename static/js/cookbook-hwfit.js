@@ -1272,13 +1272,13 @@ export function _hwfitRenderList(el, models) {
     const sys = _hwfitCache?.system;
     const hasHw = sys && ((sys.gpu_vram_gb || 0) > 0 || (sys.total_ram_gb || 0) > 8);
     const hasFilters = !!(document.getElementById('hwfit-search')?.value?.trim()
-      || document.getElementById('hwfit-usecase')?.value
+      || document.getElementById('hwfit-usecase')?.value === 'multimodal'
       || document.getElementById('hwfit-quant')?.value
       || document.getElementById('hwfit-engine')?.value);
     let msg;
-    if (hasFilters) msg = 'No models match these filters — try clearing the search, use-case, quant, or engine.';
+    if (hasFilters) msg = 'No matching models. Clear the search or change a filter.';
     else if (hasHw) msg = 'No models fit — the hardware probe may have under-reported. Try Rescan.';
-    else msg = 'No models fit your hardware';
+    else msg = 'No recommendations yet. Scan your hardware to check compatibility.';
     el.innerHTML = `<div class="hwfit-loading">${msg}</div>`;
     return;
   }

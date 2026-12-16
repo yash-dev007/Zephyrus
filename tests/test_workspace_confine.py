@@ -478,3 +478,74 @@ def test_request_workspace_gate(ws, monkeypatch):
     monkeypatch.setattr(ts, "owner_is_admin_or_single_user", lambda owner: True)
     assert cr._resolve_request_workspace(object(), ws) == (os.path.realpath(ws), "")
     assert cr._resolve_request_workspace(object(), "/nonexistent/xyz") == ("", "/nonexistent/xyz")
+
+
+def test_native_picker_vets_paths_and_preserves_cancel(tmp_path, monkeypatch):
+    from fastapi import HTTPException
+    from starlette.requests import Request
+    import routes.workspace_routes as wr
+
+    pick = next(route.endpoint for route in wr.setup_workspace_routes().routes
+                if route.path == "/api/workspace/pick")
+    monkeypatch.setattr(wr, "owner_is_admin_or_single_user", lambda _: True)
+    request = Request({"type": "http", "scheme": "http", "path": "/api/workspace/pick",
+                       "client": ("127.0.0.1", 5000), "headers": [
+                           (b"host", b"localhost:8000"), (b"origin", b"http://localhost:8000")]})
+    project = tmp_path / "Project with spaces"
+    project.mkdir()
+    monkeypatch.setattr(wr, "_pick_folder", lambda initial: str(project))
+    assert pick(request, {}) == {"native": True, "path": os.path.realpath(project)}
+    monkeypatch.setattr(wr, "_pick_folder", lambda initial: "")
+    assert pick(request, {"path": str(project)}) == {"native": True, "path": None}
+    monkeypatch.setattr(wr, "_pick_folder", lambda initial: str(project / "missing"))
+    with pytest.raises(HTTPException) as error:
+        pick(request, {})
+    assert error.value.status_code == 400
+    monkeypatch.setattr(wr, "_pick_folder", lambda initial: pytest.fail("unexpected desktop dialog"))
+    request.scope["client"] = ("192.0.2.123", 5000)
+    assert pick(request, {}) == {"native": False}
+    request.scope["client"] = ("127.0.0.1", 5000)
+    request.scope["headers"] = [(b"host", b"localhost:8000"), (b"origin", b"http://elsewhere")]
+    with pytest.raises(HTTPException) as error:
+        pick(Request(request.scope), {})
+    assert error.value.status_code == 403
+    monkeypatch.setattr(wr, "owner_is_admin_or_single_user", lambda _: False)
+    with pytest.raises(HTTPException) as error:
+        pick(request, {})
+    assert error.value.status_code == 403
+
+
+@pytest.mark.parametrize("platform,desktop,expected", [
+    ("darwin", "", "osascript"), ("linux", "GNOME", "zenity"), ("linux", "KDE", "kdialog"),
+])
+def test_desktop_dialog_arguments_and_unicode(monkeypatch, platform, desktop, expected):
+    import routes.workspace_routes as wr
+    from unittest.mock import Mock
+
+    monkeypatch.setattr(wr, "sys", SimpleNamespace(platform=platform))
+    monkeypatch.delenv("SSH_CONNECTION", raising=False)
+    monkeypatch.setenv("XDG_CURRENT_DESKTOP", desktop)
+    monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-0")
+    monkeypatch.setattr(wr.shutil, "which", lambda name: "/usr/bin/" + name)
+    path = "/home/user/Project 'A' & \u03bb"
+    run = Mock(return_value=SimpleNamespace(stdout=(path + "\n").encode(), stderr=b"", returncode=0))
+    monkeypatch.setattr(wr.subprocess, "run", run)
+    assert wr._pick_folder(path) == path
+    argv = run.call_args.args[0]
+    assert argv[0].endswith(expected)
+    assert any(path in arg for arg in argv)
+    assert not run.call_args.kwargs.get("shell")
+    run.return_value = SimpleNamespace(stdout=b"\n", stderr=b"", returncode=0 if platform == "darwin" else 1)
+    assert wr._pick_folder(path) == ""
+
+
+def test_linux_headless_or_missing_desktop_uses_server_browser(monkeypatch):
+    import routes.workspace_routes as wr
+    monkeypatch.setattr(wr, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.delenv("DISPLAY", raising=False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    monkeypatch.setattr(wr.subprocess, "run", lambda *a, **kw: pytest.fail("unexpected dialog"))
+    assert wr._pick_folder("/tmp") is None
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setattr(wr.shutil, "which", lambda name: None)
+    assert wr._pick_folder("/tmp") is None

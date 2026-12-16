@@ -1,3 +1,4 @@
+import { topPortalZ } from './js/toolWindowZOrder.js';
 ﻿// ============================================
 // Zephyrus UI — Main Application Orchestrator
 // ES6 module — entry point, no exports (wires all modules together)
@@ -20,12 +21,12 @@ import markdownModule from './js/markdown.js';
 import chatRenderer from './js/chatRenderer.js';
 import sessionModule from './js/sessions.js';
 import memoryModule from './js/memory.js';
-import voiceRecorderModule from './js/voiceRecorder.js';
 import censorModule from './js/censor.js';
 import galleryModule from './js/gallery.js';
 import tasksModule from './js/tasks.js';
 import calendarModule from './js/calendar.js';
 import notesModule from './js/notes.js';
+import agentsModule from './js/agentsPanel.js';
 import adminModule from './js/admin.js';
 import settingsModule from './js/settings.js';
 // Eagerly bind unified minimize/restore behavior across all tool modals.
@@ -43,7 +44,6 @@ import './js/tileManager.js';
 import cookbookModule from './js/cookbook.js';
 import groupModule from './js/group.js';
 import * as researchPanelModule from './js/research/panel.js';
-import ttsModule from './js/tts-ai.js';
 import spinnerModule from './js/spinner.js';
 import { initKeyboardShortcuts } from './js/keyboard-shortcuts.js';
 import { initSidebarLayout, syncRailSide } from './js/sidebar-layout.js';
@@ -362,28 +362,11 @@ function initializeEventListeners() {
     _updateMsgCount();
   }
 
-  // Scrolling
-  el('chat-history').addEventListener('scroll', uiModule.debounce(() => {
-    const box = el('chat-history');
-    const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
-    uiModule.setAutoScroll(atBottom);
-  }, 100));
+  uiModule.bindTranscriptScroll();
   // Close all footer popups immediately on any scroll
   el('chat-history').addEventListener('scroll', () => {
     document.querySelectorAll('.ctx-popup, .memory-used-detail, .msg-overflow-menu').forEach(p => p.remove());
     document.querySelectorAll('.memory-used-pill').forEach(p => { p._openDetail = null; });
-  }, { passive: true });
-
-  el('chat-history').addEventListener('wheel', (e) => {
-    // Only disable auto-scroll when user scrolls UP (deltaY < 0)
-    if (e.deltaY < 0) uiModule.setAutoScroll(false);
-  });
-  let _touchThrottled = false;
-  el('chat-history').addEventListener('touchmove', () => {
-    if (_touchThrottled) return;
-    _touchThrottled = true;
-    uiModule.setAutoScroll(false);
-    requestAnimationFrame(() => { _touchThrottled = false; });
   }, { passive: true });
 
   // Internal #session-id links from AI search results
@@ -428,24 +411,70 @@ function initializeEventListeners() {
 
   const exportMenu = el('export-dropdown-menu');
   if (exportDlBtn && exportMenu) {
-    exportDlBtn.addEventListener('click', (e) => {
+    const pill = el('topbar-session-pill');
+    const triggers = [el('current-meta'), exportDlBtn].filter(Boolean);
+    const items = Array.from(exportMenu.querySelectorAll('.export-dropdown-item'));
+    let opener = exportDlBtn;
+    const syncExpanded = () => triggers.forEach(btn => btn.setAttribute('aria-expanded', String(exportMenu.classList.contains('open'))));
+    new MutationObserver(syncExpanded).observe(exportMenu, { attributes: true, attributeFilter: ['class'] });
+    exportMenu.setAttribute('role', 'menu');
+    exportMenu.setAttribute('aria-label', 'Chat actions');
+    exportDlBtn.setAttribute('aria-label', 'Chat actions');
+    for (const item of items) {
+      item.setAttribute('role', 'menuitem');
+      item.tabIndex = -1;
+    }
+    const close = () => exportMenu.classList.remove('open');
+    const open = (trigger, keyboard) => {
+      window.closeAllPopups(exportMenu);
+      opener = trigger;
+      if (exportMenu.parentElement !== document.body) document.body.appendChild(exportMenu);
+      exportMenu.style.zIndex = String(topPortalZ());
+      exportMenu.classList.add('open');
+      const rect = (pill || trigger).getBoundingClientRect();
+      exportMenu.style.top = (rect.bottom + 5) + 'px';
+      exportMenu.style.right = 'auto';
+      exportMenu.style.left = Math.max(8, Math.min(rect.right - exportMenu.offsetWidth,
+        window.innerWidth - exportMenu.offsetWidth - 8)) + 'px';
+      exportMenu.style.maxHeight = Math.max(0, window.innerHeight - rect.bottom - 14) + 'px';
+      if (keyboard) items[0]?.focus();
+    };
+    for (const trigger of triggers) {
+      trigger.setAttribute('aria-haspopup', 'menu');
+      trigger.setAttribute('aria-controls', exportMenu.id);
+      trigger.addEventListener('keydown', e => {
+        if (e.key === 'ArrowDown' && e.target === trigger) {
+          e.preventDefault();
+          e.stopPropagation();
+          open(trigger, true);
+        }
+      });
+    }
+    syncExpanded();
+    (pill || exportDlBtn).addEventListener('click', e => {
+      if (e.target.closest('input, #session-cost-display')) return;
       e.stopPropagation();
-      if (exportMenu.classList.contains('open')) {
-        exportMenu.classList.remove('open');
-      } else {
-        // Move menu to body so it's not affected by ancestor transforms
-        if (exportMenu.parentElement !== document.body) document.body.appendChild(exportMenu);
-        const rect = exportDlBtn.getBoundingClientRect();
-        exportMenu.style.top = (rect.bottom + 4) + 'px';
-        exportMenu.style.left = 'auto';
-        exportMenu.style.right = (window.innerWidth - rect.right) + 'px';
-        exportMenu.classList.add('open');
-      }
+      if (exportMenu.classList.contains('open')) close();
+      else open(e.target.closest('button') || triggers[0], e.detail === 0);
     });
-    document.addEventListener('click', () => exportMenu.classList.remove('open'));
-    document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && exportMenu.classList.contains('open')) {
-        exportMenu.classList.remove('open');
+    document.addEventListener('click', close);
+    window.addEventListener('resize', close);
+    document.addEventListener('keydown', e => {
+      if (!exportMenu.classList.contains('open')) return;
+      if (e.key === 'Escape' || e.key === 'Tab') {
+        close();
+        opener.focus();
+        return;
+      }
+      const index = items.indexOf(document.activeElement);
+      if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
+        e.preventDefault();
+        const next = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1
+          : (index + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+        items[next]?.focus();
+      } else if (index >= 0 && ['Enter', ' '].includes(e.key)) {
+        e.preventDefault();
+        items[index].click();
       }
     });
     // Opening the sidebar should dismiss any open popup. Many code paths open
@@ -459,15 +488,6 @@ function initializeEventListeners() {
         if (_wasHidden && !nowHidden) window.closeAllPopups();
         _wasHidden = nowHidden;
       }).observe(_sidebarEl, { attributes: true, attributeFilter: ['class'] });
-    }
-    // Clicking session name also opens dropdown
-    const currentMeta = el('current-meta');
-    if (currentMeta) {
-      currentMeta.style.cursor = 'pointer';
-      currentMeta.addEventListener('click', (e) => {
-        e.stopPropagation();
-        exportDlBtn.click();
-      });
     }
   }
 
@@ -490,27 +510,18 @@ function initializeEventListeners() {
           if (ts) raw = raw.replace(ts.textContent, '');
           label = (raw || '').trim() || 'Assistant';
         }
-        const body = child.querySelector('.body');
-        // Prefer dataset.raw (original markdown) over innerText (rendered HTML as text)
-        // to avoid extra newlines and formatting artifacts. Raw text lives on
-        // the outer .msg in the main renderer; keep body.dataset.raw as a legacy
-        // fallback for older/reused render paths.
-        const text = (child.dataset?.raw || body?.dataset?.raw || body?.innerText || body?.textContent || '').trim();
+        const text = chatRenderer.copyMessageText(child).trim();
         if (text) parts.push(`${label}: ${text}`);
       } else if (child.classList?.contains('agent-thread')) {
         const lines = ['[Tool calls]'];
         for (const n of child.querySelectorAll('.agent-thread-node')) {
           const tool = n.querySelector('.agent-thread-tool')?.textContent?.trim() || 'tool';
-          const cmd = n.querySelector('.agent-thread-cmd')?.textContent?.trim() || '';
-          const output = n.querySelector('.agent-tool-output pre')?.textContent?.trim() || '';
-          const status = n.classList.contains('error') ? 'failed' : 'done';
-          let line = `- ${tool} [${status}]`;
-          if (cmd) line += `\n  cmd: ${cmd}`;
-          if (output) {
-            const truncated = output.length > 2000 ? output.slice(0, 2000) + '…' : output;
-            line += `\n  out: ${truncated}`;
+          const agents = n.querySelectorAll('.agent-receipt');
+          for (const item of agents.length ? agents : [n]) {
+            const name = item.querySelector('.agent-thread-tool')?.textContent?.trim() || tool;
+            const status = item.querySelector('.agent-thread-status')?.textContent?.trim() || 'Finished';
+            lines.push('- ' + name + ' [' + status + ']');
           }
-          lines.push(line);
         }
         parts.push(lines.join('\n'));
       }
@@ -539,6 +550,7 @@ function initializeEventListeners() {
       e.stopPropagation();
       exportMenu.classList.remove('open');
       const meta = sessionModule.getSessions().find(s => s.id === sessionModule.getCurrentSessionId());
+      if (!_serializeChatTranscript().trim()) { uiModule.showToast('Nothing to print yet'); return; }
       const sessionName = meta ? meta.name : 'Zephyrus Chat';
       const originalTitle = document.title;
       document.title = sessionName;
@@ -566,6 +578,7 @@ function initializeEventListeners() {
       try {
         const sessionId = sessionModule.getCurrentSessionId();
         const texts = _serializeChatTranscript();
+        if (!texts.trim()) { uiModule.showToast('Nothing to save yet'); return; }
         const meta = sessionModule.getSessions().find(s => s.id === sessionId);
         const title = meta?.name || 'Untitled';
         const res = await fetch(`${API_BASE}/api/document`, {
@@ -605,6 +618,7 @@ function initializeEventListeners() {
       input.type = 'text';
       input.value = currentName;
       input.className = 'session-rename-input';
+      input.setAttribute('aria-label', 'Chat name');
       input.style.cssText = 'font-size:inherit;background:transparent;border:none;border-bottom:1px solid var(--accent, var(--red));color:var(--fg);outline:none;width:100%;padding:0;';
       const origText = metaEl.textContent;
       metaEl.textContent = '';
@@ -1049,12 +1063,6 @@ function initializeEventListeners() {
   // Tasks tool button
   const toolTasksBtn = el('tool-tasks-btn');
   if (toolTasksBtn) {
-  // Agents buttons (sidebar + rail)
-  const agentsBtns = [el("rail-agents"), el("tool-agents-btn")].filter(Boolean);
-  agentsBtns.forEach(btn => {
-    btn.addEventListener("click", () => {
-    });
-  });
     toolTasksBtn.addEventListener('click', () => {
       if (tasksModule) {
         tasksModule.isTasksOpen() ? tasksModule.closeTasks() : tasksModule.openTasks();
@@ -1074,6 +1082,16 @@ function initializeEventListeners() {
         if (calendarModule.isCalendarOpen()) calendarModule.closeCalendar();
         else calendarModule.openCalendar();
       }
+    });
+  }
+
+  // Agents tool button (sidebar entry; the icon rail has its own button)
+  const toolAgentsBtn = el('tool-agents-btn');
+  if (toolAgentsBtn) {
+    toolAgentsBtn.addEventListener('click', async () => {
+      if (window._subagentsEnabled === false) return;
+      const Modals = await import('./js/modalManager.js');
+      if (!Modals.toggle('agents-modal')) agentsModule.togglePanel();
     });
   }
 
@@ -1452,7 +1470,9 @@ function initializeEventListeners() {
         deep_research:   ['research-toggle-btn', 'tool-research-btn', 'overflow-research-btn', 'rail-research'],
         document_editor: ['overflow-doc-btn', 'rail-documents'],
         gallery:         ['tool-gallery-btn', 'rail-gallery'],
+        subagents:       ['rail-agents', 'tool-agents-btn'],
       };
+      window._subagentsEnabled = features.subagents !== false;
       Object.entries(map).forEach(([key, ids]) => {
         if (features[key] === false) {
           ids.forEach(id => { const e = el(id); if (e) e.style.display = 'none'; });
@@ -1479,12 +1499,6 @@ function initializeEventListeners() {
       // tool is blocked server-side (chat_routes / agent_loop). The Gallery
       // holds uploads and past images too, so it stays visible regardless;
       // use the `gallery` feature flag to hide the Gallery entirely.
-      // Hide TTS overflow button when TTS is disabled or no provider configured
-      const ttsOff = settings.tts_enabled === false || !settings.tts_provider || settings.tts_provider === 'disabled';
-      const overflowTts = el('overflow-tts-btn');
-      if (overflowTts) {
-        overflowTts.style.display = ttsOff ? 'none' : '';
-      }
     })
     .catch(() => {});
 
@@ -1646,7 +1660,6 @@ function initializeEventListeners() {
     });
   }
 
-// Voice recording is handled by the dual-purpose send/mic button (see below)
 
   // ── Toggle persistence — delegates to Storage module ──
   function loadToggleState() {
@@ -2259,29 +2272,6 @@ function initializeEventListeners() {
     checkPickerOverflow();
   })();
 
-  // TTS Mode toggle (separate from overflow IIFE for safety)
-  (function initTTSToggle() {
-    const ttsBtn = document.getElementById('overflow-tts-btn');
-    if (!ttsBtn) return;
-    try {
-      const st = loadToggleState();
-      if (st.ttsMode) {
-        ttsBtn.classList.add('active');
-        if (window.aiTTSManager) window.aiTTSManager.autoPlay = true;
-      }
-    } catch(e) {}
-
-    ttsBtn.addEventListener('click', () => {
-      const isActive = !ttsBtn.classList.contains('active');
-      ttsBtn.classList.toggle('active', isActive);
-      if (window.aiTTSManager) window.aiTTSManager.autoPlay = isActive;
-      const s = loadToggleState(); s.ttsMode = isActive; saveToggleState(s);
-      updatePlusDot();
-    });
-  })();
-
-
-  // ── Compare indicator (sidebar only, no overflow) ──
   const compareIndicatorBtn = el('compare-indicator-btn');
   if (compareIndicatorBtn) {
     compareIndicatorBtn.addEventListener('click', () => {
@@ -2410,9 +2400,10 @@ function initializeEventListeners() {
       chk.checked = !chk.checked;
       incognitoBtn.classList.toggle('active', chk.checked);
       const tipEl = el('welcome-tip');
-      incognitoBtn.title = chk.checked ? 'Disable Nobody mode' : 'Enable Nobody mode — no memory, no history saved';
+      incognitoBtn.setAttribute('aria-pressed', String(chk.checked));
+      incognitoBtn.title = chk.checked ? 'Disable Incognito' : 'Enable Incognito — no memory, no chat history';
       if (chk.checked) {
-        incognitoBtn.innerHTML = INCOGNITO_EYE_CLOSED + '<span class="incognito-label">Nobody</span>';
+        incognitoBtn.innerHTML = INCOGNITO_EYE_CLOSED + '<span class="incognito-label">Incognito</span>';
         if (ws) { ws.style.animation = 'none'; ws.offsetHeight; ws.style.animation = 'welcome-enter 0.3s ease-out both'; }
         const welcomeSub = el('welcome-sub');
         if (welcomeSub) {
@@ -2453,7 +2444,7 @@ function initializeEventListeners() {
         ts.research = false;
         Storage.setJSON(Storage.KEYS.TOGGLES, ts);
       } else {
-        incognitoBtn.innerHTML = INCOGNITO_EYE_OPEN + '<span class="incognito-label">Nobody</span>';
+        incognitoBtn.innerHTML = INCOGNITO_EYE_OPEN + '<span class="incognito-label">Incognito</span>';
         if (ws) { ws.style.animation = 'none'; ws.offsetHeight; ws.style.animation = 'welcome-enter 0.3s ease-out both'; }
         const welcomeSub2 = el('welcome-sub');
         if (welcomeSub2) {
@@ -2489,19 +2480,6 @@ function initializeEventListeners() {
       if (_incInd) _incInd.style.display = chk.checked ? '' : 'none';
       // Update active session icon in sidebar
       _syncSessionIncognitoIcon(chk.checked);
-    });
-  }
-
-  // Incognito indicator click — deactivate incognito
-  const incognitoIndicator = el('incognito-indicator');
-  if (incognitoIndicator) {
-    incognitoIndicator.addEventListener('click', () => {
-      if (incognitoBtn) incognitoBtn.click();
-      else {
-        const chk = el('incognito-toggle');
-        if (chk) { chk.checked = false; }
-        incognitoIndicator.style.display = 'none';
-      }
     });
   }
 
@@ -3592,6 +3570,16 @@ function startZephyrusApp() {
     }
   });
 
+  // Rail agents — open the subagent panel
+  const _railAgentsBtn = el('rail-agents');
+  if (_railAgentsBtn) {
+    _railAgentsBtn.addEventListener('click', async () => {
+      if (window._subagentsEnabled === false) return;
+      const Modals = await import('./js/modalManager.js');
+      if (!Modals.toggle('agents-modal')) agentsModule.togglePanel();
+    });
+  }
+
   // Rail chats — click to open the completed background session
   const _railChatsBtn = el('rail-chats');
   if (_railChatsBtn) {
@@ -3710,22 +3698,17 @@ function startZephyrusApp() {
 
   chatForm.onsubmit = handleSubmit;
 
-  // ── Dual-purpose send/mic button ──
+  // ── Send and new chat button ──
   const sendBtn = document.querySelector('.send-btn');
   const messageInput = el('message');
   const modelPickerWrap = document.getElementById('model-picker-wrap');
 
   const _sendIcon = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg>';
-  const _micIcon = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg>';
   const _stopIcon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="3"/></svg>';
   const _newChatIcon = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></svg>';
 
   // Expose icons globally so chat.js updateSubmitButton can use them
-  window._zephyrusBtnIcons = { send: _sendIcon, mic: _micIcon, stop: _stopIcon, newChat: _newChatIcon };
-
-  function _isSttEnabled() {
-    return voiceRecorderModule._sttProvider && voiceRecorderModule._sttProvider !== 'disabled';
-  }
+  window._zephyrusBtnIcons = { send: _sendIcon, stop: _stopIcon, newChat: _newChatIcon };
 
   function _hasAttachments() {
     return fileHandlerModule.getPendingCount && fileHandlerModule.getPendingCount() > 0;
@@ -3737,7 +3720,7 @@ function startZephyrusApp() {
     const nextPhase = hasText ? 'queue' : 'processing';
     if (sendBtn.dataset.phase === nextPhase) return true;
     sendBtn.dataset.phase = nextPhase;
-    sendBtn.classList.remove('mic-mode', 'newchat-mode', 'newchat-expanded', 'anim-spin', 'anim-launch', 'anim-land');
+    sendBtn.classList.remove('newchat-mode', 'newchat-expanded', 'anim-spin', 'anim-launch', 'anim-land');
     if (hasText) {
       sendBtn.innerHTML = _sendIcon;
       sendBtn.title = 'Queue message';
@@ -3754,27 +3737,18 @@ function startZephyrusApp() {
       _updateStreamingSubmitButton();
       return;
     }
-    // Don't override if recording
-    if (sendBtn.dataset.mode === 'recording') return;
     const prevMode = sendBtn.dataset.mode || '';
     const hasText = messageInput && messageInput.value.trim().length > 0;
     const hasFiles = _hasAttachments();
     let newMode;
-    if (!hasText && !hasFiles && _isSttEnabled()) {
-      clearTimeout(sendBtn._collapseTimer);
-      sendBtn.innerHTML = _micIcon;
-      sendBtn.title = 'Record voice';
-      newMode = 'mic';
-      sendBtn.classList.add('mic-mode');
-      sendBtn.classList.remove('newchat-mode', 'newchat-expanded');
-    } else if (!hasText && !hasFiles && !_isSttEnabled()) {
+    if (!hasText && !hasFiles) {
       clearTimeout(sendBtn._collapseTimer);
       // Group chat: always show send button, never newchat mode
       if (groupModule && groupModule.isActive()) {
         sendBtn.innerHTML = _sendIcon;
         sendBtn.title = 'Send to group';
         newMode = 'idle';
-        sendBtn.classList.remove('mic-mode', 'newchat-mode', 'newchat-expanded');
+        sendBtn.classList.remove('newchat-mode', 'newchat-expanded');
       } else {
       // Check if we're already on a fresh empty session (welcome screen visible)
       const isEmptySession = document.getElementById('chat-container')?.classList.contains('welcome-active');
@@ -3784,14 +3758,13 @@ function startZephyrusApp() {
         sendBtn.title = 'Send message';
         newMode = 'idle';
         sendBtn.classList.add('newchat-mode'); // muted gray style
-        sendBtn.classList.remove('mic-mode', 'newchat-expanded');
+        sendBtn.classList.remove('newchat-expanded');
         clearTimeout(sendBtn._expandTimer);
       } else {
         sendBtn.innerHTML = _newChatIcon + '<span class="send-btn-label">+ New</span>';
         sendBtn.title = 'New chat';
         newMode = 'newchat';
         sendBtn.classList.add('newchat-mode');
-        sendBtn.classList.remove('mic-mode');
         // The button stays a 32px compact icon (no auto-expand to label —
         // the "+ New" label inside is for screen readers only; sighted users
         // see the spinning + on hover + the title tooltip).
@@ -3803,7 +3776,7 @@ function startZephyrusApp() {
       newMode = 'send';
       clearTimeout(sendBtn._expandTimer);
       const wasExpanded = sendBtn.classList.contains('newchat-expanded');
-      const wasNewchat = prevMode === 'newchat' || prevMode === 'mic';
+      const wasNewchat = prevMode === 'newchat';
       if (wasExpanded || wasNewchat) {
         // Collapse pill if expanded, then spin arrow in (same as + spin-in)
         if (wasExpanded) sendBtn.classList.remove('newchat-expanded');
@@ -3812,41 +3785,36 @@ function startZephyrusApp() {
           if (sendBtn.dataset.mode !== 'send') return;
           sendBtn.innerHTML = _sendIcon;
           sendBtn.title = 'Send message';
-          sendBtn.classList.remove('mic-mode', 'newchat-mode', 'anim-spin-swap');
+          sendBtn.classList.remove('newchat-mode', 'anim-spin-swap');
           sendBtn.classList.add('anim-spin');
           sendBtn.addEventListener('animationend', () => sendBtn.classList.remove('anim-spin'), { once: true });
         }, delay);
       } else {
         sendBtn.innerHTML = _sendIcon;
         sendBtn.title = 'Send message';
-        sendBtn.classList.remove('mic-mode', 'newchat-mode', 'newchat-expanded', 'anim-spin', 'anim-launch', 'anim-land');
+        sendBtn.classList.remove('newchat-mode', 'newchat-expanded', 'anim-spin', 'anim-launch', 'anim-land');
       }
     }
-    // Animate icon spin — when switching TO newchat or mic (the + or mic
+    // Animate icon spin — when switching TO newchat (the +
     // appearing). The previous `prevMode && ...` guard skipped this after
     // streaming ended (dataset.mode is reset to '' there, an empty falsy
     // string), which let the lingering anim-land class from the stop icon's
     // entry replay on the +, making it look like the + comes from below.
     // Never animate into send mode (arrow) — it should just appear instantly.
-    if (newMode !== prevMode && (newMode === 'newchat' || newMode === 'mic')) {
+    if (newMode !== prevMode && newMode === 'newchat') {
       if (!sendBtn.classList.contains('anim-spin')) {
         sendBtn.classList.remove('anim-launch', 'anim-land');
         sendBtn.classList.add('anim-spin');
         sendBtn.addEventListener('animationend', () => sendBtn.classList.remove('anim-spin'), { once: true });
       }
     }
+    sendBtn.setAttribute('aria-label', newMode === 'send' ? 'Send message' : sendBtn.title);
     sendBtn.dataset.mode = newMode;
   }
 
   if (sendBtn) {
     sendBtn.addEventListener('click', (e) => {
       e.preventDefault();
-
-      // If recording, stop recording
-      if (sendBtn.dataset.mode === 'recording' || voiceRecorderModule.getIsRecording()) {
-        voiceRecorderModule.stopRecording();
-        return;
-      }
 
       const hasText = messageInput && messageInput.value.trim().length > 0;
       const hasFiles = _hasAttachments();
@@ -3857,7 +3825,7 @@ function startZephyrusApp() {
         return;
       }
 
-      // New chat mode — empty input, no attachments, no STT
+      // New chat mode — empty input, no attachments
       if (!hasText && !hasFiles && sendBtn.dataset.mode === 'newchat') {
         if (sessionModule) {
           const sessions = sessionModule.getSessions();
@@ -3871,20 +3839,6 @@ function startZephyrusApp() {
             if (railNew) railNew.click();
           }
         }
-        return;
-      }
-
-      // If input is empty and STT is enabled, start recording
-      if (!hasText && !hasFiles && _isSttEnabled()) {
-        sendBtn.innerHTML = _stopIcon;
-        sendBtn.title = 'Stop recording';
-        sendBtn.dataset.mode = 'recording';
-        sendBtn.classList.add('recording');
-        voiceRecorderModule.startRecording(
-          (audioFile) => fileHandlerModule.addFiles([audioFile]),
-          uiModule.showToast,
-          uiModule.showError
-        );
         return;
       }
 
@@ -3921,7 +3875,7 @@ function startZephyrusApp() {
     });
   }
 
-  // Toggle mic/send icon on input change + hide model picker after enough text
+  // Update send icon on input change + hide model picker after enough text
   if (messageInput) {
     const _debouncedUpdateIcon = uiModule.debounce(_updateSendBtnIcon, 50);
     const _MODEL_PICKER_HIDE_CHARS = 10;
@@ -3953,7 +3907,6 @@ function startZephyrusApp() {
     }, { passive: true });
   }
 
-  // Expose globally so voiceRecorder can trigger update after async fetch
   window._updateSendBtnIcon = _updateSendBtnIcon;
 
   // Initial icon state
@@ -4176,7 +4129,6 @@ function startZephyrusApp() {
   runNonCriticalStartup(() => memoryModule.loadMemories(), 12000);
   
   // Ensure proper initial state
-  voiceRecorderModule.init();
   if (censorModule) censorModule.init();
 
   // Auto-focus message input on load

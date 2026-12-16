@@ -130,9 +130,6 @@ export function initTopbar() {
       subtree: true,
     });
     _syncPill();
-    meta.addEventListener('click', () => {
-      document.getElementById('export-dl-btn')?.click();
-    });
   }
 
   // The workspace module calls this whenever the folder changes.

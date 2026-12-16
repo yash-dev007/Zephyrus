@@ -80,7 +80,7 @@ _BUILTIN_NPX_SERVERS = {
     "builtin_browser": {
         "name": "Built-in: Browser",
         "command": "npx",
-        "args": ["-y", "@playwright/mcp@latest", "--headless", "--caps", "vision"],
+        "args": ["--offline", "-y", "@playwright/mcp@latest", "--headless", "--caps", "vision"],
     }
 }
 
@@ -175,6 +175,12 @@ async def register_builtin_servers(mcp_manager):
             # use, which can take minutes (or hang) on fresh installs without
             # Playwright system deps.
             args = cfg["args"]
+            # Native Windows installs often include Edge but no Google Chrome.
+            if server_id == "builtin_browser" and IS_WINDOWS and any(
+                os.path.isfile(os.path.join(os.environ[root], "Microsoft", "Edge", "Application", "msedge.exe"))
+                for root in ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA") if root in os.environ
+            ):
+                args = [*args, "--browser", "msedge"]
             pkg_spec = _npx_package_from_args(args)
             if pkg_spec and not await _is_npx_package_cached(npx_path, pkg_spec):
                 logger.warning(

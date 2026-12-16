@@ -17,6 +17,7 @@ from typing import List, Optional
 
 import httpx
 
+from fastapi.responses import StreamingResponse
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field, StrictStr
 
@@ -1352,6 +1353,45 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
         """Install a SKILL.md bundle from a public GitHub URL (skills.sh links supported)."""
         require_admin(request)
         user = _owner(request)
+        url = body.url.strip()
+        if "text/event-stream" in request.headers.get("accept", ""):
+            return StreamingResponse(
+                _import_events(url, user), media_type="text/event-stream",
+                headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+            )
+        return await _install_skill(url, user)
+
+    async def _import_events(url, user):
+        queue = asyncio.Queue()
+        loop = asyncio.get_running_loop()
+
+        def report(percent, stage):
+            loop.call_soon_threadsafe(queue.put_nowait, {"percent": percent, "stage": stage})
+
+        async def run():
+            try:
+                result = await _install_skill(url, user, report)
+                await queue.put({**result, "percent": 100, "stage": "Imported"})
+            except HTTPException as exc:
+                await queue.put({"error": exc.detail})
+
+        task = asyncio.create_task(run())
+        last = -1
+        try:
+            while True:
+                event = await queue.get()
+                if "error" not in event:
+                    if event["percent"] <= last:
+                        continue
+                    last = event["percent"]
+                yield "data: " + json.dumps(event) + "\n\n"
+                if event.get("ok") or "error" in event:
+                    break
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def _install_skill(url, user, report=None):
         from services.memory.skill_importer import (
             SkillImportError,
             fetch_skill_bundle,
@@ -1362,14 +1402,20 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
             # worker thread so a large bundle cannot block the event loop, and
             # cap the whole import instead of relying on the per-file timeouts.
             files, _src = await asyncio.wait_for(
-                asyncio.to_thread(fetch_skill_bundle, body.url.strip()),
+                asyncio.to_thread(
+                    fetch_skill_bundle, url,
+                    progress=(lambda fraction: report(10 + int(80 * fraction), "Downloading files"))
+                    if report else None,
+                ),
                 timeout=SKILL_IMPORT_TIMEOUT_SECONDS,
             )
+            if report:
+                report(95, "Saving skill")
             entry = await asyncio.to_thread(
                 skills_manager.import_bundle_from_files,
                 files,
                 owner=user,
-                source_url=body.url.strip(),
+                source_url=url,
             )
         except asyncio.TimeoutError as e:
             raise HTTPException(
