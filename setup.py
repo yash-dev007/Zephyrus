@@ -18,7 +18,7 @@ from src.constants import (
     GENERATED_IMAGES_DIR, DEEP_RESEARCH_DIR, CHROMA_DIR,
     RAG_DIR, MEMORY_VECTORS_DIR, PASSWORD_MIN_LENGTH,
 )
-from core.auth import RESERVED_USERNAMES
+from core.auth import PASSWORD_MAX_BYTES, RESERVED_USERNAMES
 
 DIRS = [
     DATA_DIR,
@@ -76,6 +76,9 @@ def _prompt_admin_credentials():
         if len(password) < PASSWORD_MIN_LENGTH:
             print(f"  Password must be at least {PASSWORD_MIN_LENGTH} characters.")
             continue
+        if len(password.encode("utf-8")) > PASSWORD_MAX_BYTES:
+            print(f"  Password must be at most {PASSWORD_MAX_BYTES} bytes.")
+            continue
         confirm = getpass.getpass("  Confirm password: ")
         if password != confirm:
             print("  Passwords don't match. Try again.")
@@ -100,23 +103,30 @@ def create_default_admin():
         username = os.getenv("ZEPHYRUS_ADMIN_USER", "").strip().lower()
         password = os.getenv("ZEPHYRUS_ADMIN_PASSWORD", "").strip()
 
-        if username and password:
-            # Both provided via env — validate before using
-            if username in RESERVED_USERNAMES:
-                print(f"  [error] ZEPHYRUS_ADMIN_USER '{username}' is a reserved username")
-                return "failed"
-            if len(password) < PASSWORD_MIN_LENGTH:
-                print(f"  [error] ZEPHYRUS_ADMIN_PASSWORD must be at least {PASSWORD_MIN_LENGTH} characters")
-                return "failed"
-        elif sys.stdin.isatty() and not os.getenv("ZEPHYRUS_SKIP_ADMIN_PROMPT"):
-            # Interactive terminal — ask the user
-            username, password = _prompt_admin_credentials()
-        else:
-            # Non-interactive (Docker, CI) — fall back to generated password
-            username = username or "admin"
-            password = password or __import__("secrets").token_urlsafe(18)
+        if not (username and password):
+            if sys.stdin.isatty() and not os.getenv("ZEPHYRUS_SKIP_ADMIN_PROMPT"):
+                # Interactive terminal — ask the user
+                username, password = _prompt_admin_credentials()
+            else:
+                # Non-interactive (Docker, CI) — fall back to generated password
+                username = username or "admin"
+                password = password or __import__("secrets").token_urlsafe(18)
 
         username = username or "admin"
+        # Validate the RESOLVED pair no matter where it came from. This used
+        # to run only when BOTH env vars were set, so a lone short
+        # ZEPHYRUS_ADMIN_PASSWORD (or a lone reserved ZEPHYRUS_ADMIN_USER)
+        # slipped through — the reserved case was then silently dropped by
+        # AuthManager at next boot, leaving the instance with no admin.
+        if username in RESERVED_USERNAMES:
+            print(f"  [error] Admin username '{username}' is a reserved username")
+            return "invalid"
+        if len(password) < PASSWORD_MIN_LENGTH:
+            print(f"  [error] Admin password must be at least {PASSWORD_MIN_LENGTH} characters")
+            return "invalid"
+        if len(password.encode("utf-8")) > PASSWORD_MAX_BYTES:
+            print(f"  [error] Admin password must be at most {PASSWORD_MAX_BYTES} bytes")
+            return "invalid"
         hashed = bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode()
         auth_data = {
             "users": {
@@ -292,6 +302,8 @@ def main():
         print("Login with your existing admin credentials.\n")
     elif admin_status == "skipped":
         print("Admin creation did not happen: dependencies are missing.\nRun 'pip install bcrypt' and rerun setup.\n")
+    elif admin_status == "invalid":
+        print("Admin creation did not happen: the credentials above were rejected.\nFix ZEPHYRUS_ADMIN_USER / ZEPHYRUS_ADMIN_PASSWORD (or rerun interactively) and rerun setup.\n")
     elif admin_status == "failed":
         print("Admin creation did not happen: a system or file error occurred.\nCheck write permissions for the 'data' directory and rerun setup.\n")
     else:  # handling "failed" or any unhandled edge case

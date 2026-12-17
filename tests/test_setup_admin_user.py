@@ -70,3 +70,44 @@ def test_main_loads_admin_password_from_env_file(tmp_path, monkeypatch):
     assert bcrypt.checkpw(
         b"fromenvfile12345", data["users"]["presetuser"]["password_hash"].encode()
     ), "admin password from .env was ignored; a random one was generated"
+
+
+def _setup_for_env_test(tmp_path, monkeypatch):
+    setup_module = _load_setup_module()
+    monkeypatch.setattr(setup_module, "AUTH_FILE", str(tmp_path / "auth.json"))
+    monkeypatch.setenv("ZEPHYRUS_SKIP_ADMIN_PROMPT", "1")
+    return setup_module, tmp_path / "auth.json"
+
+
+def test_create_default_admin_rejects_lone_reserved_env_user(tmp_path, monkeypatch):
+    setup_module, auth_path = _setup_for_env_test(tmp_path, monkeypatch)
+    monkeypatch.setenv("ZEPHYRUS_ADMIN_USER", "demo")
+    monkeypatch.delenv("ZEPHYRUS_ADMIN_PASSWORD", raising=False)
+    assert setup_module.create_default_admin() == "invalid"
+    assert not auth_path.exists()
+
+
+def test_create_default_admin_rejects_lone_short_env_password(tmp_path, monkeypatch):
+    setup_module, auth_path = _setup_for_env_test(tmp_path, monkeypatch)
+    monkeypatch.delenv("ZEPHYRUS_ADMIN_USER", raising=False)
+    monkeypatch.setenv("ZEPHYRUS_ADMIN_PASSWORD", "short")
+    assert setup_module.create_default_admin() == "invalid"
+    assert not auth_path.exists()
+
+
+def test_create_default_admin_rejects_overlong_env_password(tmp_path, monkeypatch):
+    setup_module, auth_path = _setup_for_env_test(tmp_path, monkeypatch)
+    monkeypatch.setenv("ZEPHYRUS_ADMIN_USER", "adminuser")
+    monkeypatch.setenv("ZEPHYRUS_ADMIN_PASSWORD", "y" * 100)
+    assert setup_module.create_default_admin() == "invalid"
+    assert not auth_path.exists()
+
+
+def test_prompt_rejects_overlong_password_and_reprompts(monkeypatch):
+    setup_module = _load_setup_module()
+    passwords = iter(["y" * 100, "valid-password-123", "valid-password-123"])
+    monkeypatch.setattr("getpass.getpass", lambda prompt="": next(passwords))
+    monkeypatch.setattr("builtins.input", lambda prompt="": "admin")
+    username, password = setup_module._prompt_admin_credentials()
+    assert username == "admin"
+    assert password == "valid-password-123"

@@ -51,6 +51,9 @@ ADMIN_PRIVILEGES["block_all_models"] = False
 from src.constants import AUTH_FILE, PASSWORD_MIN_LENGTH
 DEFAULT_AUTH_PATH = AUTH_FILE
 TOKEN_TTL = 60 * 60 * 24 * 7  # 7 days
+# bcrypt's hard input limit. Passwords longer than this (in UTF-8 bytes) are
+# rejected at creation instead of raising ValueError from hashpw (bcrypt 5+).
+PASSWORD_MAX_BYTES = 72
 
 # Usernames the auth + middleware layer reserve as internal "synthetic owner"
 # sentinels; they must never belong to a real account. The most dangerous is
@@ -78,11 +81,61 @@ def normalize_known_username(users: Dict[str, Any], username: str | None) -> Opt
 
 
 def _hash_password(password: str) -> str:
-    return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+    encoded = password.encode("utf-8")
+    # Enforce explicitly rather than relying on bcrypt raising: bcrypt <5
+    # silently truncates over-long inputs instead of raising, and the
+    # requirement is unpinned, so the check must not be version-dependent.
+    if len(encoded) > PASSWORD_MAX_BYTES:
+        raise ValueError(f"password exceeds {PASSWORD_MAX_BYTES} bytes")
+    return bcrypt.hashpw(encoded, bcrypt.gensalt()).decode("utf-8")
 
 
 def _verify_password(password: str, hashed: str) -> bool:
-    return bcrypt.checkpw(password.encode("utf-8"), hashed.encode("utf-8"))
+    if not isinstance(password, str) or not isinstance(hashed, str):
+        # Corrupt stored row (e.g. a numeric/object password_hash from a
+        # hand-edited auth.json): fail closed instead of raising
+        # AttributeError out of the login route.
+        return False
+    encoded = password.encode("utf-8")
+    try:
+        return bcrypt.checkpw(encoded, hashed.encode("utf-8"))
+    except (ValueError, TypeError):
+        if len(encoded) > PASSWORD_MAX_BYTES:
+            # Legacy compatibility: bcrypt <5 silently truncated passwords
+            # to 72 bytes at hash time, so an over-long candidate can still
+            # match a pre-upgrade stored hash. Without it those users are
+            # permanently locked out. The retry is not gated to legacy rows
+            # (a bcrypt hash carries no creation date/version to gate on),
+            # so it also lets an over-long candidate match a new hash of
+            # an exactly-72-byte password. That loses nothing: creation
+            # rejects >72-byte passwords, so no stored hash protects any
+            # entropy beyond byte 72, and matching still requires knowing
+            # the full 72-byte prefix.
+            try:
+                return bcrypt.checkpw(
+                    encoded[:PASSWORD_MAX_BYTES], hashed.encode("utf-8")
+                )
+            except (ValueError, TypeError):
+                return False
+        # Malformed stored hash: fail closed as a plain mismatch rather
+        # than propagating a 500 out of the login route.
+        return False
+
+
+_dummy_hash: Optional[str] = None
+_dummy_hash_lock = threading.Lock()
+
+
+def _timing_dummy_hash() -> str:
+    """Lazily-built bcrypt hash used to equalize login timing for unknown users."""
+    global _dummy_hash
+    if _dummy_hash is None:
+        with _dummy_hash_lock:
+            if _dummy_hash is None:
+                _dummy_hash = bcrypt.hashpw(
+                    secrets.token_hex(16).encode("utf-8"), bcrypt.gensalt()
+                ).decode("utf-8")
+    return _dummy_hash
 
 
 class SetAdminResult(enum.Enum):
@@ -250,6 +303,7 @@ class AuthManager:
         """Return public auth policy constants for the frontend."""
         return {
             "password_min_length": PASSWORD_MIN_LENGTH,
+            "password_max_bytes": PASSWORD_MAX_BYTES,
             "reserved_usernames": sorted(RESERVED_USERNAMES),
             "signup_enabled": self.signup_enabled,
             "session_days": TOKEN_TTL // 86400,
@@ -279,8 +333,16 @@ class AuthManager:
                 return False
             if "users" not in self._config:
                 self._config["users"] = {}
+            try:
+                password_hash = _hash_password(password)
+            except ValueError:
+                logger.warning(
+                    "Refused to create user '%s': password exceeds %d bytes",
+                    username, PASSWORD_MAX_BYTES,
+                )
+                return False
             self._config["users"][username] = {
-                "password_hash": _hash_password(password),
+                "password_hash": password_hash,
                 "created": time.time(),
                 "is_admin": is_admin,
                 "privileges": dict(ADMIN_PRIVILEGES if is_admin else DEFAULT_PRIVILEGES),
@@ -474,12 +536,41 @@ class AuthManager:
 
     def change_password(self, username: str, current_password: str, new_password: str) -> bool:
         username = username.strip().lower()
-        if username not in self.users:
+        # Fail closed on corrupt rows (missing/non-dict user record or
+        # non-string hash in a hand-edited auth.json) instead of raising
+        # KeyError/TypeError out of the route, mirroring verify_password.
+        stored_user = self.users.get(username)
+        if not isinstance(stored_user, dict):
             return False
-        if not _verify_password(current_password, self.users[username]["password_hash"]):
+        verified_hash = stored_user.get("password_hash")
+        if not isinstance(verified_hash, str) or not verified_hash:
+            return False
+        if not _verify_password(current_password, verified_hash):
+            return False
+        try:
+            new_hash = _hash_password(new_password)
+        except ValueError:
+            logger.warning(
+                "Refused password change for '%s': password exceeds %d bytes",
+                username, PASSWORD_MAX_BYTES,
+            )
             return False
         with self._config_lock:
-            self._config["users"][username]["password_hash"] = _hash_password(new_password)
+            # The account may have been deleted, renamed, recreated, or
+            # had its password changed between the verify above and
+            # acquiring the lock (hashing happens outside it). Only write
+            # when the stored hash is still the one that was verified —
+            # existence alone would let a stale verify overwrite a
+            # recreated account's or a concurrent change's password.
+            users = self._config.get("users")
+            if not isinstance(users, dict):
+                return False
+            user = users.get(username)
+            if not isinstance(user, dict):
+                return False
+            if user.get("password_hash") != verified_hash:
+                return False
+            user["password_hash"] = new_hash
             self._save()
         return True
 
@@ -574,9 +665,16 @@ class AuthManager:
 
     def verify_password(self, username: str, password: str) -> bool:
         username = username.strip().lower()
-        if username not in self.users:
+        user = self.users.get(username)
+        hashed = user.get("password_hash") if isinstance(user, dict) else None
+        if not isinstance(hashed, str) or not hashed:
+            # Unknown user (or corrupt row with no hash): still run a real
+            # bcrypt check against a dummy hash so "no such user" costs the
+            # same time as "wrong password" — otherwise login timing reveals
+            # which usernames exist.
+            _verify_password(password, _timing_dummy_hash())
             return False
-        return _verify_password(password, self.users[username]["password_hash"])
+        return _verify_password(password, hashed)
 
     def create_session(self, username: str, password: str) -> Optional[str]:
         """Verify credentials and return a session token, or None."""

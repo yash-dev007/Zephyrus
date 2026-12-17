@@ -1246,6 +1246,12 @@
         if (window._sphereSetBoost) window._sphereSetBoost(false);
         return;
       }
+      if (policy.password_max_bytes && new TextEncoder().encode(password).length > policy.password_max_bytes) {
+        showError(`Password must be at most ${policy.password_max_bytes} bytes`);
+        submitBtn.disabled = false;
+        if (window._sphereSetBoost) window._sphereSetBoost(false);
+        return;
+      }
       if (policy.reserved_usernames.includes(username.toLowerCase())) {
         showError('This username is reserved');
         submitBtn.disabled = false;

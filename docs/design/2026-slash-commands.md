@@ -108,8 +108,9 @@ These are intentionally absent because the backend has no contract for them:
 - `/share` — there is no public share-link endpoint.
 
 Adding any of these requires a real backend feature first. A command that
-prints a success message without performing the action violates
-`PRODUCT.md`'s anti-reference rules.
+prints a success message without performing the action violates the
+anti-reference rule against controls that imply capabilities the backend
+does not provide.
 
 ## Compatibility
 

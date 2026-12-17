@@ -43,6 +43,45 @@ class TestFormatUpstreamError:
         assert msg.startswith("Anthropic rate-limited the request (429).")
         assert "slow down" in msg
 
+    def test_402_out_of_credits_guidance(self):
+        # Sarvam (and peers) return 402 insufficient_quota_error with
+        # "No credits available." when the key's organisation wallet is
+        # empty. The message must say that + where to fix it, labelled
+        # with the provider rather than the raw host.
+        msg = _format_upstream_error(
+            402,
+            '{"error": {"message": "No credits available.", "code": "insufficient_quota_error"}}',
+            "https://api.sarvam.ai/v2",
+        )
+        assert msg.startswith("Sarvam says this API key's organisation is out of credits (402).")
+        assert "billing dashboard" in msg
+        assert "No credits available." in msg
+
+    def test_402_without_quota_detail_is_not_called_out_of_credits(self):
+        # 402 means other things at other providers; only claim an empty
+        # wallet when the body indicates quota/credits/billing.
+        msg = _format_upstream_error(
+            402,
+            '{"error": {"message": "This feature requires a paid plan"}}',
+            "https://api.openai.com/v1",
+        )
+        assert "out of credits" not in msg
+        assert "402" in msg
+        assert "paid plan" in msg
+
+    def test_402_bare_keyword_is_not_called_out_of_credits(self):
+        # A bare "insufficient"/"balance" mention (e.g. insufficient_plan)
+        # must not trigger empty-wallet guidance; only strong quota/credit
+        # phrases do.
+        msg = _format_upstream_error(
+            402,
+            '{"error": {"message": "insufficient_plan: balance feature unavailable"}}',
+            "https://api.openai.com/v1",
+        )
+        assert "out of credits" not in msg
+        assert "402" in msg
+        assert "insufficient_plan" in msg
+
     def test_5xx_reported_as_outage(self):
         msg = _format_upstream_error(503, "", "https://api.deepseek.com")
         assert msg == "DeepSeek is having an outage (HTTP 503)."

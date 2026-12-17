@@ -30,6 +30,7 @@ def _provider_label(url: str) -> str:
         return "cerebras"
     if _host_match(url, "mistral.ai"): return "Mistral"
     if _host_match(url, "deepseek.com"): return "DeepSeek"
+    if _host_match(url, "sarvam.ai"): return "Sarvam"
     if _host_match(url, "nvidia.com"): return "NVIDIA"
     if _host_match(url, "googleapis.com"): return "Google"
     if _host_match(url, "together.xyz", "together.ai"): return "Together"
@@ -102,6 +103,25 @@ def _format_upstream_error(status: int, body: bytes | str, url: str) -> str:
         return f"{provider} returned 404 — check the base URL and model name." + (f" ({detail})" if detail else "")
     if status == 429:
         return f"{provider} rate-limited the request (429)." + (f" {detail}" if detail else "")
+    if status == 402:
+        # Sarvam-style Payment Required = the key's organisation wallet is
+        # empty (insufficient_quota_error, "No credits available."). Only
+        # claim that when the body actually indicates quota/credits/billing;
+        # 402 means other things at other providers.
+        # Require a strong phrase, not a bare keyword: bodies mentioning
+        # e.g. "insufficient_plan" or an unrelated "balance" field on a
+        # 402-for-other-reasons must not be misdiagnosed as an empty wallet.
+        haystack = f"{detail} {body if isinstance(body, str) else ''}".lower().replace("_", " ")
+        if any(k in haystack for k in (
+            "insufficient quota", "insufficient credit", "insufficient balance",
+            "insufficient funds", "no credits", "out of credits", "out of credit",
+            "credit balance", "quota exceeded", "exceeded quota",
+        )):
+            return (
+                f"{provider} says this API key's organisation is out of credits (402). "
+                "Add credits in the provider's billing dashboard — retrying won't help."
+            ) + (f" ({detail})" if detail else "")
+        return f"{provider} returned 402 — payment is required for this request." + (f" ({detail})" if detail else "")
     if status >= 500:
         return f"{provider} is having an outage (HTTP {status})." + (f" {detail}" if detail else "")
     return f"{provider} returned HTTP {status}" + (f": {detail}" if detail else "")
