@@ -112,6 +112,8 @@ function _syncCompareModeFromToolbar(mode) {
   if (!state.isActive) return;
   state._compareMode = mode === 'agent' ? 'agent' : 'chat';
   _setToolbarMode(state._compareMode, false);
+  const webOption = document.getElementById('compare-web-option');
+  if (webOption) webOption.hidden = state._compareMode !== 'agent';
   const headerLabel = document.querySelector('.compare-header-label');
   if (headerLabel) {
     headerLabel.textContent = 'Comparing' + _compareModeLabel() + (state._blindMode ? ' (blind)' : '') + ' · ' + state._timeout + 's timeout';
@@ -218,6 +220,7 @@ async function deactivate(teardown) {
 
   // Restore agent/chat mode to what it was before compare
   _setToolbarMode(state._savedMode, true);
+  restoreToolToggles();
 
   // Delete unsaved sessions, then reload
   if (teardown) {
@@ -325,19 +328,8 @@ async function _buildCompareUI() {
   const _modeToggle = document.querySelector('.mode-toggle');
   if (_modeToggle) { _modeToggle.style.pointerEvents = ''; _modeToggle.style.opacity = ''; }
 
-  // 6. Force tool toggles per compare mode
+  // Search and Research use their own endpoints/flags, independent of the main composer.
   disableToolToggles();
-  if (state._compareMode === 'search') {
-    const webChk = document.getElementById('web-toggle');
-    if (webChk && !webChk.checked) { webChk.checked = true; webChk.dispatchEvent(new Event('change')); }
-    const webBtn = document.getElementById('web-toggle-btn');
-    if (webBtn) webBtn.classList.add('active');
-  } else if (state._compareMode === 'research') {
-    const resChk = document.getElementById('research-toggle');
-    if (resChk && !resChk.checked) { resChk.checked = true; resChk.dispatchEvent(new Event('change')); }
-    const resBtn = document.getElementById('research-toggle-btn');
-    if (resBtn) { resBtn.style.display = ''; resBtn.classList.add('active'); }
-  }
 
   // 7. Hide existing chat container children (preserves event listeners)
   const container = document.getElementById('chat-container');
@@ -369,6 +361,15 @@ async function _buildCompareUI() {
   headerIcon.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="8" height="18" rx="1"/><rect x="14" y="3" width="8" height="18" rx="1"/></svg>';
   headerLeft.appendChild(headerIcon);
   headerLeft.appendChild(headerLabel);
+  const webOption = document.createElement('label');
+  webOption.id = 'compare-web-option';
+  webOption.hidden = state._compareMode !== 'agent';
+  webOption.style.cssText = 'margin-left:8px;font-size:12px;white-space:nowrap;cursor:pointer;';
+  const webInput = document.createElement('input');
+  webInput.type = 'checkbox';
+  webInput.id = 'compare-web-toggle';
+  webOption.append(webInput, ' Web search');
+  headerLeft.appendChild(webOption);
   headerBar.appendChild(headerLeft);
 
   const headerActions = document.createElement('div');
@@ -935,35 +936,15 @@ async function _executeCompare(message) {
     }
 
     // ── Auto-extend timeout ──
-    const researchChk = document.getElementById('research-toggle');
-    const webChkT = document.getElementById('web-toggle');
-    const noTimeLimit = state._compareMode === 'research' || (researchChk && researchChk.checked);
-    const needsLongTimeout = state._compareMode === 'agent' || (webChkT && webChkT.checked);
-    const runTimeout = noTimeLimit ? 999999 : needsLongTimeout ? Math.max(state._timeout, 300) : state._timeout;
+    const runTimeout = state._compareMode === 'research' ? 999999
+      : state._compareMode === 'agent' ? Math.max(state._timeout, 300) : state._timeout;
+    // Snapshot once so sequential panes receive the same permissions.
+    const paneOptions = {
+      timeout: runTimeout,
+      mode: state._compareMode,
+      allowWeb: !!document.getElementById('compare-web-toggle')?.checked,
+    };
 
-    // ── Pre-search if web toggle is on (share same results across all panes) ──
-    let sharedSearchContext = null;
-    let sharedSearchSources = null;
-    const webChk = document.getElementById('web-toggle');
-    const isAgentMode = state._compareMode === 'agent';
-    const webOn = webChk && webChk.checked;
-    // In agent mode, web_search is a tool (handled per-pane); in chat mode, pre-search and share
-    if (webOn && !isAgentMode) {
-      try {
-        const fd = new FormData();
-        fd.append('query', message);
-        const searchRes = await fetch(`${state.API_BASE}/api/search`, { method: 'POST', body: fd });
-        if (searchRes.ok) {
-          const searchData = await searchRes.json();
-          if (searchData.context) sharedSearchContext = searchData.context;
-          if (searchData.sources) sharedSearchSources = searchData.sources;
-        }
-      } catch (err) {
-        console.warn('Compare pre-search failed, panes will search individually:', err);
-      }
-    }
-
-    // ── Show vote bar immediately so user can vote anytime ──
     buildVoteBar(n);
 
     // ── Stream all panes (parallel or sequential based on _parallel flag) ──
@@ -975,7 +956,7 @@ async function _executeCompare(message) {
     if (state._parallel) {
       // Run all panes at once
       await Promise.all(state._paneSessionIds.map((sid, i) =>
-        streamToPane(i, sid, message, aiElements[i], { searchContext: sharedSearchContext, timeout: runTimeout })
+        streamToPane(i, sid, message, aiElements[i], paneOptions)
       ));
     } else {
       // Run one pane at a time (sequential) — active pane full opacity, others dimmed
@@ -990,7 +971,7 @@ async function _executeCompare(message) {
           aiElements[i]._spinner.updateLabel('Processing...');
         }
 
-        await streamToPane(i, state._paneSessionIds[i], message, aiElements[i], { searchContext: sharedSearchContext, timeout: runTimeout });
+        await streamToPane(i, state._paneSessionIds[i], message, aiElements[i], paneOptions);
 
         // Swap opacity: dim current, brighten next
         if (allPanes[i]) allPanes[i].style.opacity = '0.35';

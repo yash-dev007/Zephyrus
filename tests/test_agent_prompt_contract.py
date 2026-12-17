@@ -17,6 +17,17 @@ def no_user_tool_overrides(monkeypatch):
 
 
 @pytest.mark.parametrize("compact", [False, True])
+def test_web_guidance_tracks_available_tools(compact):
+    for tool in ("web_search", "mcp__builtin_browser__browser_navigate"):
+        prompt = agent._assemble_prompt({tool}, compact=compact)
+        assert prompt.count("## Web rules") == 1
+        assert "recent public topic" in prompt and "HTTP 429" in prompt
+        assert "list of psychologists" not in prompt
+        disabled = agent._assemble_prompt({tool}, disabled_tools={tool}, compact=compact)
+        assert "## Web rules" not in disabled
+
+
+@pytest.mark.parametrize("compact", [False, True])
 def test_execution_contract_is_shared_once_and_disabled_domains_are_omitted(compact):
     prompt = agent._assemble_prompt(
         {"python", "read_file", "manage_notes"},
@@ -65,6 +76,7 @@ def test_full_admin_fallback_does_not_advertise_disabled_tools(monkeypatch, comp
     ("search for psychology", False, False),
     ("go to wiki pedia website and search about psycoslogy", False, True),
     ("go to wikipedia page and search about agents", False, True),
+    ("GO TO WIKIPEDIA AND SEARCH ABOUT PSYCO PEOPLE", False, True),
     ("do you have browser acess", False, True),
     ("open https://example.org", True, False),
     ("open main.py", False, False),

@@ -43,12 +43,16 @@ from routes.chat_helpers import (
     _normalize_model_id_from_cache,
     _allowed_models_for_request,
 )
-from src.action_intents import ToolIntent, classify_tool_intent as _classify_tool_intent, is_site_search
+from src.action_intents import (
+    ToolIntent, classify_tool_intent as _classify_tool_intent, is_local_lookup,
+    is_site_search, can_presearch_message, requests_no_web, requests_site_navigation,
+)
 from src.tool_security import apply_plan_restrictions
 from src.tool_policy import (
     WEB_TOOL_NAMES,
     build_effective_tool_policy,
     is_web_search_explicitly_denied,
+    tool_toggle_enabled,
     web_search_enabled_for_turn,
 )
 
@@ -582,7 +586,19 @@ def setup_chat_routes(
             if not is_feature_enabled("deep_research"):
                 raise HTTPException(403, "Deep research is disabled by the administrator.")
 
-        tool_policy = build_effective_tool_policy(last_user_message=message)
+        from src.settings import get_setting
+        tool_policy = build_effective_tool_policy(
+            disabled_tools=get_setting("disabled_tools", []), last_user_message=message,
+        )
+        use_web = (
+            tool_toggle_enabled(use_web)
+            and _classify_tool_intent(message).category == "web"
+            and not is_web_search_explicitly_denied(chat_request.allow_web_search)
+            and not tool_policy.blocks("web_search")
+            # Direct chat has no agent loop to handle named-site lookups.
+            and can_presearch_message(message, allow_site_search=True)
+            and not use_research
+        )
         allow_tool_preprocessing = not tool_policy.block_all_tool_calls
 
         # Inline memory command
@@ -699,7 +715,7 @@ def setup_chat_routes(
         # JSON body as fallback so callers who send {"allow_bash": true}
         # actually get bash enabled.
         allow_bash = form_data.get("allow_bash") or (body or {}).get("allow_bash")
-        allow_web_search = form_data.get("allow_web_search") or (body or {}).get("allow_web_search")
+        allow_web_search = form_data.get("allow_web_search")
         use_rag = form_data.get("use_rag")
         search_context = form_data.get("search_context")  # pre-fetched web search results (compare mode)
         compare_mode = str(form_data.get("compare_mode", "")).lower() == "true"
@@ -731,7 +747,11 @@ def setup_chat_routes(
         # below). Skill extraction should only learn from real agent sessions,
         # not chats we quietly promoted for a notes/calendar intent.
         user_requested_agent = (chat_mode == "agent")
-        _search_enabled = web_search_enabled_for_turn(allow_web_search, use_web)
+        _search_enabled = (
+            web_search_enabled_for_turn(allow_web_search, use_web)
+            and not requests_no_web(message)
+            and not is_local_lookup(message)
+        )
         # Intent auto-escalation: if the user is clearly asking the assistant
         # to create a todo, reminder, or calendar event, promote chat → agent
         # for this turn so the LLM has access to manage_notes / manage_calendar.
@@ -749,10 +769,6 @@ def setup_chat_routes(
                 _tool_intent.category,
                 _tool_intent.reason,
             )
-        elif chat_mode == "chat" and _search_enabled:
-            chat_mode = "agent"
-            auto_escalated = True
-            logger.info("chat→agent auto-escalation: search enabled")
         active_doc_id = str(form_data.get("active_doc_id") or "").strip()
         logger.info(f"[doc-inject] chat_mode={chat_mode}, active_doc_id={active_doc_id!r}")
 
@@ -860,6 +876,9 @@ def setup_chat_routes(
         _explicit_web_intent = bool(_tool_intent and _tool_intent.category == "web")
         if is_web_search_explicitly_denied(allow_web_search) or not _search_enabled:
             disabled_tools.update(WEB_TOOL_NAMES)
+            # The browser is another way to search, including on ambiguous
+            # requests the intent classifier does not recognize.
+            disabled_tools.add("builtin_browser")
         if _explicit_web_intent or is_site_search(message):
             # A direct lookup/search request should not drift into personal
             # tools or shell fallbacks. It can only use web_search/web_fetch
@@ -872,8 +891,7 @@ def setup_chat_routes(
                 "manage_notes", "manage_calendar", "manage_tasks",
                 "api_call",
             })
-            # Agent-mode searches scoped to a site can use its own search UI.
-            # Keep generic searches and chat promotions limited to web tools.
+            # Site requests can use the browser subject to privileges below.
             if not _search_enabled or not is_site_search(message):
                 disabled_tools.add("builtin_browser")
             if _search_enabled:
@@ -927,9 +945,11 @@ def setup_chat_routes(
         # tries to shell out for a request that never needed it, then fails
         # (and looks broken when the shell is disabled).
         if auto_escalated:
-            disabled_tools.update({
-                "bash", "python", "read_file", "write_file", "builtin_browser",
-            })
+            disabled_tools.update({"bash", "python", "read_file", "write_file"})
+            # Only explicit navigation may use the browser from plain chat.
+            # Never undo a browser denial from user or admin policy.
+            if not (_search_enabled and _explicit_web_intent and requests_site_navigation(message)):
+                disabled_tools.add("builtin_browser")
 
         # Disable document tools in compare sessions — they break the pane UI
         if sess.name and sess.name.startswith("[CMP]"):
@@ -960,6 +980,19 @@ def setup_chat_routes(
             last_user_message=message,
         )
         disabled_tools = tool_policy.all_disabled_names()
+        # FormData sends strings, including the truthy string "false".
+        # Tool visibility alone can't guarantee that the model actually checks
+        # current facts. Reuse chat pre-search once for standalone lookups.
+        use_web = (
+            _search_enabled and chat_mode == "agent" and _explicit_web_intent
+            and not (att_ids or active_doc_id or approved_plan or plan_mode or incognito)
+            and can_presearch_message(message)
+            and not tool_policy.blocks("web_search")
+            and not _research_flags["do"]
+            and not search_context
+        )
+        if requests_no_web(message) or is_local_lookup(message):
+            search_context = None
         allow_tool_preprocessing = not tool_policy.block_all_tool_calls
 
         # Inline "remember: ..." commands. The UI streams through this endpoint,
@@ -1558,6 +1591,7 @@ def setup_chat_routes(
                         approved_plan=approved_plan or None,
                         workspace=workspace or None,
                         forced_tools=_forced_tools,
+                        initial_web_sources=web_sources,
                         uploaded_files=ctx.uploaded_files,
                         incognito=incognito,
                     ):

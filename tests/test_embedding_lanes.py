@@ -247,6 +247,8 @@ def test_custom_lane_preserves_default_embedding_client_probe(monkeypatch):
     import src.embeddings as embeddings
 
     embeddings.reset_http_embed_state()
+    monkeypatch.setattr(embeddings, "_in_docker", lambda: False)
+    monkeypatch.setattr(embeddings, "_load_persisted_endpoint", lambda: {})
     monkeypatch.setattr(lanes, "_load_custom_endpoint", lambda: {})
 
     calls = []
@@ -270,6 +272,8 @@ def test_custom_lane_uses_http_down_latch(monkeypatch):
     import src.embeddings as embeddings
 
     embeddings.reset_http_embed_state()
+    monkeypatch.setattr(embeddings, "_in_docker", lambda: False)
+    monkeypatch.setattr(embeddings, "_load_persisted_endpoint", lambda: {})
     calls = []
 
     class DownClient:

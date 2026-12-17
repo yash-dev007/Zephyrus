@@ -3,6 +3,7 @@
 import os
 import asyncio
 import logging
+from src.action_intents import requests_no_web
 from typing import Dict, List, Optional, Any
 
 from fastapi import HTTPException
@@ -139,7 +140,7 @@ class ChatHandler:
         attachment_meta: List[Dict[str, Any]] = []
 
         # Extract URLs and process YouTube comments
-        urls = extract_urls(enhanced_message) if allow_tool_preprocessing else []
+        urls = extract_urls(enhanced_message) if allow_tool_preprocessing and not requests_no_web(message) else []
         youtube_comments: List[str] = []
 
         for url in urls:

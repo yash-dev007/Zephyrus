@@ -1929,13 +1929,7 @@ async function _cmdRagRemove(args, ctx) {
 async function _cmdWebSearch(args, ctx) {
   const query = args.join(' ');
   if (!query) { slashReply('Usage: /search &lt;query&gt;'); return true; }
-  // Enable web toggle for this search, then fall through to normal chat
-  const chk = document.getElementById('web-toggle');
-  const btn = document.getElementById('web-toggle-btn');
-  if (chk) chk.checked = true;
-  if (btn) btn.classList.add('active');
-  uiModule.el('message').value = query;
-  return false; // fall through to normal chat submit
+  return { agentPrompt: `Search the web for ${query}`, webSearch: true };
 }
 
 // ── Search ──

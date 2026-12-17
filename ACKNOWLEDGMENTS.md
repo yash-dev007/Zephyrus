@@ -50,6 +50,12 @@ just composed.
 | [SearXNG](https://github.com/searxng/searxng) | `searxng/searxng:2026.5.31-7159b8aed` (pinned tag; see compose) | Default metasearch backend | AGPL-3.0 |
 | [ChromaDB](https://github.com/chroma-core/chroma) | `chromadb/chroma:latest` | Vector store for memory / RAG | Apache-2.0 |
 | [ntfy](https://github.com/binwiederhier/ntfy) | `binwiederhier/ntfy` | Push notifications (self-hosted reminders) | Apache-2.0 / GPL-2.0 |
+| [Playwright MCP](https://github.com/microsoft/playwright-mcp) | Built from `docker/browser` | Headless browser tools | Apache-2.0 |
+
+The browser service includes Debian Chromium and the unmodified
+[Playwright v1.66.0 seccomp profile](https://github.com/microsoft/playwright/blob/v1.66.0/utils/docker/seccomp_profile.json)
+from Microsoft Playwright ([Apache-2.0](licenses/DeepResearch-Apache-2.0.txt)).
+Chromium package notices are installed under `/usr/share/doc/chromium` in the browser image.
 
 ## Bundled front-end libraries
 

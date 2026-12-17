@@ -3,18 +3,20 @@
 import json
 import logging
 import os
+import re
 import socket
 import time
 from functools import lru_cache
-from typing import List, Optional
+from typing import Callable, Dict, List, Optional
 from urllib.parse import urljoin, urlparse, parse_qs
 
 import httpx
 from bs4 import BeautifulSoup
 
 from src.constants import SEARXNG_INSTANCE, REQUEST_TIMEOUT, WEB_FETCH_USER_AGENT
-from .analytics import RateLimitError, error_logger
-from .query import build_enhanced_query
+from .analytics import RateLimitError
+from .query import build_enhanced_query, matches_site, site_domains
+from .ranking import rank_search_results
 
 logger = logging.getLogger(__name__)
 
@@ -43,7 +45,7 @@ def _mark_searxng_down(instance: str, exc: Exception) -> None:
     _SEARXNG_DOWN_UNTIL[instance] = time.monotonic() + _SEARXNG_COOLDOWN_SECONDS
     logger.warning(
         "SearXNG instance unreachable (%s); skipping it for %.0fs",
-        exc,
+        type(exc).__name__,
         _SEARXNG_COOLDOWN_SECONDS,
     )
 
@@ -51,6 +53,76 @@ def _mark_searxng_down(instance: str, exc: Exception) -> None:
 def _reset_searxng_circuit_breaker() -> None:
     """Clear the outage cooldown (used by tests and manual recovery)."""
     _SEARXNG_DOWN_UNTIL.clear()
+    _reset_provider_breakers()
+
+
+# ── Generic per-provider circuit breakers ──
+# After 3 consecutive failures a provider is skipped for 60s. Rate limits
+# (429) are quota, not outages, and must not trip the breaker.
+_PROVIDER_BREAKER_THRESHOLD = 3
+_PROVIDER_BREAKER_COOLDOWN_SECONDS = 60.0
+_PROVIDER_BREAKERS: Dict[str, dict] = {}
+
+
+def _provider_is_down(name: str) -> bool:
+    entry = _PROVIDER_BREAKERS.get(name)
+    if not entry:
+        return False
+    down_until = entry.get("down_until", 0.0)
+    if not down_until:
+        return False
+    if time.monotonic() < down_until:
+        return True
+    # Cooldown expired: reset so the next attempt is a fresh trial.
+    entry["failures"] = 0
+    entry["down_until"] = 0.0
+    return False
+
+
+def _record_provider_success(name: str) -> None:
+    entry = _PROVIDER_BREAKERS.setdefault(name, {"failures": 0, "down_until": 0.0})
+    entry["failures"] = 0
+    entry["down_until"] = 0.0
+
+
+def _record_provider_failure(name: str) -> None:
+    entry = _PROVIDER_BREAKERS.setdefault(name, {"failures": 0, "down_until": 0.0})
+    entry["failures"] = entry.get("failures", 0) + 1
+    if entry["failures"] >= _PROVIDER_BREAKER_THRESHOLD:
+        entry["down_until"] = time.monotonic() + _PROVIDER_BREAKER_COOLDOWN_SECONDS
+        logger.warning(
+            "Provider %s circuit breaker tripped after %d failures; skipping for %.0fs",
+            name, entry["failures"], _PROVIDER_BREAKER_COOLDOWN_SECONDS,
+        )
+
+
+def _reset_provider_breakers() -> None:
+    """Clear all generic provider breaker state (used by tests)."""
+    _PROVIDER_BREAKERS.clear()
+
+
+class ProviderFailure(list):
+    """Empty list for direct callers, with a safe diagnosis for the chain."""
+
+    def __init__(self, reason: str, retryable: bool = False):
+        super().__init__()
+        self.reason = reason
+        self.retryable = retryable
+
+    @classmethod
+    def http(cls, status):
+        if not isinstance(status, int):
+            return cls("HTTP failure", retryable=True)
+        return cls(f"HTTP {status}", retryable=status >= 500 or status == 408)
+
+
+def _remaining_timeout(deadline, default):
+    if deadline is None:
+        return default
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("provider deadline exceeded")
+    return min(default, remaining)
 
 
 # Provider registry — maps setting value to (label, needs_key, needs_url)
@@ -161,16 +233,16 @@ def _safesearch_for(provider: str) -> Optional[str]:
 
 # ── SearXNG ──
 
-_NEWS_HINTS = ("news", "nyheter", "headlines", "breaking", "latest", "today", "idag")
+_NEWS_HINTS = re.compile(r"\b(news|nyheter|headlines|breaking|today|idag)\b", re.I)
 
 # Default general engines (google/duckduckgo/brave/startpage/wikipedia) are
 # routinely rate-limited / CAPTCHA-blocked on this instance and return nothing.
 # Pin engines that actually respond so non-news queries get results without any
 # third-party API fallback. Override via SEARXNG_GENERAL_ENGINES.
-_GENERAL_ENGINES = os.environ.get("SEARXNG_GENERAL_ENGINES", "bing")
+_GENERAL_ENGINES = os.environ.get("SEARXNG_GENERAL_ENGINES", "yandex,mwmbl")
 # News engines are pinned separately: the `news` category otherwise fans out to
 # every news engine, most of which are blocked and only add latency + log noise.
-_NEWS_ENGINES = os.environ.get("SEARXNG_NEWS_ENGINES", "bing news")
+_NEWS_ENGINES = os.environ.get("SEARXNG_NEWS_ENGINES", "bing news,yandex,mwmbl")
 # Last-resort retry when the primary pinned set returns nothing. Keep this to
 # engines that are known to answer; dropping the pin and querying the full
 # default set just re-hits the blocked engines.
@@ -192,20 +264,21 @@ def _searxng_client_ip() -> str:
 
 
 def searxng_search_api(query: str, count: Optional[int] = None, categories: str = "general",
-                       time_filter: Optional[str] = None) -> List[dict]:
+                       time_filter: Optional[str] = None, timeout: Optional[float] = None) -> List[dict]:
     """Search using SearXNG JSON API. Returns list of {title, url, snippet}."""
     count = count if count is not None else _get_result_count()
+    deadline = time.monotonic() + timeout if timeout is not None else None
     instance = _get_search_instance()
+    if _provider_is_down("searxng"):
+        logger.debug("Skipping SearXNG search: provider breaker tripped")
+        return ProviderFailure("cooldown")
     if _searxng_is_down(instance):
         logger.debug("Skipping SearXNG search: instance marked unreachable")
-        return []
-    api_key = ""
+        return ProviderFailure("cooldown")
     headers = {
         "User-Agent": WEB_FETCH_USER_AGENT,
         "X-Real-IP": _searxng_client_ip(),
     }
-    if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
     # News/fresh queries do badly in the 'general' category — it favours
     # encyclopedic/tourism pages, ignores recency, and (with no language pin)
     # bleeds in foreign-language results. When the agent layer detected
@@ -222,8 +295,8 @@ def searxng_search_api(query: str, count: Optional[int] = None, categories: str 
         "language": "en",
         "safesearch": _safesearch_for("searxng"),
     }
-    q_lc = query.lower()
-    is_news = time_filter is not None or any(h in q_lc for h in _NEWS_HINTS)
+    domains = site_domains(query)
+    is_news = bool(_NEWS_HINTS.search(query)) and not domains
     if is_news and categories == "general":
         # Pin the news engines instead of passing `categories=news`: SearXNG
         # unions an explicit `engines` list with `categories`, so sending both
@@ -232,10 +305,6 @@ def searxng_search_api(query: str, count: Optional[int] = None, categories: str 
             params["engines"] = _NEWS_ENGINES
         else:
             params["categories"] = "news"
-        if time_filter in ("day", "week", "month", "year"):
-            # 'day' is too sparse on most SearXNG news engines — widen to a week
-            # so there's enough volume; the news category already biases recent.
-            params["time_range"] = "week" if time_filter in ("day", "week") else time_filter
     elif categories == "general" and _GENERAL_ENGINES:
         # Same union caveat as above: do not also send `categories=general`.
         params["engines"] = _GENERAL_ENGINES
@@ -243,23 +312,42 @@ def searxng_search_api(query: str, count: Optional[int] = None, categories: str 
         params["categories"] = categories
     try:
         def _parse_results(results):
-            return [
-                {
-                    "title": r.get("title", ""),
-                    "url": r.get("url", ""),
-                    "snippet": r.get("content", ""),
+            unique = {}
+            for r in results:
+                if not isinstance(r, dict) or not isinstance(r.get("url"), str):
+                    continue
+                try:
+                    url = urlparse(r["url"])
+                    if url.scheme not in ("http", "https") or not url.hostname or not matches_site(url.hostname, domains):
+                        continue
+                except ValueError:
+                    continue
+                # Multiple engines can return the same page under both
+                # schemes or with different fragments. Keep the HTTPS hit.
+                key = (url.netloc.lower(), url.path or "/", url.params, url.query)
+                if key in unique and (url.scheme == "http" or unique[key]["url"].startswith("https:")):
+                    continue
+                unique[key] = {
+                    "title": str(r.get("title") or url.hostname),
+                    "url": r["url"],
+                    "snippet": str(r.get("content") or ""),
+                    "age": str(r.get("publishedDate") or r.get("age") or ""),
                 }
-                for r in results[:count]
-                if r.get("url")
-            ]
+            rows = list(unique.values())
+            # SearXNG interleaves engines. Rank before discarding late hits.
+            return rank_search_results(query, rows)[:count] if len(rows) > count else rows
 
         def _run(search_params):
+            if time_filter in ("day", "week", "month", "year"):
+                search_params["time_range"] = time_filter
             response = httpx.get(
                 f"{instance}/search",
                 params=search_params,
                 headers=headers or None,
-                timeout=15,
+                timeout=_remaining_timeout(deadline, 15),
             )
+            if getattr(response, "status_code", None) == 429:
+                raise RateLimitError("SearXNG rate limit hit")
             response.raise_for_status()
             data = response.json()
             return _parse_results(data.get("results", [])), data
@@ -313,42 +401,53 @@ def searxng_search_api(query: str, count: Optional[int] = None, categories: str 
         if not parsed:
             unresponsive = data.get("unresponsive_engines") if isinstance(data, dict) else None
             if unresponsive:
-                logger.info(f"SearXNG unresponsive engines for {query!r}: {unresponsive}")
+                return ProviderFailure("engines unavailable", retryable=True)
+        _record_provider_success("searxng")
         return parsed
+    except RateLimitError:
+        raise
     except Exception as e:
-        logger.warning(f"SearXNG JSON API search failed: {e}")
+        logger.warning("SearXNG JSON API search failed (%s)", type(e).__name__)
+        _record_provider_failure("searxng")
         if _is_connection_failure(e):
             # The HTML fallback talks to the same host and would only repeat
             # the connect timeout; trip the breaker and let the caller fall
             # through to the next provider immediately.
             _mark_searxng_down(instance, e)
-            return []
-        html_results = searxng_search(query, max_results=count)
+            return ProviderFailure("instance unreachable")
+        if deadline is not None and time.monotonic() >= deadline:
+            return ProviderFailure("timeout")
+        html_results = searxng_search(
+            query, max_results=count, timeout=_remaining_timeout(deadline, 10), time_filter=time_filter
+        )
         if html_results:
+            _record_provider_success("searxng")
             logger.info(f"SearXNG HTML fallback returned {len(html_results)} results for: {query}")
         return html_results
 
 
-def searxng_search(query, max_results=10):
+def searxng_search(query, max_results=10, timeout=None, time_filter=None):
     """Search using SearXNG instance - parsing HTML."""
     instance = _get_search_instance()
     if _searxng_is_down(instance):
         logger.debug("Skipping SearXNG HTML search: instance marked unreachable")
-        return []
-    api_key = ""
+        return ProviderFailure("cooldown")
     req_headers = {
         "User-Agent": WEB_FETCH_USER_AGENT,
         "X-Real-IP": _searxng_client_ip(),
     }
-    if api_key:
-        req_headers["Authorization"] = f"Bearer {api_key}"
+    params = {"q": query, "safesearch": _safesearch_for("searxng")}
+    if time_filter in ("day", "week", "month", "year"):
+        params["time_range"] = time_filter
     try:
         response = httpx.get(
             f"{instance}/search",
-            params={"q": query, "safesearch": _safesearch_for("searxng")},
+            params=params,
             headers=req_headers,
-            timeout=10,
+            timeout=timeout if timeout is not None else 10,
         )
+        if getattr(response, "status_code", None) == 429:
+            raise RateLimitError("SearXNG rate limit hit")
         if response.is_success:
             soup = BeautifulSoup(response.text, "html.parser")
             results = []
@@ -360,26 +459,29 @@ def searxng_search(query, max_results=10):
                 url = title_elem.get("href", "")
                 snippet_elem = article.select_one("p.content")
                 snippet = snippet_elem.get_text(strip=True) if snippet_elem else ""
-                results.append({"title": title, "url": url, "snippet": snippet})
+                results.append({"title": title, "url": url, "snippet": snippet, "age": ""})
             logger.info(f"SearXNG search (HTML) returned {len(results)} results")
             return results
+        return ProviderFailure.http(getattr(response, "status_code", None))
+    except RateLimitError:
+        raise
     except Exception as e:
-        logger.error(f"SearXNG search failed: {e}")
+        logger.error("SearXNG search failed (%s)", type(e).__name__)
         if _is_connection_failure(e):
             _mark_searxng_down(instance, e)
-    return []
+    return ProviderFailure("network failure", retryable=True)
 
 
 # ── Brave ──
 
-def brave_search(query: str, count: Optional[int] = None, time_filter: Optional[str] = None) -> List[dict]:
+def brave_search(query: str, count: Optional[int] = None, time_filter: Optional[str] = None, timeout: Optional[float] = None) -> List[dict]:
     """Search using Brave API with key from admin settings or env var."""
     count = count if count is not None else _get_result_count()
     api_key = _get_provider_key("brave") or os.environ.get("DATA_BRAVE_API_KEY") or ""
-    return _brave_search_impl(query, count, time_filter, search_config={"brave_api_key": api_key})
+    return _brave_search_impl(query, count, time_filter, search_config={"brave_api_key": api_key}, timeout=timeout)
 
 
-def _brave_search_impl(query: str, count: int, time_filter: Optional[str] = None, search_config: dict = None) -> List[dict]:
+def _brave_search_impl(query: str, count: int, time_filter: Optional[str] = None, search_config: dict = None, timeout: Optional[float] = None) -> List[dict]:
     """Core Brave API call. Returns a list of result dicts or an empty list on failure."""
     enhanced_query = build_enhanced_query(query, time_filter)
     config = search_config or {}
@@ -390,7 +492,11 @@ def _brave_search_impl(query: str, count: int, time_filter: Optional[str] = None
 
     if not brave_api_key:
         logger.warning("Brave API key not found, returning empty results for fallback")
-        return []
+        return ProviderFailure("missing API key")
+
+    if _provider_is_down("brave"):
+        logger.debug("Skipping Brave search: provider breaker tripped")
+        return ProviderFailure("cooldown")
 
     headers = {"X-Subscription-Token": brave_api_key, "Accept": "application/json"}
     params = {
@@ -409,24 +515,31 @@ def _brave_search_impl(query: str, count: int, time_filter: Optional[str] = None
             "https://api.search.brave.com/res/v1/web/search",
             headers=headers,
             params=params,
-            timeout=REQUEST_TIMEOUT,
+            timeout=timeout if timeout is not None else REQUEST_TIMEOUT,
         )
-        if response.status_code == 429:
+        if getattr(response, "status_code", None) == 429:
             raise RateLimitError("Brave rate limit hit")
         response.raise_for_status()
-    except httpx.RequestError as e:
-        error_logger.error(f"NetworkError during Brave search: {e}")
-        return []
-    except RateLimitError as e:
-        error_logger.error(str(e))
-        return []
+    except RateLimitError:
+        raise
+    except httpx.HTTPStatusError as e:
+        status = getattr(getattr(e, "response", None), "status_code", None)
+        if status == 429:
+            raise RateLimitError("Brave rate limit hit") from e
+        if status is not None and status >= 500:
+            _record_provider_failure("brave")
+        return ProviderFailure.http(status)
+    except httpx.RequestError:
+        _record_provider_failure("brave")
+        return ProviderFailure("network failure", retryable=True)
 
     try:
         data = response.json()
-    except json.JSONDecodeError as e:
-        logger.error(f"Failed to parse Brave API response: {e}")
-        return []
+    except (json.JSONDecodeError, ValueError, httpx.DecodingError):
+        _record_provider_failure("brave")
+        return ProviderFailure("invalid response", retryable=True)
 
+    _record_provider_success("brave")
     results = []
     if "web" in data and "results" in data["web"]:
         for item in data["web"]["results"][:count]:
@@ -437,7 +550,7 @@ def _brave_search_impl(query: str, count: int, time_filter: Optional[str] = None
                 "title": item.get("title", ""),
                 "url": url,
                 "snippet": item.get("description", "") or item.get("content", ""),
-                "age": item.get("date", "") if item.get("date") else "",
+                "age": item.get("date", "") or "",
             })
 
     logger.info(f"Brave search returned {len(results)} results")
@@ -472,19 +585,39 @@ def _resolve_ddg_redirect(raw: str) -> str:
     return resolved
 
 
-def duckduckgo_search(query: str, count: Optional[int] = None, time_filter: Optional[str] = None) -> List[dict]:
-    """Search using DuckDuckGo via the duckduckgo-search library. No API key needed."""
+class VerificationRequired(RateLimitError):
+    """Provider requires human verification. An immediate retry cannot help."""
+
+
+def duckduckgo_search(query: str, count: Optional[int] = None, time_filter: Optional[str] = None, timeout: Optional[float] = None) -> List[dict]:
+    """Search using the optional ddgs library. No API key needed."""
     count = count if count is not None else _get_result_count()
+    if _provider_is_down("duckduckgo"):
+        logger.debug("Skipping DuckDuckGo search: provider breaker tripped")
+        return ProviderFailure("cooldown")
+    deadline = time.monotonic() + timeout if timeout is not None else None
+    timelimit = {"day": "d", "week": "w", "month": "m", "year": "y"}.get(time_filter)
+
     def _html_fallback() -> List[dict]:
         try:
+            params = {"q": query, "kp": _safesearch_for("duckduckgo_html")}
+            if timelimit:
+                params["df"] = timelimit
             response = httpx.get(
                 "https://html.duckduckgo.com/html/",
-                params={"q": query, "kp": _safesearch_for("duckduckgo_html")},
+                params=params,
                 headers={"User-Agent": WEB_FETCH_USER_AGENT},
-                timeout=REQUEST_TIMEOUT,
+                timeout=_remaining_timeout(deadline, REQUEST_TIMEOUT),
             )
+            if getattr(response, "status_code", None) == 429:
+                raise RateLimitError("DuckDuckGo rate limit hit")
             response.raise_for_status()
             soup = BeautifulSoup(response.text, "html.parser")
+            if soup.select_one("#challenge-form, .anomaly-modal") or (
+                getattr(response, "status_code", None) == 202
+                and "confirm this search was made by a human" in response.text.lower()
+            ):
+                raise VerificationRequired("DuckDuckGo requires human verification")
             parsed = []
             for result in soup.select(".result")[:count]:
                 link = result.select_one(".result__a")
@@ -498,26 +631,27 @@ def duckduckgo_search(query: str, count: Optional[int] = None, time_filter: Opti
                     "title": link.get_text(" ", strip=True),
                     "url": url,
                     "snippet": snippet_el.get_text(" ", strip=True) if snippet_el else "",
+                    "age": "",
                 })
             logger.info(f"DuckDuckGo HTML search returned {len(parsed)} results")
+            _record_provider_success("duckduckgo")
             return parsed
+        except RateLimitError:
+            raise
         except Exception as e:
-            logger.warning(f"DuckDuckGo HTML search failed: {e}")
-            return []
+            _record_provider_failure("duckduckgo")
+            if isinstance(e, httpx.HTTPStatusError):
+                return ProviderFailure.http(e.response.status_code)
+            return ProviderFailure("network failure", retryable=True)
 
     try:
         from ddgs import DDGS
     except ImportError:
-        logger.warning("duckduckgo-search package not installed; using HTML fallback")
+        logger.warning("Optional ddgs package unavailable; using HTML fallback")
         return _html_fallback()
 
-    timelimit = None
-    if time_filter:
-        time_map = {"day": "d", "week": "w", "month": "m", "year": "y"}
-        timelimit = time_map.get(time_filter)
-
     try:
-        ddgs = DDGS()
+        ddgs = DDGS(timeout=_remaining_timeout(deadline, 10)) if deadline is not None else DDGS()
         raw = ddgs.text(
             query,
             max_results=count,
@@ -533,17 +667,21 @@ def duckduckgo_search(query: str, count: Optional[int] = None, time_filter: Opti
                 "title": item.get("title", ""),
                 "url": url,
                 "snippet": item.get("body", ""),
+                "age": item.get("date") or item.get("age") or "",
             })
         logger.info(f"DuckDuckGo search returned {len(results)} results")
-        return results or _html_fallback()
+        if results:
+            _record_provider_success("duckduckgo")
+            return results
     except Exception as e:
-        logger.warning(f"DuckDuckGo search failed: {e}")
-        return _html_fallback()
+        _record_provider_failure("duckduckgo")
+        logger.warning("DuckDuckGo search failed (%s)", type(e).__name__)
+    return _html_fallback()
 
 
 # ── Google Programmable Search Engine ──
 
-def google_pse_search(query: str, count: Optional[int] = None, time_filter: Optional[str] = None) -> List[dict]:
+def google_pse_search(query: str, count: Optional[int] = None, time_filter: Optional[str] = None, timeout: Optional[float] = None) -> List[dict]:
     """Search using Google PSE (Custom Search JSON API).
 
     Requires two keys in settings:
@@ -558,7 +696,11 @@ def google_pse_search(query: str, count: Optional[int] = None, time_filter: Opti
 
     if not api_key or not cx:
         logger.warning("Google PSE: missing API key or CX ID")
-        return []
+        return ProviderFailure("missing API key or CX ID")
+
+    if _provider_is_down("google_pse"):
+        logger.debug("Skipping Google PSE search: provider breaker tripped")
+        return ProviderFailure("cooldown")
 
     params = {
         "key": api_key,
@@ -579,33 +721,45 @@ def google_pse_search(query: str, count: Optional[int] = None, time_filter: Opti
         response = httpx.get(
             "https://www.googleapis.com/customsearch/v1",
             params=params,
-            timeout=REQUEST_TIMEOUT,
+            timeout=timeout if timeout is not None else REQUEST_TIMEOUT,
         )
-        if response.status_code == 429:
+        if getattr(response, "status_code", None) == 429:
             raise RateLimitError("Google PSE rate limit hit")
         response.raise_for_status()
-    except httpx.RequestError as e:
-        error_logger.error(f"Google PSE search failed: {e}")
-        return []
-    except RateLimitError as e:
-        error_logger.error(str(e))
-        return []
+    except RateLimitError:
+        raise
+    except httpx.HTTPStatusError as e:
+        status = getattr(getattr(e, "response", None), "status_code", None)
+        if status == 429:
+            raise RateLimitError("Google PSE rate limit hit") from e
+        if status is not None and status >= 500:
+            _record_provider_failure("google_pse")
+        return ProviderFailure.http(status)
+    except httpx.RequestError:
+        _record_provider_failure("google_pse")
+        return ProviderFailure("network failure", retryable=True)
 
     try:
         data = response.json()
-    except json.JSONDecodeError as e:
-        error_logger.error(f"Google PSE returned invalid JSON: {e}")
-        return []
+    except (json.JSONDecodeError, ValueError, httpx.DecodingError):
+        _record_provider_failure("google_pse")
+        return ProviderFailure("invalid response", retryable=True)
 
+    _record_provider_success("google_pse")
     results = []
     for item in data.get("items", [])[:count]:
         url = item.get("link", "")
         if not url:
             continue
+        try:
+            age = item.get("pagemap", {}).get("metatags", [{}])[0].get("article:published_time") or ""
+        except Exception:
+            age = ""
         results.append({
             "title": item.get("title", ""),
             "url": url,
             "snippet": item.get("snippet", ""),
+            "age": age,
         })
 
     logger.info(f"Google PSE returned {len(results)} results")
@@ -614,13 +768,16 @@ def google_pse_search(query: str, count: Optional[int] = None, time_filter: Opti
 
 # ── Tavily ──
 
-def tavily_search(query: str, count: Optional[int] = None, time_filter: Optional[str] = None) -> List[dict]:
+def tavily_search(query: str, count: Optional[int] = None, time_filter: Optional[str] = None, timeout: Optional[float] = None) -> List[dict]:
     """Search using Tavily API. Requires search_api_key or TAVILY_API_KEY env var."""
     count = count if count is not None else _get_result_count()
     api_key = _get_provider_key("tavily") or os.environ.get("TAVILY_API_KEY", "")
     if not api_key:
         logger.warning("Tavily: no API key configured")
-        return []
+        return ProviderFailure("missing API key")
+    if _provider_is_down("tavily"):
+        logger.debug("Skipping Tavily search: provider breaker tripped")
+        return ProviderFailure("cooldown")
 
     payload = {
         "query": query,
@@ -637,24 +794,31 @@ def tavily_search(query: str, count: Optional[int] = None, time_filter: Optional
             "https://api.tavily.com/search",
             json=payload,
             headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-            timeout=REQUEST_TIMEOUT,
+            timeout=timeout if timeout is not None else REQUEST_TIMEOUT,
         )
-        if response.status_code == 429:
+        if getattr(response, "status_code", None) == 429:
             raise RateLimitError("Tavily rate limit hit")
         response.raise_for_status()
-    except httpx.RequestError as e:
-        error_logger.error(f"Tavily search failed: {e}")
-        return []
-    except RateLimitError as e:
-        error_logger.error(str(e))
-        return []
+    except RateLimitError:
+        raise
+    except httpx.HTTPStatusError as e:
+        status = getattr(getattr(e, "response", None), "status_code", None)
+        if status == 429:
+            raise RateLimitError("Tavily rate limit hit") from e
+        if status is not None and status >= 500:
+            _record_provider_failure("tavily")
+        return ProviderFailure.http(status)
+    except httpx.RequestError:
+        _record_provider_failure("tavily")
+        return ProviderFailure("network failure", retryable=True)
 
     try:
         data = response.json()
-    except json.JSONDecodeError as e:
-        error_logger.error(f"Tavily returned invalid JSON: {e}")
-        return []
+    except (json.JSONDecodeError, ValueError, httpx.DecodingError):
+        _record_provider_failure("tavily")
+        return ProviderFailure("invalid response", retryable=True)
 
+    _record_provider_success("tavily")
     results = []
     for item in data.get("results", [])[:count]:
         url = item.get("url", "")
@@ -664,7 +828,7 @@ def tavily_search(query: str, count: Optional[int] = None, time_filter: Optional
             "title": item.get("title", ""),
             "url": url,
             "snippet": item.get("content", ""),
-            "age": item.get("published_date", ""),
+            "age": item.get("published_date", "") or "",
         })
 
     logger.info(f"Tavily returned {len(results)} results")
@@ -673,13 +837,16 @@ def tavily_search(query: str, count: Optional[int] = None, time_filter: Optional
 
 # ── Serper.dev ──
 
-def serper_search(query: str, count: Optional[int] = None, time_filter: Optional[str] = None) -> List[dict]:
+def serper_search(query: str, count: Optional[int] = None, time_filter: Optional[str] = None, timeout: Optional[float] = None) -> List[dict]:
     """Search using Serper.dev API. Requires search_api_key or SERPER_API_KEY env var."""
     count = count if count is not None else _get_result_count()
     api_key = _get_provider_key("serper") or os.environ.get("SERPER_API_KEY", "")
     if not api_key:
         logger.warning("Serper: no API key configured")
-        return []
+        return ProviderFailure("missing API key")
+    if _provider_is_down("serper"):
+        logger.debug("Skipping Serper search: provider breaker tripped")
+        return ProviderFailure("cooldown")
 
     payload = {
         "q": query,
@@ -698,24 +865,31 @@ def serper_search(query: str, count: Optional[int] = None, time_filter: Optional
             "https://google.serper.dev/search",
             json=payload,
             headers={"X-API-KEY": api_key, "Content-Type": "application/json"},
-            timeout=REQUEST_TIMEOUT,
+            timeout=timeout if timeout is not None else REQUEST_TIMEOUT,
         )
-        if response.status_code == 429:
+        if getattr(response, "status_code", None) == 429:
             raise RateLimitError("Serper rate limit hit")
         response.raise_for_status()
-    except httpx.RequestError as e:
-        error_logger.error(f"Serper search failed: {e}")
-        return []
-    except RateLimitError as e:
-        error_logger.error(str(e))
-        return []
+    except RateLimitError:
+        raise
+    except httpx.HTTPStatusError as e:
+        status = getattr(getattr(e, "response", None), "status_code", None)
+        if status == 429:
+            raise RateLimitError("Serper rate limit hit") from e
+        if status is not None and status >= 500:
+            _record_provider_failure("serper")
+        return ProviderFailure.http(status)
+    except httpx.RequestError:
+        _record_provider_failure("serper")
+        return ProviderFailure("network failure", retryable=True)
 
     try:
         data = response.json()
-    except json.JSONDecodeError as e:
-        error_logger.error(f"Serper returned invalid JSON: {e}")
-        return []
+    except (json.JSONDecodeError, ValueError, httpx.DecodingError):
+        _record_provider_failure("serper")
+        return ProviderFailure("invalid response", retryable=True)
 
+    _record_provider_success("serper")
     results = []
     for item in data.get("organic", [])[:count]:
         url = item.get("link", "")
@@ -725,8 +899,25 @@ def serper_search(query: str, count: Optional[int] = None, time_filter: Optional
             "title": item.get("title", ""),
             "url": url,
             "snippet": item.get("snippet", ""),
-            "age": item.get("date", ""),
+            "age": item.get("date", "") or "",
         })
 
     logger.info(f"Serper returned {len(results)} results")
     return results
+
+
+# ── Provider registry ──
+# Uniform signature: (query, count=None, time_filter=None, timeout=None).
+PROVIDER_CALLABLES: Dict[str, Callable] = {
+    "searxng": searxng_search_api,
+    "brave": brave_search,
+    "duckduckgo": duckduckgo_search,
+    "google_pse": google_pse_search,
+    "tavily": tavily_search,
+    "serper": serper_search,
+}
+
+
+def get_provider_callable(name: str) -> Optional[Callable]:
+    """Return the registered callable for ``name`` or None if unknown."""
+    return PROVIDER_CALLABLES.get(name)

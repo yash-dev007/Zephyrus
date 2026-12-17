@@ -113,18 +113,16 @@ def _load_custom_endpoint() -> Dict[str, str]:
 
 
 def _build_fastembed_client():
-    from src.embeddings import FastEmbedClient
+    from src.embeddings import get_local_embedding_client
 
-    client = FastEmbedClient()
-    client.get_sentence_embedding_dimension()
-    return client
+    return get_local_embedding_client()
 
 
 def _build_custom_client():
-    from src.embeddings import EmbeddingClient, get_embedding_client
+    from src.embeddings import get_http_embedding_client
 
-    client = get_embedding_client()
-    if isinstance(client, EmbeddingClient):
+    client = get_http_embedding_client()
+    if client is not None:
         return client
     raise RuntimeError("HTTP embedding lane unavailable")
 
@@ -259,10 +257,14 @@ def build_embedding_lanes(base_name: str) -> List[EmbeddingLane]:
 
     try:
         custom = _build_custom_client()
-        if custom is not None:
-            lanes.append(_create_lane(chroma_client, base_name, LANE_CUSTOM, custom))
     except Exception as e:
-        logger.warning("Custom embedding lane unavailable for %s: %s", base_name, e)
+        logger.debug("Custom embedding lane unavailable for %s: %s", base_name, e)
+    else:
+        if custom is not None:
+            try:
+                lanes.append(_create_lane(chroma_client, base_name, LANE_CUSTOM, custom))
+            except Exception as e:
+                logger.warning("Custom embedding collection unavailable for %s: %s", base_name, e)
 
     try:
         fastembed = _build_fastembed_client()

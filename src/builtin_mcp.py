@@ -175,6 +175,19 @@ async def register_builtin_servers(mcp_manager):
             # use, which can take minutes (or hang) on fresh installs without
             # Playwright system deps.
             args = cfg["args"]
+            browser_url = os.environ.get("ZEPHYRUS_BROWSER_MCP_URL") if server_id == "builtin_browser" else None
+            if browser_url:
+                # Compose runs the sandboxed browser separately, without the
+                # app's credentials, workspace or persistent data mounts.
+                try:
+                    ok = await mcp_manager.connect_server(
+                        server_id=server_id, name=cfg["name"], transport="http", url=browser_url,
+                    )
+                    if not ok:
+                        logger.warning("Browser MCP service did not finish discovery")
+                except Exception:
+                    logger.exception("Browser MCP service failed to connect")
+                continue
             # Native Windows installs often include Edge but no Google Chrome.
             if server_id == "builtin_browser" and IS_WINDOWS and any(
                 os.path.isfile(os.path.join(os.environ[root], "Microsoft", "Edge", "Application", "msedge.exe"))

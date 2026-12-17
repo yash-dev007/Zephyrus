@@ -41,6 +41,8 @@ from src.agent.prompts import (
     _with_workspace_file_tools,
     build_active_plan_note,
 )
+from src.agent.web_evidence import collect_web_evidence, web_evidence_notice, web_guidance
+from src.chat_processor import PRESEARCH_FAILED
 from src.agent.text import (
     _block_args,
     _extract_last_user_message,
@@ -720,6 +722,7 @@ async def stream_agent_loop(
     workload: str = "foreground",
     _is_teacher_run: bool = False,
     incognito: bool = False,
+    initial_web_sources: Optional[list] = None,
 ) -> AsyncGenerator[str, None]:
     """Compatibility wrapper for the historical 24-parameter API.
 
@@ -755,6 +758,7 @@ async def stream_agent_loop(
         workload=workload,
         is_teacher_run=_is_teacher_run,
         incognito=bool(incognito),
+        initial_web_sources=tuple(initial_web_sources or ()),
     )
     _gen = _stream_agent_loop(config)
     try:
@@ -810,6 +814,17 @@ async def _stream_agent_loop(
     workspace = config.workspace
     workload = config.workload
     _is_teacher_run = config.is_teacher_run
+    lookup_failed = any(
+        msg.get("role") == "system" and msg.get("content") == PRESEARCH_FAILED
+        for msg in config.messages
+    )
+
+    web_evidence = {}
+    if config.initial_web_sources:
+        for msg in config.messages:
+            metadata = msg.get("metadata")
+            if isinstance(metadata, dict) and metadata.get("source") == "web search results":
+                collect_web_evidence(web_evidence, config.initial_web_sources, msg["content"])
 
     prepared = await prepare_run(
         config,
@@ -871,6 +886,7 @@ async def _stream_agent_loop(
     time_to_first_token = None
     first_token_received = False
     tool_events = []   # Persist tool executions for history reload
+    web_sources = list(config.initial_web_sources)
     round_texts = []   # Cleaned text per round for history reload
     # Completion-verifier state (mechanism 3a). _effectful_used flips on when
     # a tool that produces a checkable artifact runs; the verifier only fires
@@ -982,6 +998,16 @@ async def _stream_agent_loop(
                 round_messages[0] = {**messages[0], "content": directive + "\n\n" + (messages[0].get("content") or "")}
             else:
                 round_messages.insert(0, {"role": "system", "content": directive})
+        guidance = web_guidance(len(web_sources), lookup_failed)
+        if guidance:
+            # Keep native assistant/tool pairs contiguous and use current counts
+            # without accumulating stale instructions across rounds.
+            round_messages = list(round_messages)
+            if round_messages and round_messages[0].get("role") == "system":
+                first = round_messages[0]
+                round_messages[0] = {**first, "content": (first.get("content") or "") + "\n\n" + guidance}
+            else:
+                round_messages.insert(0, {"role": "system", "content": guidance})
         agent_stream_timeout = int(get_setting("agent_stream_timeout_seconds", 300) or 300)
 
         _tool_names_sent = [t.get("function", {}).get("name") for t in (all_tool_schemas or []) if t.get("function")]
@@ -1484,7 +1510,9 @@ async def _stream_agent_loop(
 
         # Execute each tool block. The executor owns per-tool side effects,
         # progress streaming, result formatting, and UI events.
-        _tool_state = ToolExecutionState(total_tool_calls=total_tool_calls)
+        _tool_state = ToolExecutionState(
+            total_tool_calls=total_tool_calls, web_sources=web_sources, web_evidence=web_evidence,
+        )
         _tool_ctx = ToolExecutionContext(
             round_num=round_num,
             max_tool_calls=max_tool_calls,
@@ -1528,6 +1556,9 @@ async def _stream_agent_loop(
         _ody_notes_tool_completed = _tool_state.ody_notes_tool_completed
         full_response = _tool_ctx.full_response
         _relevant_tools = _tool_ctx.relevant_tools
+        web_events = [e for e in tool_events if e["tool"] in {"web_fetch", "web_search"}]
+        if web_events:
+            lookup_failed = all(e["exit_code"] for e in web_events)
 
         # Repeated-failure breaker. The stall detector above needs an identical
         # repeated call; this catches the other loop: the same *operation*
@@ -1753,6 +1784,17 @@ async def _stream_agent_loop(
                 if _notes_summary:
                     full_response = _notes_summary
                 break
+
+    if not _stream_failed and not _awaiting_user:
+        notice = web_evidence_notice(
+            _strip_think_blocks(full_response), len(web_sources), lookup_failed, web_evidence,
+        )
+        if notice:
+            suffix = "\n\n" + notice
+            full_response += suffix
+            if round_texts:
+                round_texts[-1] += suffix
+            yield sse({"delta": suffix})
 
     # --- Final metrics ---
     total_duration = time.time() - total_start

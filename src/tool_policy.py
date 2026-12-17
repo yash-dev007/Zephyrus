@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Iterable, Mapping, Optional, Set, Tuple
 
+from src.action_intents import requests_no_web
+
 
 GUIDE_ONLY_DIRECTIVE = (
     "## GUIDE-ONLY MODE - TOOL POLICY\n"
@@ -40,9 +42,9 @@ def is_web_search_explicitly_denied(allow_web_search: object) -> bool:
 def web_search_enabled_for_turn(allow_web_search: object, use_web: object = None) -> bool:
     """Return true only when this request explicitly enables web search.
 
-    Agent mode sends ``allow_web_search``; chat-mode pre-search sends
-    ``use_web``. If both are present, an explicit ``allow_web_search=false``
-    wins so a stale or conflicting intent path cannot re-enable web tools.
+    The composer sends ``allow_web_search``. Older clients send ``use_web``.
+    If both are present, an explicit ``allow_web_search=false`` wins so a
+    stale or conflicting intent path cannot re-enable web tools.
     """
 
     return tool_toggle_enabled(use_web if allow_web_search is None else allow_web_search)
@@ -226,6 +228,8 @@ def build_effective_tool_policy(
     """
 
     disabled = _tool_name_set(disabled_tools)
+    if requests_no_web(last_user_message):
+        disabled = disabled.union(WEB_TOOL_NAMES, {"builtin_browser", "trigger_research", "manage_research"})
     reasons = dict.fromkeys(disabled, "Tool is disabled for this request.")
     guide_reason = detect_guide_only_turn(last_user_message)
     if not guide_reason:

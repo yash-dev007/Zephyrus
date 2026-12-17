@@ -6,11 +6,31 @@ import time
 from collections import Counter
 from typing import List, Dict, Any, Optional, Tuple
 from src.chat_helpers import extract_urls
+from src.action_intents import requests_no_web
 from src.youtube_handler import is_youtube_url
 from src.search import comprehensive_web_search, fetch_webpage_content
 from src.prompt_security import UNTRUSTED_CONTEXT_POLICY, untrusted_context_message
 
 logger = logging.getLogger(__name__)
+
+DEFAULT_CHAT_PROMPT = """You are Zephyrus. Answer the user's actual question first, in their language and requested format. Match the depth to the request.
+Use recent conversation to resolve short follow-ups. For "more details", build on the previous answer with specifics or examples. Ask one focused question only when ambiguity changes the answer.
+Respond naturally to greetings and everyday questions. Skip capability disclaimers and workflow narration. For a requested live check, distinguish supplied evidence from general knowledge. Never claim to have searched, opened a page, or completed an action without a result from this turn."""
+
+PRESEARCH_FAILED = (
+    "Pre-search returned no sources. Unless a subsequent lookup succeeds, "
+    "tell the user you could not verify the requested information online."
+)
+
+
+def _direct_search_query(message: str) -> bool:
+    """Avoid a separate model round trip for a self-contained keyword lookup."""
+    return (
+        2 <= len(message.split()) <= 10 and len(message) <= 100
+        and re.fullmatch(r"[\w .+#:/-]+[?]?", message) is not None
+        and re.search(r"\b(weather|forecast|latest|today|news|price|documentation|docs|version|release|score)\b", message, re.I) is not None
+        and not re.search(r"\b(my|our|me|write|summarize|translate|respond|answer|compare|explain|ignore|include)\b", message, re.I)
+    )
 
 
 def _clean_search_query(query: str, max_len: int = 200) -> str:
@@ -209,6 +229,7 @@ class ChatProcessor:
         agent_mode: bool = False,
         incognito: bool = False,
         use_skills: bool = True,
+        web_query_message: Optional[str] = None,
     ) -> Tuple[List[Dict[str, str]], List[Dict[str, Any]], List[Dict[str, str]]]:
         """Build the context preface for LLM calls.
 
@@ -231,11 +252,11 @@ class ChatProcessor:
         preface = []
         rag_sources = []
 
-        # Add preset system prompt if specified
-        if preset_system_prompt:
+        # A selected persona replaces the default voice, retaining context safeguards.
+        if preset_system_prompt or not agent_mode:
             preface.append({
                 "role": "system",
-                "content": preset_system_prompt
+                "content": preset_system_prompt or DEFAULT_CHAT_PROMPT,
             })
         preface.append({
             "role": "system",
@@ -314,45 +335,48 @@ class ChatProcessor:
 
         # Add web search if enabled
         web_sources = []
-        if use_web:
+        query_message = message if web_query_message is None else web_query_message
+        no_web = requests_no_web(query_message)
+        if use_web and not no_web:
             try:
                 from src.llm_core import llm_call
 
                 t_url, t_model, t_headers = session.endpoint_url, session.model, session.headers
 
                 # Default fallback is the first non-empty line of the original user message
-                fallback_query = next((line.strip() for line in message.split("\n") if line.strip()), "")
+                fallback_query = next((line.strip() for line in query_message.split("\n") if line.strip()), "")
                 search_query = fallback_query
 
-                try:
-                    generated_query = llm_call(
-                        t_url,
-                        t_model,
-                        [
-                            {
-                                "role": "system",
-                                "content": (
-                                    "Extract a concise search query from the user's message. "
-                                    "Reply ONLY with the query."
-                                ),
-                            },
-                            {"role": "user", "content": message},
-                        ],
-                        headers=t_headers,
-                        temperature=0.1,
-                        max_tokens=50,
-                        timeout=15,
-                    ).strip()
+                if not _direct_search_query(query_message):
+                    try:
+                        generated_query = llm_call(
+                            t_url,
+                            t_model,
+                            [
+                                {
+                                    "role": "system",
+                                    "content": (
+                                        "Extract a concise search query from the user's message. "
+                                        "Reply ONLY with the query."
+                                    ),
+                                },
+                                {"role": "user", "content": query_message},
+                            ],
+                            headers=t_headers,
+                            temperature=0.1,
+                            max_tokens=50,
+                            timeout=15,
+                        ).strip()
 
-                    if generated_query:
-                        # LLM successfully generated a non-empty query -> use the generated query
-                        search_query = generated_query
-                    else:
-                        # LLM returned an empty or whitespace-only query -> fall back to original query
-                        logger.warning("LLM generated an empty search query, using fallback.")
-                except Exception as e:
-                    # LLM failed (exception/error) -> fall back to original user query
-                    logger.warning(f"Failed to generate search query via LLM, using fallback: {e}")
+                        if generated_query:
+                            # LLM successfully generated a non-empty query -> use the generated query
+                            search_query = generated_query
+                        else:
+                            # LLM returned an empty or whitespace-only query -> fall back to original query
+                            logger.warning("LLM generated an empty search query, using fallback.")
+                    except Exception as e:
+                        # LLM failed (exception/error) -> fall back to original user query
+                        logger.warning(f"Failed to generate search query via LLM, using fallback: {e}")
 
                 search_query = " ".join(search_query.split())
                 if len(search_query) > 150:
@@ -371,9 +395,17 @@ class ChatProcessor:
                         search_query, time_filter=time_filter, return_sources=True
                     )
                     preface.append(untrusted_context_message("web search results", web_context))
+                    if web_sources:
+                        preface.append({"role": "system", "content": (
+                            "Web search already ran for this turn. Use the returned evidence and cite "
+                            "each supported claim with its original result number, such as [1]. "
+                            "A snippet alone does not establish that the page was read. "
+                            "Search again only if the evidence is insufficient and a search tool is available."
+                        )})
             except Exception as e:
                 logger.error(f"Web search failed: {e}")
-                preface.append({"role": "system", "content": "Web search encountered an error and could not retrieve results."})
+            if not web_sources:
+                preface.append({"role": "system", "content": PRESEARCH_FAILED})
 
         # Process non-YouTube URLs in message (YouTube handled by preprocess_message)
         # Skip auto-fetch for long pastes (the user already pasted the content —
@@ -381,7 +413,7 @@ class ChatProcessor:
         # hundreds of KB of duplicate page HTML and confuses the model) or for
         # link-heavy pastes (>3 URLs typically means it's a boilerplate-laden
         # blog post, not a "summarize this URL" request).
-        urls = extract_urls(message)
+        urls = [] if no_web else extract_urls(query_message)
         non_yt_urls = [u for u in urls if not is_youtube_url(u)]
         skip_url_fetch = len(message) > 2000 or len(non_yt_urls) > 3
         if not skip_url_fetch and non_yt_urls:

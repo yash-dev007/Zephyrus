@@ -108,3 +108,59 @@ def test_html_still_uses_parser(monkeypatch, no_cache):
     r = content_mod.fetch_webpage_content("https://example.com/page")
     assert r["title"] == "Hi"
     assert "Hello world body text" in r["content"]
+
+
+def test_html_with_no_readable_text_is_not_success(monkeypatch, no_cache):
+    html = (
+        "<html><head><title>Empty Shell</title></head>"
+        "<body><script>window.boot()</script></body></html>"
+    )
+    _patch_fetch(monkeypatch, html, "text/html; charset=utf-8")
+    r = content_mod.fetch_webpage_content("https://example.com/shell")
+    assert r["success"] is False
+    assert r["error"] == "no readable text content"
+    assert r["title"] == "Empty Shell"  # extracted metadata still returned
+    assert r["content"] == ""
+
+
+def _recording_cache(monkeypatch):
+    calls = []
+    monkeypatch.setattr(content_mod, "_cache_result", lambda *a, **k: calls.append(a))
+    return calls
+
+
+def test_failed_results_are_not_cached(monkeypatch, no_cache):
+    calls = _recording_cache(monkeypatch)
+
+    # Empty plaintext body.
+    _patch_fetch(monkeypatch, "   ", "text/plain")
+    r = content_mod.fetch_webpage_content("https://example.com/blank.txt")
+    assert r["success"] is False
+    assert calls == []
+
+    # PDF extraction failure.
+    monkeypatch.setattr(
+        content_mod, "pdf_extract_text",
+        lambda _b: (_ for _ in ()).throw(ValueError("bad pdf")),
+    )
+    _patch_fetch(monkeypatch, "%PDF-1.4 junk", "application/pdf")
+    r = content_mod.fetch_webpage_content("https://example.com/bad.pdf")
+    assert r["success"] is False
+    assert calls == []
+
+    # HTML parse error.
+    def _boom(*a, **k):
+        raise RuntimeError("parse boom")
+
+    monkeypatch.setattr(content_mod, "BeautifulSoup", _boom)
+    _patch_fetch(monkeypatch, "<html>oops</html>", "text/html; charset=utf-8")
+    r = content_mod.fetch_webpage_content("https://example.com/unparseable")
+    assert r["success"] is False
+    assert "ParseError" in r["error"]
+    assert calls == []
+
+    # Successful results are still cached.
+    _patch_fetch(monkeypatch, "real text", "text/plain")
+    r = content_mod.fetch_webpage_content("https://example.com/good.txt")
+    assert r["success"] is True
+    assert len(calls) == 1

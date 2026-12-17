@@ -16,7 +16,6 @@ import markdownModule from './markdown.js';
 import spinnerModule from './spinner.js';
 import presetsModule from './presets.js';
 import fileHandlerModule from './fileHandler.js';
-import searchModule from './search.js';
 import documentModule from './document.js';
 import codeRunnerModule from './codeRunner.js';
 import slashCommands, { initSlashCommands, isCommand, handleSlashCommand, handleSetupInput, handleSetupWizard, typewriterInto } from './slashCommands.js';
@@ -1218,14 +1217,8 @@ import agentsModule from './agentsPanel.js';
         isAgentMode = true;
       }
       fd.append('mode', isAgentMode ? 'agent' : 'chat');
-      if (el('web-toggle').checked) {
-        if (!isAgentMode) {
-          fd.append('use_web', 'true');
-        }
-      }
-      if (isAgentMode) {
-        fd.append('allow_web_search', el('web-toggle').checked ? 'true' : 'false');
-      }
+      const allowWeb = submission?.webSearch || el('web-toggle').checked;
+      fd.append('allow_web_search', allowWeb ? 'true' : 'false');
       if (submission || planning) {
         fd.append('use_research', 'false');
       } else if (el('research-toggle').checked) {
@@ -1310,9 +1303,7 @@ import agentsModule from './agentsPanel.js';
       spinner.start();
       
       // Update spinner message based on mode
-      if (el('web-toggle').checked && !_isAgent) {
-        spinner.updateMessage('Searching web with ' + (searchModule ? searchModule.getProviderLabel() : 'SearXNG'));
-      } else if (el('research-toggle').checked) {
+      if (el('research-toggle').checked) {
         spinner.updateMessage('Researching');
       } else {
         spinner.updateMessage('Processing request');

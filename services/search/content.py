@@ -9,8 +9,8 @@ import re
 import logging
 import socket
 import ssl
+import tempfile
 from datetime import datetime, timedelta
-from typing import Iterable, List, cast
 from urllib.parse import urljoin, urlparse
 
 import httpx
@@ -18,6 +18,7 @@ import httpcore
 from bs4 import BeautifulSoup
 
 from src.constants import WEB_FETCH_SOFT_MAX_BYTES, WEB_FETCH_HARD_MAX_BYTES, WEB_FETCH_USER_AGENT
+from src.url_security import is_public_http_url
 
 from .analytics import RateLimitError, error_logger
 from .cache import (
@@ -25,6 +26,18 @@ from .cache import (
     content_cache_index,
     generate_cache_key,
     cleanup_cache,
+)
+from .extract import (
+    _detect_js_frameworks,
+    _extract_code_blocks,
+    _extract_lists,
+    _extract_meta,
+    _extract_og_image,
+    _extract_tables,
+    extract_key_points,
+    extract_quotes,
+    extract_statistics,
+    get_tldr,
 )
 
 logger = logging.getLogger(__name__)
@@ -71,26 +84,10 @@ def _resolve_hostname_ips(hostname: str) -> list[ipaddress._BaseAddress]:
 
 
 def _public_http_url(url: str) -> bool:
-    try:
-        parsed = urlparse(url)
-        if parsed.scheme not in ("http", "https"):
-            return False
-        host = (parsed.hostname or "").strip()
-        if not host:
-            return False
-        lower = host.lower()
-        if lower in ("localhost", "metadata", "metadata.google.internal"):
-            return False
-        if lower.endswith((".local", ".localhost", ".internal", ".lan", ".intranet")):
-            return False
-        try:
-            return not _is_private_address(ipaddress.ip_address(host))
-        except ValueError:
-            pass
-        addrs = _resolve_hostname_ips(host)
-        return bool(addrs) and not any(_is_private_address(a) for a in addrs)
-    except Exception:
-        return False
+    # Delegate to the canonical SSRF guard (internal suffixes plus
+    # all-resolved-IPs-public); the duplicated check this replaces could
+    # drift from it. Name/signature kept for existing callers/tests.
+    return is_public_http_url(url)
 
 
 def _resolve_public_ips(url: str) -> list[ipaddress._BaseAddress]:
@@ -172,6 +169,42 @@ _HTTPCORE_TO_HTTPX_EXC = {
 }
 
 
+class _HttpcoreByteStream(httpx.SyncByteStream):
+    """Lazy httpx byte stream over an httpcore response body.
+
+    Iterating pulls chunks from the underlying httpcore stream on demand
+    instead of buffering the whole body up front, so the streamed size
+    cap in ``_get_public_url`` genuinely bounds memory. httpcore
+    exceptions raised mid-body are mapped to their httpx equivalents,
+    matching the mapping ``handle_request`` applies to errors raised
+    while dispatching the request.
+    """
+
+    def __init__(self, stream):
+        self._stream = stream
+
+    def __iter__(self):
+        try:
+            if isinstance(self._stream, (bytes, bytearray)):
+                yield bytes(self._stream)
+                return
+            for chunk in self._stream:
+                yield chunk
+        except Exception as exc:
+            mapped = _HTTPCORE_TO_HTTPX_EXC.get(type(exc))
+            if mapped is not None:
+                raise mapped(str(exc)) from exc
+            raise
+
+    def close(self) -> None:
+        close = getattr(self._stream, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception:
+                pass
+
+
 class _PinnedTransport(httpx.BaseTransport):
     """Transport that pins every TCP connect to a pre-resolved IP.
 
@@ -214,21 +247,20 @@ class _PinnedTransport(httpx.BaseTransport):
         )
         try:
             httpcore_resp = self._pool.handle_request(httpcore_req)
-            # Eager materialisation matches the original
-            # ``response.text`` usage in fetch_webpage_content. The
-            # sync pool's stream is a plain Iterable[bytes] despite
-            # the httpcore type hint unioning the async variant.
-            content = b"".join(cast(Iterable[bytes], httpcore_resp.stream))
         except Exception as exc:
             mapped = _HTTPCORE_TO_HTTPX_EXC.get(type(exc))
             if mapped is not None:
                 raise mapped(str(exc)) from exc
             raise
 
+        # Hand httpx the pool's body as a lazy stream instead of joining
+        # it here: eager materialisation would buffer the entire body --
+        # including a lied-about/chunked body far over the hard cap --
+        # before _get_public_url can refuse or truncate it.
         return httpx.Response(
             status_code=httpcore_resp.status,
             headers=httpcore_resp.headers,
-            content=content,
+            stream=_HttpcoreByteStream(httpcore_resp.stream),
             extensions=httpcore_resp.extensions,
         )
 
@@ -366,96 +398,6 @@ except ImportError:
     pdf_extract_text = None  # type: ignore
 
 
-# ----------------------------------------------------------------------
-# HTML extraction helpers
-# ----------------------------------------------------------------------
-def _extract_meta(soup: BeautifulSoup) -> dict:
-    """Pull meta description and keywords if present."""
-    description = ""
-    keywords = ""
-    desc_tag = soup.find("meta", attrs={"name": re.compile("description", re.I)})
-    if desc_tag and desc_tag.get("content"):
-        description = desc_tag["content"].strip()
-    kw_tag = soup.find("meta", attrs={"name": re.compile("keywords", re.I)})
-    if kw_tag and kw_tag.get("content"):
-        keywords = kw_tag["content"].strip()
-    return {"description": description, "keywords": keywords}
-
-
-def _extract_og_image(soup: BeautifulSoup) -> str:
-    """Extract the best representative image URL from meta tags.
-
-    Only returns absolute http(s) URLs -- skips relative paths and data URIs.
-    """
-    candidates = []
-    for prop in ("og:image", "og:image:url", "og:image:secure_url"):
-        tag = soup.find("meta", attrs={"property": prop})
-        if tag and tag.get("content", "").strip():
-            candidates.append(tag["content"].strip())
-    tag = soup.find("meta", attrs={"name": "twitter:image"})
-    if tag and tag.get("content", "").strip():
-        candidates.append(tag["content"].strip())
-    tag = soup.find("meta", attrs={"name": "thumbnail"})
-    if tag and tag.get("content", "").strip():
-        candidates.append(tag["content"].strip())
-    for url in candidates:
-        if url.startswith(("https://", "http://")) and not url.endswith((".svg", ".ico")):
-            return url
-    return ""
-
-
-def _extract_lists(soup: BeautifulSoup) -> List[List[str]]:
-    """Return a list of lists, each inner list representing a <ul>/<ol>."""
-    all_lists = []
-    for lst in soup.find_all(["ul", "ol"]):
-        items = [li.get_text(separator=" ", strip=True) for li in lst.find_all("li")]
-        if items:
-            all_lists.append(items)
-    return all_lists
-
-
-def _extract_tables(soup: BeautifulSoup) -> List[List[List[str]]]:
-    """Return a list of tables, each table is a list of rows, each row a list of cell texts."""
-    tables_data = []
-    for table in soup.find_all("table"):
-        rows = []
-        for tr in table.find_all("tr"):
-            cells = [td.get_text(separator=" ", strip=True) for td in tr.find_all(["td", "th"])]
-            if cells:
-                rows.append(cells)
-        if rows:
-            tables_data.append(rows)
-    return tables_data
-
-
-def _extract_code_blocks(soup: BeautifulSoup) -> List[str]:
-    """Collect text from <pre> and <code> blocks."""
-    blocks = []
-    for tag in soup.find_all(["pre", "code"]):
-        txt = tag.get_text(separator=" ", strip=True)
-        if txt:
-            blocks.append(txt)
-    return blocks
-
-
-def _detect_js_frameworks(soup: BeautifulSoup) -> bool:
-    """Very naive detection of common JS frameworks."""
-    js_indicators = [
-        "react", "angular", "vue", "svelte", "next", "nuxt",
-        "ember", "backbone", "jquery", "polymer", "mithril",
-    ]
-    for script in soup.find_all("script"):
-        src = script.get("src", "").lower()
-        if any(fr in src for fr in js_indicators):
-            return True
-        if script.string:
-            content = script.string.lower()
-            if any(fr in content for fr in js_indicators):
-                return True
-    if soup.find(attrs={"data-reactroot": True}) or soup.find(attrs={"ng-app": True}):
-        return True
-    return False
-
 
 def _empty_result(url: str, error: str = "") -> dict:
     """Build a standard failure result dict."""
@@ -587,7 +529,8 @@ def fetch_webpage_content(url: str, timeout: int = 5, retry_attempt: int = 0,
             "error": "" if pdf_text else "Failed to extract PDF text",
             **_size_fields,
         }
-        _cache_result(cache_file, cache_key, result, url)
+        if result["success"]:
+            _cache_result(cache_file, cache_key, result, url)
         return result
 
     # Plain-text / Markdown / JSON handling. Sources like
@@ -622,7 +565,8 @@ def fetch_webpage_content(url: str, timeout: int = 5, retry_attempt: int = 0,
             "error": "" if text_body else "Empty response body",
             **_size_fields,
         }
-        _cache_result(cache_file, cache_key, result, url)
+        if result["success"]:
+            _cache_result(cache_file, cache_key, result, url)
         return result
 
     # HTML handling
@@ -631,7 +575,6 @@ def fetch_webpage_content(url: str, timeout: int = 5, retry_attempt: int = 0,
     except Exception as e:
         error_logger.error(f"ParseError parsing HTML from {url} (attempt {retry_attempt}): {e}")
         result = _empty_result(url, f"ParseError: {e}")
-        _cache_result(cache_file, cache_key, result, url)
         return result
 
     title_tag = soup.find("title")
@@ -681,62 +624,40 @@ def fetch_webpage_content(url: str, timeout: int = 5, retry_attempt: int = 0,
         "og_image": og_image,
         "js_rendered": js_rendered,
         "js_message": js_message,
-        "success": True,
-        "error": "",
+        "success": bool(main_content.strip()),
+        "error": "" if main_content.strip() else "no readable text content",
         **_size_fields,
     }
-    _cache_result(cache_file, cache_key, result, url)
+    if result["success"]:
+        _cache_result(cache_file, cache_key, result, url)
     return result
 
 
 def _cache_result(cache_file, cache_key: str, result: dict, url: str):
-    """Write a result to the content cache."""
+    """Write a result to the content cache.
+
+    Serialised to a temp file in the same directory and atomically
+    ``os.replace``d into place, so concurrent readers/writers never see
+    a partially written JSON document.
+    """
+    tmp_name = None
     try:
         cache_data = {"timestamp": datetime.now().isoformat(), "data": result}
-        with open(cache_file, "w", encoding="utf-8") as f:
+        cache_dir = os.path.dirname(os.fspath(cache_file)) or "."
+        with tempfile.NamedTemporaryFile(
+            "w", encoding="utf-8", dir=cache_dir,
+            prefix=f".{os.path.basename(os.fspath(cache_file))}.",
+            suffix=".tmp", delete=False,
+        ) as f:
+            tmp_name = f.name
             json.dump(cache_data, f)
-        content_cache_index[cache_key] = datetime.now()
-        cleanup_cache(CONTENT_CACHE_DIR, content_cache_index, timedelta(hours=2))
+        os.replace(tmp_name, cache_file)
+        tmp_name = None
+        cleanup_cache(CONTENT_CACHE_DIR, content_cache_index, timedelta(hours=2), written_key=cache_key)
     except Exception as e:
         logger.warning(f"Failed to write content cache for {url}: {e}")
-
-
-# ----------------------------------------------------------------------
-# Content summarization helpers
-# ----------------------------------------------------------------------
-def extract_key_points(text: str) -> List[str]:
-    """Pull out bullet-style key points from a block of text."""
-    points: List[str] = []
-    bullet_pat = re.compile(r"^\s*[-*•]\s+(.*)")
-    numbered_pat = re.compile(r"^\s*\d+[\.\)]\s+(.*)")
-    for line in text.splitlines():
-        m = bullet_pat.match(line) or numbered_pat.match(line)
-        if m:
-            points.append(m.group(1).strip())
-    return points
-
-
-def get_tldr(text: str, max_sentences: int = 3) -> str:
-    """Produce a very short TL;DR by taking the first few sentences."""
-    sentences = re.split(r"(?<=[.!?])\s+", text)
-    selected = [s.strip() for s in sentences if s][:max_sentences]
-    return " ".join(selected)
-
-
-def extract_quotes(text: str) -> List[str]:
-    """Return quoted excerpts that are at least 15 characters long."""
-    # Backreference the opening quote so the closing quote must match it —
-    # otherwise `"text'` (open double, close single) is treated as a quote.
-    return [m.group(2).strip() for m in re.finditer(r'(["\'])([^"\']{15,}?)\1', text)]
-
-
-def extract_statistics(text: str) -> List[str]:
-    """Find numbers, percentages, dates and simple measurements."""
-    # Match a comma-grouped number (1,000,000) OR a plain digit run (50000) —
-    # the old `\d{1,3}(?:,\d{3})*` matched only the first 3 digits of a
-    # comma-less number, and the trailing `\b` dropped a closing `%`.
-    pattern = re.compile(
-        r"\b(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\s*(%|percent|‰|per cent|[a-zA-Z]+)?",
-        re.IGNORECASE,
-    )
-    return [m.group(0).strip() for m in pattern.finditer(text)]
+        if tmp_name is not None:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass

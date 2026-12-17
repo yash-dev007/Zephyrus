@@ -329,6 +329,10 @@ class McpManager:
                 logger.warning(f"MCP call failed for {qualified_name}, attempting reconnect: {e}")
                 reconnected = await self._reconnect_builtin(server_id)
                 if reconnected:
+                    if server_id == "builtin_browser":
+                        # The isolated profile is new. Never replay a click or
+                        # form submission whose previous outcome is unknown.
+                        return {"error": "Browser reconnected. The previous action may have completed. Check the page before retrying.", "exit_code": 1}
                     session = self._sessions.get(server_id)
                     if session:
                         try:
@@ -379,6 +383,13 @@ class McpManager:
         """Tear down and reconnect a crashed builtin MCP server."""
         import sys
         from src.builtin_mcp import _BUILTIN_SERVERS, builtin_python_env
+
+        if server_id == "builtin_browser" and os.getenv("ZEPHYRUS_BROWSER_MCP_URL"):
+            await self.disconnect_server(server_id)
+            return await self.connect_server(
+                server_id=server_id, name="Built-in: Browser", transport="http",
+                url=os.environ["ZEPHYRUS_BROWSER_MCP_URL"],
+            )
 
         if server_id not in _BUILTIN_SERVERS:
             return False

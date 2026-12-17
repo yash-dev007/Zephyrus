@@ -1,17 +1,31 @@
 """Search routes — /api/search/config GET, /api/search POST."""
 
+import asyncio
 import logging
-from typing import Dict, Any
+from typing import Dict, Any, Optional
 
 from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse
 
 import time
 
 from services.search import get_search_config, comprehensive_web_search, PROVIDER_INFO
 from services.search.core import _call_provider
-from services.search.providers import _get_provider_key, _get_search_instance
+from services.search.providers import ProviderFailure, _get_provider_key, _get_search_instance
 
 logger = logging.getLogger(__name__)
+
+_VALID_TIME_FILTERS = {"day", "week", "month", "year"}
+
+
+def _normalize_time_filter(value) -> tuple[Optional[str], bool]:
+    """Return (time_filter, is_valid). Empty/missing normalizes to (None, True)."""
+    if value is None:
+        return None, True
+    normalized = str(value).strip().lower() or None
+    if normalized is None:
+        return None, True
+    return normalized, normalized in _VALID_TIME_FILTERS
 
 
 async def _request_values(request: Request) -> Dict[str, Any]:
@@ -44,7 +58,7 @@ def setup_search_routes(config) -> APIRouter:
         return get_search_config()
 
     @router.post("/api/search")
-    async def do_web_search(request: Request) -> Dict[str, Any]:
+    async def do_web_search(request: Request):
         """Standalone web search — returns context string + source list.
 
         Used by Compare mode to pre-search once and share results across panes.
@@ -52,18 +66,30 @@ def setup_search_routes(config) -> APIRouter:
         values = await _request_values(request)
         query = str(values.get("query") or values.get("q") or "").strip()
         if not query:
-            return {"context": "", "sources": [], "error": "query is required"}
-        time_filter = values.get("time_filter") or values.get("freshness")
-        if time_filter is not None:
-            time_filter = str(time_filter).strip() or None
+            return JSONResponse(
+                status_code=422,
+                content={"context": "", "sources": [], "error": "query is required"},
+            )
+        time_filter, valid_time_filter = _normalize_time_filter(
+            values.get("time_filter") or values.get("freshness")
+        )
+        if not valid_time_filter:
+            return JSONResponse(
+                status_code=422,
+                content={"context": "", "sources": [], "error": "invalid time_filter"},
+            )
         try:
-            context, sources = comprehensive_web_search(
+            context, sources = await asyncio.to_thread(
+                comprehensive_web_search,
                 query, return_sources=True, time_filter=time_filter,
             )
             return {"context": context, "sources": sources}
         except Exception as e:
             logger.error(f"Standalone web search failed: {e}")
-            return {"context": "", "sources": [], "error": str(e)}
+            return JSONResponse(
+                status_code=502,
+                content={"context": "", "sources": [], "error": str(e)},
+            )
 
     @router.get("/api/search/providers")
     async def list_search_providers():
@@ -85,7 +111,7 @@ def setup_search_routes(config) -> APIRouter:
         return providers
 
     @router.post("/api/search/query")
-    async def search_with_provider(request: Request) -> Dict[str, Any]:
+    async def search_with_provider(request: Request):
         """Search using a specific provider. Used by compare search mode."""
         values = await _request_values(request)
         query = str(values.get("query") or values.get("q") or "").strip()
@@ -94,18 +120,51 @@ def setup_search_routes(config) -> APIRouter:
             count = int(values.get("count") or values.get("limit") or 10)
         except Exception:
             count = 10
+        # Guard non-positive counts with the default, then clamp to [1, 20].
+        if count <= 0:
+            count = 10
+        count = max(1, min(count, 20))
         if not query:
-            return {"results": [], "provider": provider, "error": "query is required"}
+            return JSONResponse(
+                status_code=422,
+                content={"results": [], "provider": provider, "error": "query is required"},
+            )
+        time_filter, valid_time_filter = _normalize_time_filter(
+            values.get("time_filter") or values.get("freshness")
+        )
+        if not valid_time_filter:
+            return JSONResponse(
+                status_code=422,
+                content={"results": [], "provider": provider, "error": "invalid time_filter"},
+            )
         if provider not in PROVIDER_INFO or provider == "disabled":
-            return {"results": [], "provider": provider, "error": "Unknown provider"}
+            return JSONResponse(
+                status_code=400,
+                content={"results": [], "provider": provider, "error": "Unknown provider"},
+            )
         t0 = time.time()
         try:
-            results = _call_provider(provider, query, min(count, 20))
+            if time_filter is not None:
+                results = await asyncio.to_thread(
+                    _call_provider, provider, query, count, time_filter,
+                )
+            else:
+                results = await asyncio.to_thread(
+                    _call_provider, provider, query, count,
+                )
             elapsed = round(time.time() - t0, 2)
+            if isinstance(results, ProviderFailure):
+                return JSONResponse(
+                    status_code=502,
+                    content={"results": [], "provider": provider, "time": elapsed, "error": results.reason},
+                )
             return {"results": results, "provider": provider, "time": elapsed}
         except Exception as e:
             elapsed = round(time.time() - t0, 2)
             logger.error(f"Search provider {provider} failed: {e}")
-            return {"results": [], "provider": provider, "time": elapsed, "error": str(e)}
+            return JSONResponse(
+                status_code=502,
+                content={"results": [], "provider": provider, "time": elapsed, "error": str(e)},
+            )
 
     return router

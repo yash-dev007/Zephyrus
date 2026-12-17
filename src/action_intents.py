@@ -19,9 +19,25 @@ _SITE_SEARCH = re.compile(
 )
 
 
+_NO_WEB = re.compile(
+    r"\b(?:do\s+not|don['\u2019]?t|never|without|no|avoid)\s+(?:please\s+)?"
+    r"(?:(?:use|using|access|accessing|search(?:ing)?|brows(?:e|ing))\s+)?"
+    r"(?:(?:the|any)\s+)?(?:web(?:[ _-]?search)?|internet|online\s+search|browsing|browse|"
+    r"googl(?:e|ing)|search(?:ing)?\s+online|look(?:ing)?\s+(?:it|this|that)\s+up)\b"
+    r"|\b(?:don['\u2019]?t|do\s+not|never)\s+search(?=[.,!?]|$)"
+    r"|\b(?:without|no|avoid)\s+searching\s+(?:online|the\s+internet)\b"
+    r"|\b(?:do\s+not|don['\u2019]?t|never)\s+(?:go\s+online|look\s+up\s+anything)\b",
+    re.I,
+)
+
+
+def requests_no_web(text: object) -> bool:
+    return isinstance(text, str) and bool(_NO_WEB.search(text))
+
+
 def is_site_search(text: str) -> bool:
     """Recognize requests to search a named website, even during index outages."""
-    return bool(_SITE_SEARCH.search(text or ""))
+    return not requests_no_web(text) and bool(_SITE_SEARCH.search(text or ""))
 
 
 @dataclass(frozen=True)
@@ -53,10 +69,75 @@ _EXPLANATORY_PREFIX = re.compile(
     re.I,
 )
 
+_SITE_NAVIGATION = re.compile(
+    rf"{_PLEASE}(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?)?"
+    r"(?:go\s+to|visit|open|navigate\s+to)\s+(?:the\s+)?"
+    r"(?:wiki\s*pedia\b|https?://|www\.|[\w.-]+\.(?:com|org|net|edu|gov|io)\b)",
+    re.I,
+)
+
+
+def requests_site_navigation(text: str) -> bool:
+    return bool(_SITE_NAVIGATION.match(text or "")) and is_site_search(text)
+
+
 _PANEL = (
     r"(?:calendar|notes?|documents?|docs|library|gallery|"
     r"settings|cookbook|sessions?|chats?|skills|memories|memory|brain)"
 )
+
+_LOCAL_LOOKUP = re.compile(
+    r"\b(?:search|look\s+up|find)\s+(?:(?:in|through|across)\s+)?"
+    r"(?:(?:my|our|your|local)\s+(?:chats?|history|sessions?|notes?|todos?|emails?|mail|inbox|"
+    r"documents?|docs|gallery|images?|files?|calendar)|(?:(?:my|the|this|our|local)\s+)?"
+    r"(?:workspace|repo(?:sitory)?|codebase))\b",
+    re.I,
+)
+_NON_WEB_TASK = re.compile(
+    r"^\s*(?:please\s+)?(?:write|draft|compose|rewrite|translate|summarize)\b"
+    r"|\b(?:binary|linear|depth[ -]first|breadth[ -]first)\s+search\b|\belectric(?:al)?\s+current\b",
+    re.I,
+)
+_EXPLICIT_LOOKUP = re.compile(r"\b(?:search\s+(?:the\s+web|online)|look\s+up\s+online|use\s+web\s+search)\b", re.I)
+
+
+def is_local_lookup(text: object) -> bool:
+    return isinstance(text, str) and bool(_LOCAL_LOOKUP.search(text) and not _EXPLICIT_LOOKUP.search(text))
+
+
+_CONTEXTUAL_LOOKUP = re.compile(
+    r"(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?(?:just\s+)?"
+    r"(?:look\s+(?:(?:it|this|that)\s+)?up|search|google|verify|check|web\s+search)"
+    r"(?:\s+(?:it|this|that|again|online|now|please|(?:on\s+)?(?:the\s+)?web))*[?.!]*",
+    re.I,
+)
+_PRIVATE_OR_EMBEDDED = re.compile(
+    r"https?://|www\.|[^\s@]+@[^\s@]+|[\\\n\r]|(?:^|\s)(?:/|~\/)|"
+    r"\b(?:api[ _-]?key|password|bearer|secret|access[ _-]?token|localhost|"
+    r"my|our|attached|attachment|local|workspace|codebase|repository|repo|inbox|chats?)\b",
+    re.I,
+)
+
+
+def can_presearch_message(text: str, *, allow_site_search: bool = False) -> bool:
+    """Keep automatic queries self-contained and free of embedded content."""
+    if not text or len(text) > 300:
+        return False
+    return not (
+        requests_no_web(text) or is_local_lookup(text)
+        or (is_site_search(text) and (not allow_site_search or requests_site_navigation(text)))
+        or (_NON_WEB_TASK.search(text) and not _EXPLICIT_LOOKUP.search(text))
+        or _CONTEXTUAL_LOOKUP.fullmatch(text.strip())
+        or _PRIVATE_OR_EMBEDDED.search(text)
+    )
+
+
+def exclude_web_hint(text: str) -> bool:
+    """Keep local tasks and explanatory questions out of quick lookup routing."""
+    return requests_no_web(text) or is_local_lookup(text) or bool(
+        _EXPLANATORY_PREFIX.search(text) or (_NON_WEB_TASK.search(text) and not _EXPLICIT_LOOKUP.search(text))
+    )
+
 
 _ROUTING_PATTERNS: tuple[tuple[str, str, Pattern[str]], ...] = tuple(
     (category, reason, re.compile(pattern, re.I))
@@ -93,7 +174,9 @@ _ROUTING_PATTERNS: tuple[tuple[str, str, Pattern[str]], ...] = tuple(
         ("ui", "open/show panel request", rf"{_PLEASE}(?:open|show|bring\s+up)\s+(?:me\s+)?(?:my\s+|the\s+)?{_PANEL}\b"),
         ("ui", "tool or feature toggle request", r"\b(?:disable|enable|turn\s+(?:on|off))\s+(?:the\s+)?(?:shell|search|web|browser|documents?|memory|skills|images?|calendar|research|incognito)\b"),
 
-        # Deep research jobs, not quick conceptual mentions of research.
+        ("web", "polite lookup request", rf"{_ACTION_QUESTION}please\s+(?:search|look\s+up|google)\b"),
+        ("web", "online verification request", r"\b(?:verify|check|fact.check|find|look\s+up)\b.{0,100}\bonline\b"),
+        ("web", "current public information", r"\b(?:latest|current|newest|most recent)\b.{0,60}\b(?:version|release|president|prime minister|ceo|governor|champion)\b"),
         ("web", "explicit web search request", rf"{_PLEASE}(?:do|run|use|perform|make)\s+(?:a\s+)?(?:web\s+search|search\s+the\s+web)\b.+"),
         ("web", "generic search request", rf"{_PLEASE}search\s+(?!(?:my\s+)?(?:chats?|history|sessions?|notes?|todos?|emails?|mail|inbox|documents?|docs|gallery|images?|files?)\b).+"),
         ("web", "web lookup imperative request", rf"{_PLEASE}(?:web\s+search|search\s+the\s+web|search\s+online|look\s+up|google(?:\s+it)?)\b.*"),
@@ -139,7 +222,12 @@ def classify_tool_intent(text: str) -> ToolIntent:
         return ToolIntent(False, reason="empty message")
     if _EXPLANATORY_PREFIX.search(text):
         return ToolIntent(False, reason="explanatory feature question")
+    skip_web = exclude_web_hint(text)
+    if not skip_web and requests_site_navigation(text):
+        return ToolIntent(True, "web", "explicit site navigation")
     for category, reason, pattern in _ROUTING_PATTERNS:
+        if category == "web" and skip_web:
+            continue
         if pattern.search(text):
             return ToolIntent(True, category=category, reason=reason)
     return ToolIntent(False, reason="no tool-action pattern matched")

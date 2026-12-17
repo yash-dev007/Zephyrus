@@ -168,10 +168,12 @@ def drive_chat_stream(
     session=None,
     agent_reply=None,
     context_options=None,
+    processor=None,
     memory_command=None,
     post_tasks=None,
     prior_mode="chat",
     real_intent=False,
+    non_streaming=False,
     rounds=30,
 ):
     """Call the REAL chat_stream route; capture stream_agent_loop kwargs.
@@ -201,7 +203,13 @@ def drive_chat_stream(
     async def fake_build_ctx(*args, **kwargs):
         if context_options is not None:
             context_options.update(kwargs)
-        return _make_ctx()
+        ctx = _make_ctx()
+        if processor is not None:
+            _, _, ctx.web_sources = processor.build_context_preface(
+                kwargs["message"], args[0], use_web=kwargs["use_web"],
+                use_memory=False, use_rag=False, time_filter=kwargs["time_filter"],
+            )
+        return ctx
 
     fields = dict(form_fields)
     fields.setdefault("message", "hello world")
@@ -275,6 +283,12 @@ def drive_chat_stream(
         research_handler,
         MagicMock(),
     )
+    if non_streaming:
+        from unittest.mock import AsyncMock
+        monkeypatch.setattr(chat_routes, "llm_call_async", AsyncMock(return_value="ok"))
+        monkeypatch.setattr("core.database.update_session_last_accessed", lambda sid: None)
+        endpoint = _route_endpoint(router, "/api/chat")
+        return asyncio.run(endpoint(request, chat_routes.ChatRequest(**fields)))
     endpoint = _route_endpoint(router, "/api/chat_stream")
 
     async def _run():
@@ -286,6 +300,19 @@ def drive_chat_stream(
 
     chunks = asyncio.run(asyncio.wait_for(_run(), timeout=20))
     return captured, fallback_captured, chunks, research_handler
+
+
+@pytest.mark.parametrize("topic,allowed,expected", [
+    ("Ada Lovelace", True, True),
+    ("Ada Lovelace", False, False),
+    ("alice@example.com", True, False),
+])
+def test_non_streaming_site_search(monkeypatch, topic, allowed, expected):
+    options = {}
+    drive_chat_stream(monkeypatch, {
+        "message": f"Search Wikipedia for {topic}", "use_web": True, "allow_web_search": allowed,
+    }, context_options=options, real_intent=True, non_streaming=True)
+    assert options["use_web"] is expected
 
 
 def test_agent_max_rounds_setting_is_forwarded(monkeypatch):
@@ -389,6 +416,7 @@ def test_json_body_allow_bash_false_disables_bash(monkeypatch):
 def test_web_disabled_by_default_without_explicit_setting(monkeypatch):
     """No web flags → web_search/web_fetch disabled (PASSES)."""
     captured, _, _, _ = drive_chat_stream(monkeypatch, {}, session_id="sess-w1")
+    assert "builtin_browser" in captured["disabled_tools"]
     assert "web_search" in captured["disabled_tools"]
     assert "web_fetch" in captured["disabled_tools"]
     assert captured["forced_tools"] is None
@@ -421,8 +449,96 @@ def test_web_explicit_false_wins_over_use_web_true(monkeypatch):
         monkeypatch, {"allow_web_search": "false", "use_web": "true"},
         session_id="sess-w4",
     )
+    assert "builtin_browser" in captured["disabled_tools"]
     assert "web_search" in captured["disabled_tools"]
     assert "web_fetch" in captured["disabled_tools"]
+
+
+@pytest.mark.parametrize("fields,global_disabled,expected", [
+    ({"use_web": "false"}, [], False),
+    ({"use_web": "true", "allow_web_search": "false"}, [], False),
+    ({"use_web": "true", "allow_web_search": False}, [], False),
+    ({"use_web": "true"}, ["web_search"], False),
+    ({"use_web": "true", "message": "Search my notes for receipts"}, [], False),
+    ({"use_web": "true", "message": "Search the repo for account ids"}, [], False),
+    ({"use_web": "true", "message": "Find docs for React online"}, [], True),
+    ({"use_web": "true", "message": "hello world"}, [], False),
+])
+def test_web_preprocessing_respects_policy(monkeypatch, fields, global_disabled, expected):
+    options = {}
+    drive_chat_stream(monkeypatch, {"message": "Weather in Mumbai", **fields},
+                      global_disabled=global_disabled, context_options=options, real_intent=True)
+    assert options["use_web"] is expected
+
+
+@pytest.mark.parametrize("message", [
+    "Don't browse. What is the latest release?",
+    "Please answer without searching the web.",
+    "No web search please.",
+    "Do not use the internet for this.",
+])
+def test_textual_web_opt_out(monkeypatch, message):
+    options = {}
+    captured, *_ = drive_chat_stream(
+        monkeypatch, {"message": message, "use_web": "true", "search_context": "prior lookup"},
+        real_intent=True, context_options=options,
+    )
+    assert not options["use_web"]
+    assert options["search_context"] is None
+    assert captured["forced_tools"] is None
+    assert WEB_TOOL_NAMES.union({"builtin_browser", "trigger_research"}) <= set(captured["disabled_tools"])
+
+
+@pytest.mark.parametrize("message,extras,expected", [
+    ("What is the latest Python version?", {}, 1),
+    ("BTC price today?", {"use_web": "true"}, 1),
+    ("Search the web for hummingbirds", {"mode": "chat"}, 1),
+    ("Weather in Mumbai", {"mode": "chat", "use_web": "true"}, 1),
+    ("Search the web for pandas docs", {}, 1),
+    ("Weather in Mumbai", {"mode": "chat"}, 1),
+    ("Weather in Mumbai", {"search_context": "already looked up"}, 0),
+    ("Weather in Mumbai", {"allow_web_search": "false"}, 0),
+    ("Weather in Mumbai", {"incognito": "true"}, 0),
+    ("Weather in Mumbai", {"attachments": '["doc-1"]'}, 0),
+    ("Don't search the web. BTC price today?", {}, 0),
+    ("Search my notes for receipts", {}, 0),
+    ("Search Wikipedia for cats", {}, 0),
+    ("SEARCH ON WEB", {"mode": "chat"}, 0),
+    ("Search on the web", {"mode": "chat"}, 0),
+    ("Can you look it up?", {}, 0),
+    ("Explain binary search", {}, 0),
+    ("Write a poem about the weather", {"use_web": "true"}, 0),
+    ("Search for my email alice@example.com", {"use_web": "true"}, 0),
+    ("Search for my email alice@example.com", {}, 0),
+])
+def test_lookup_runs_before_passive_agent(monkeypatch, message, extras, expected):
+    from src.chat_processor import ChatProcessor
+
+    monkeypatch.setattr("src.llm_core.llm_call", MagicMock(return_value=""))
+    search = MagicMock(return_value=("evidence", [{"url": "https://example.org"}]))
+    monkeypatch.setattr("src.chat_processor.comprehensive_web_search", search)
+    captured, _, chunks, _ = drive_chat_stream(
+        monkeypatch, {"message": message, "allow_web_search": "true", **extras},
+        real_intent=True, processor=ChatProcessor(memory_manager=None, personal_docs_manager=None),
+    )
+    assert search.call_count == expected
+    if expected:
+        search.assert_called_once_with(message, time_filter=None, return_sources=True)
+        assert captured["initial_web_sources"] == [{"url": "https://example.org"}]
+        assert any("web_sources" in line for line in chunks)
+
+
+@pytest.mark.parametrize("flag", ["use_web", "allow_web_search"])
+@pytest.mark.parametrize("message", ["hello", "thanks", "What is 2 + 2?", "Explain binary search",
+                                     "Write a Python function to reverse a list"])
+def test_web_permission_keeps_ordinary_chat_direct(monkeypatch, flag, message):
+    options = {}
+    agent, fallback, *_ = drive_chat_stream(
+        monkeypatch, {"mode": "chat", flag: "true", "message": message},
+        real_intent=True, context_options=options,
+    )
+    assert not options["use_web"]
+    assert fallback and not agent
 
 
 def test_global_disabled_web_wins_over_explicit_enable(monkeypatch):
@@ -619,6 +735,10 @@ def test_plan_preserves_independent_reader_denials(monkeypatch, fields, privileg
     ("search wikipedia for psychology", False, True, "agent", True),
     ("search wikipedia for psychology", True, False, "agent", True),
     ("search wikipedia for psychology", True, True, "chat", True),
+    ("GO TO WIKIPEDIA AND SEARCH ABOUT PSYCO PEOPLE", True, True, "chat", False),
+    ("Go to Wikipedia and search for psychologists", False, True, "chat", True),
+    ("Go to Wikipedia and search for psychologists", True, False, "chat", True),
+    ("Could you please open Wikipedia?", True, True, "chat", False),
 ])
 def test_site_search_browser_policy(monkeypatch, query, enabled, allowed, mode, blocked):
     captured, _, _, _ = drive_chat_stream(

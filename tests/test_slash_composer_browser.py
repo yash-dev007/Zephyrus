@@ -187,6 +187,18 @@ try {
         'explicit skill was not submitted as one agent request');
   check(!slashHistory.some(row => row.role === 'user' &&
           requests.some(turn => turn.display_command === row.content)), 'duplicate persisted command');
+  document.querySelector('#research-toggle').checked = false;
+  const web = document.querySelector('#web-toggle');
+  web.checked = false;
+  await submit('/search hummingbirds');
+  check(requests.at(-1).allow_web_search === 'true' && requests.at(-1).message === 'Search the web for hummingbirds',
+        'one-shot search missing');
+  check(!web.checked, 'search command left web enabled');
+  await submit('Hi');
+  check(requests.at(-1).allow_web_search === 'false', 'search leaked to following turn');
+  web.checked = true;
+  await submit('Hello');
+  check(requests.at(-1).allow_web_search === 'true' && !requests.at(-1).use_web, 'toggle forced pre-search');
   check(!document.querySelector('#chat-history').textContent.includes('Prepared fixture procedure'),
         'prepared skill prompt leaked into the transcript');
   check(!document.querySelector('#chat-history').textContent.includes('Inspect the repository read-only first'),

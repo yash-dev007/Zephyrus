@@ -2,6 +2,7 @@ import asyncio
 import inspect
 import json
 import os
+import re
 import time
 from typing import Dict, Any
 
@@ -34,28 +35,32 @@ class WebSearchTool:
         if raw.startswith("{"):
             try:
                 parsed = json.loads(raw)
-                if isinstance(parsed, dict) and "query" in parsed:
-                    query = str(parsed.get("query", "")).strip()
+                query = ""
+                if isinstance(parsed, dict) and isinstance(parsed.get("query"), str):
+                    query = parsed["query"].strip()
                     tf = parsed.get("time_filter") or parsed.get("freshness")
                     if isinstance(tf, str) and tf.lower() in ("day", "week", "month", "year"):
                         time_filter = tf.lower()
                     mp = parsed.get("max_pages")
-                    if isinstance(mp, int) and 1 <= mp <= 10:
+                    if type(mp) is int and 1 <= mp <= 10:
                         max_pages = mp
             except json.JSONDecodeError:
-                pass
+                query = ""
         if not query:
-            query = raw.split("\n")[0].strip()
+            return {"error": "web_search requires a non-empty query.", "exit_code": 1}
         if time_filter is None:
             q_lc = query.lower()
-            if any(kw in q_lc for kw in ("today", "latest", "breaking", "this morning", "right now", "currently")):
+            # A current version, officeholder or price may have an authoritative
+            # source published earlier than today. Only infer a narrow window
+            # for a specific date range or news request.
+            if re.search(r"\b(today|this morning|past 24 hours|breaking news)\b", q_lc) and not re.search(
+                r"\b(weather|forecast|temperature)\b", q_lc
+            ):
                 time_filter = "day"
             elif any(kw in q_lc for kw in ("this week", "past week", "recent news", "last few days")):
                 time_filter = "week"
             elif any(kw in q_lc for kw in ("this month", "past month")):
                 time_filter = "month"
-            elif " news" in q_lc or q_lc.startswith("news ") or q_lc.endswith(" news"):
-                time_filter = "week"
         loop = asyncio.get_running_loop()
         if progress_cb:
             await progress_cb({
@@ -87,15 +92,15 @@ class WebSearchTool:
                 "error": f"web_search failed: {type(e).__name__}: {str(e) or 'no details'}",
                 "exit_code": 1,
             }
+        if not sources:
+            return {"error": text or "No web sources retrieved.", "exit_code": 1}
         if progress_cb:
             await progress_cb({
                 "elapsed_s": round(time.monotonic() - started, 1),
                 "tail": "Search completed; preparing sources.",
             })
         output = text[:MAX_OUTPUT_CHARS] if len(text) > MAX_OUTPUT_CHARS else text
-        if sources:
-            output += "\n\n<!-- SOURCES:" + json.dumps(sources) + " -->"
-        return {"output": output, "exit_code": 0}
+        return {"output": output, "web_sources": sources, "exit_code": 0}
 
 class WebFetchTool:
     async def execute(self, content: str, ctx: dict) -> dict:

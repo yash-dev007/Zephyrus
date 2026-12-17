@@ -40,6 +40,32 @@ def test_default_now_is_naive_utc():
     assert abs((now - reference).total_seconds()) < 5
 
 
+def test_iso_z_and_offset_timestamps_parse():
+    now = datetime(2026, 1, 5, 12, 0, 0)
+    assert recency_score("2026-01-01T08:30:00Z", now=now) == 1.0
+    assert recency_score("2026-01-01T08:30:00.123Z", now=now) == 1.0
+    # 13:30 at +05:00 == 08:30 UTC
+    assert recency_score("2026-01-01T13:30:00+05:00", now=now) == 1.0
+    assert recency_score("2025-11-01T08:30:00Z", now=now) == 0.0
+
+
+def test_relative_age_phrases_parse():
+    now = datetime(2026, 1, 20, 12, 0, 0)
+    assert recency_score("just now", now=now) == 1.0
+    assert recency_score("today", now=now) == 1.0
+    assert recency_score("yesterday", now=now) == 1.0
+    assert recency_score("5 hours ago", now=now) == 1.0
+    assert recency_score("3 days ago", now=now) == 1.0
+    assert recency_score("1 week ago", now=now) == 1.0
+    assert recency_score("10 days ago", now=now) == (30 - 10) / 23
+    assert recency_score("2 weeks ago", now=now) == (30 - 14) / 23
+    assert recency_score("20 days ago", now=now) == (30 - 20) / 23
+    assert recency_score("1 month ago", now=now) == 0.0
+    assert recency_score("2 months ago", now=now) == 0.0
+    assert recency_score("1 year ago", now=now) == 0.0
+    assert recency_score("3 Days Ago", now=now) == 1.0
+
+
 def test_supported_timestamp_formats_parse():
     # All three formats the current implementation supports resolve to the same
     # ~4-day-old age, so each scores a full 1.0.

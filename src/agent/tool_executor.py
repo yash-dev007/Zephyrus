@@ -6,7 +6,6 @@ progress streaming, result formatting, and the SSE events the UI consumes.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import re
 import time
@@ -18,6 +17,7 @@ from src.agent.events import sse
 from src.agent.guards import _VERIFIER_EFFECTFUL_TOOLS, _tool_failure_signature
 from src.agent.text import _block_args, _note_list_summary_from_tool_output
 from src.agent.tool_runner import _tool_event_exit_code
+from src.agent.web_evidence import collect_fetch_evidence, collect_web_evidence
 from src.agent_tools import format_tool_result, strip_tool_blocks
 from src.tool_utils import _truncate
 
@@ -37,6 +37,26 @@ class ToolExecutionState:
     doc_stream_create_completed: bool = False
     ody_doc_tool_completed: bool = False
     ody_notes_tool_completed: bool = False
+    web_sources: list = field(default_factory=list)
+    web_evidence: dict = field(default_factory=dict)
+
+
+def _merge_search_sources(existing, sources, output):
+    """Map each search's local citation labels to stable turn-wide numbers."""
+    index = {row["url"]: i for i, row in enumerate(existing, 1)}
+    labels = {}
+    for i, row in enumerate(sources, 1):
+        url = row["url"]
+        if url not in index:
+            existing.append(row)
+            index[url] = len(existing)
+        labels[str(i)] = str(index[url])
+
+    def renumber(match):
+        prefix, number = match.groups()
+        return f"[{prefix}{labels.get(number, number)}]"
+
+    return re.sub(r"(?m)^\[(CONTENT |)([0-9]+)\](?= )", renumber, output)
 
 
 @dataclass
@@ -182,6 +202,9 @@ async def execute_tool_blocks(
             ctx.failure_freq[_tool_failure_signature(block.tool_type, result)] += 1
         else:
             state.round_tool_succeeded = True
+            if block.tool_type == "web_fetch" and result.get("output"):
+                url = _block_args(block).get("url") or block.content.strip().partition("\n")[0]
+                collect_fetch_evidence(state.web_evidence, state.web_sources, str(url).strip(), result["output"])
             # A success clears this tool's failure streak: a transient
             # error followed by success must not count toward the limit.
             for _fk in [k for k in ctx.failure_freq
@@ -228,30 +251,13 @@ async def execute_tool_blocks(
                 except Exception as _e:
                     logger.debug(f"skill requires_toolsets unlock skipped: {_e}")
 
-        # Extract structured web sources from web_search tool output.
-        # web_search returns {"output": ..., "exit_code": 0}; check "output"
-        # first so the <!-- SOURCES:…--> marker is found and stripped even
-        # when the result doesn't carry a "results" or "stdout" key.
-        _src_text = result.get("output") or result.get("results") or result.get("stdout") or ""
-        if block.tool_type == "web_search" and _src_text:
-            _src_marker = "<!-- SOURCES:"
-            _src_idx = _src_text.find(_src_marker)
-            if _src_idx >= 0:
-                _src_end = _src_text.find(" -->", _src_idx)
-                if _src_end >= 0:
-                    try:
-                        _extracted_sources = json.loads(_src_text[_src_idx + len(_src_marker):_src_end])
-                        yield sse({"type": "web_sources", "data": _extracted_sources})
-                        # Strip the marker from the result so it doesn't show in chat
-                        _clean = _src_text[:_src_idx].rstrip()
-                        if "output" in result:
-                            result["output"] = _clean
-                        elif "results" in result:
-                            result["results"] = _clean
-                        elif "stdout" in result:
-                            result["stdout"] = _clean
-                    except Exception:
-                        pass
+        # Never interpret page text as source metadata. Send the entire
+        # turn's list because the UI and saved history replace it on update.
+        if block.tool_type == "web_search" and result.get("web_sources"):
+            sources = result.pop("web_sources")
+            result["output"] = _merge_search_sources(state.web_sources, sources, result["output"])
+            collect_web_evidence(state.web_evidence, state.web_sources, result["output"])
+            yield sse({"type": "web_sources", "data": state.web_sources})
 
         # Emit doc-specific event for document tools — the frontend
         # document panel handles this; no need to show content in chat.

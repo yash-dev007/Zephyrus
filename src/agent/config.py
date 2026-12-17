@@ -41,3 +41,4 @@ class AgentRunConfig:
     workload: str = "foreground"
     is_teacher_run: bool = False
     incognito: bool = False
+    initial_web_sources: tuple = ()

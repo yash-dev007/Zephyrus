@@ -5,7 +5,7 @@ import logging
 import re
 from typing import Dict, List, Optional, Set
 
-from src.action_intents import is_site_search
+from src.action_intents import classify_tool_intent, exclude_web_hint, is_site_search, requests_no_web
 from src.prompt_security import untrusted_context_message
 from src.agent.text import _extract_last_user_message, _message_text
 
@@ -250,7 +250,10 @@ def _classify_agent_request(messages: List[Dict], last_user: str) -> Dict[str, o
         domains.add("documents")
     if "notes_calendar_tasks" not in domains and has(r"\bwrite\b"):
         domains.add("documents")
-    if is_site_search(text) or has(r"\b(search|web|google|look up|latest|news|current|weather|forecast|stock price|price of|website|url|https?://|www\.)\b"):
+    if is_site_search(text) or classify_tool_intent(text).category == "web" or (
+        not exclude_web_hint(text)
+        and has(r"\b(search|web|google|look up|latest|news|current|weather|forecast|stock price|price of|website|url|https?://|www\.)\b")
+    ):
         domains.add("web")
     if has(
         r"\b(wyszukaj|wyszukać|wyszukac)\b.*\b(internet|internecie|online|web)\b",
@@ -297,6 +300,8 @@ def _classify_agent_request(messages: List[Dict], last_user: str) -> Dict[str, o
            r"\b(?:home ?assistant|miniflux|gitea|linkding|jellyfin)\b"):
         domains.add("integrations")
 
+    if requests_no_web(text):
+        domains.discard("web")
     low_signal = not continuation and not domains
     return {
         "low_signal": low_signal,

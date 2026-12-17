@@ -1,8 +1,12 @@
 """Core search orchestrators: searxng_search_results, comprehensive_web_search, config, cache invalidation."""
 
+import inspect
 import json
 import logging
-from concurrent.futures import ThreadPoolExecutor, as_completed
+import os
+import time
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextvars import copy_context
 from datetime import datetime, timedelta
 from typing import Dict, Any, Optional, List, Set
 from urllib.parse import urlparse
@@ -20,18 +24,22 @@ from .cache import (
     generate_cache_key,
     cleanup_cache,
 )
-from .query import _cache_duration_for_query
+from .query import _cache_duration_for_query, matches_site, site_domains
 from .ranking import rank_search_results
 from .providers import (
+    ProviderFailure,
+    VerificationRequired,
     searxng_search_api,
     brave_search,
     duckduckgo_search,
     google_pse_search,
     tavily_search,
     serper_search,
+    get_provider_callable,
     _get_search_settings,
     _get_provider_key,
     _get_result_count,
+    _get_safesearch_level,
 )
 from .content import (
     fetch_webpage_content,
@@ -93,21 +101,90 @@ def update_search_config(api_key: str = None, **kwargs):
             SEARCH_CONFIG[k] = v
 
 
-def _call_provider(provider_name: str, query: str, count: int, time_filter: str = None) -> List[dict]:
-    """Call a search provider by name. Returns list of results or empty list."""
-    if provider_name == "searxng":
-        return searxng_search_api(query, count, time_filter=time_filter)
-    elif provider_name == "brave":
-        return brave_search(query, count, time_filter)
-    elif provider_name == "duckduckgo":
-        return duckduckgo_search(query, count, time_filter)
-    elif provider_name == "google_pse":
-        return google_pse_search(query, count, time_filter)
-    elif provider_name == "tavily":
-        return tavily_search(query, count, time_filter)
-    elif provider_name == "serper":
-        return serper_search(query, count, time_filter)
-    return []
+def _accepts_timeout_param(fn) -> bool:
+    """True if ``fn`` accepts a ``timeout`` kwarg (or **kwargs)."""
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    if "timeout" in params:
+        return True
+    return any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
+# Cache of timeout-support decisions per provider: name -> (callable, bool).
+_PROVIDER_TIMEOUT_SUPPORT: Dict[str, Any] = {}
+
+
+def _provider_accepts_timeout(provider_name: str, fn) -> bool:
+    cached = _PROVIDER_TIMEOUT_SUPPORT.get(provider_name)
+    if cached is not None and cached[0] is fn:
+        return cached[1]
+    accepts = _accepts_timeout_param(fn)
+    _PROVIDER_TIMEOUT_SUPPORT[provider_name] = (fn, accepts)
+    return accepts
+
+
+def _call_provider(provider_name: str, query: str, count: int, time_filter: str = None, timeout: float = None) -> List[dict]:
+    """Call a search provider by name via the registry. Returns [] if unknown.
+
+    ``timeout`` is forwarded only when the provider callable accepts it, so
+    test fakes / legacy providers with fixed signatures keep working.
+    ``time_filter`` is passed by keyword: SearXNG's third positional is
+    ``categories``, not ``time_filter``.
+    """
+    fn = get_provider_callable(provider_name)
+    if fn is None:
+        return ProviderFailure("unknown provider")
+    kwargs: Dict[str, Any] = {}
+    if _provider_accepts_timeout(provider_name, fn):
+        kwargs["timeout"] = timeout
+    return fn(query, count, time_filter=time_filter, **kwargs)
+
+
+def _backoff_delay(attempt: int) -> float:
+    """Exponential backoff before a retry: 0.2s, 0.4s, 0.8s, capped at 1.0s."""
+    return min(1.0, 0.2 * (2 ** attempt))
+
+
+def _record_provider_attempt_guarded(provider_name: str, outcome: str, latency_s: float) -> None:
+    """Record one provider attempt via analytics, never breaking search."""
+    try:
+        from .analytics import record_provider_attempt
+    except Exception as e:
+        logger.debug("record_provider_attempt unavailable: %s", e)
+        return
+    try:
+        record_provider_attempt(provider_name, outcome, latency_s)
+    except Exception as e:
+        logger.debug("record_provider_attempt failed for %s: %s", provider_name, e)
+
+
+def _maybe_semantic_rerank(query: str, results: List[dict]) -> List[dict]:
+    """Optionally rerank with embeddings when ``search_semantic_rerank`` is on.
+
+    Default OFF: returns ``results`` unchanged unless the setting is truthy.
+    Any failure (no client, no reranker, embed error) returns the originals.
+    """
+    if not results:
+        return results
+    try:
+        settings = _get_search_settings() or {}
+        if not settings.get("search_semantic_rerank"):
+            return results
+        from src.embeddings import get_embedding_client
+        client = get_embedding_client()
+        if client is None:
+            return results
+
+        def embed_fn(texts):
+            return [list(vec) for vec in client.encode(list(texts))]
+
+        from .ranking import semantic_rerank
+        return semantic_rerank(query, results, embed_fn)
+    except Exception as e:
+        logger.debug("Semantic rerank skipped/failed, keeping original order: %s", e)
+        return results
 
 
 # If the self-hosted SearXNG instance is up but all enabled engines return
@@ -133,16 +210,166 @@ def _build_provider_chain(primary: str) -> List[str]:
 # ----------------------------------------------------------------------
 # Unified search with caching and retry
 # ----------------------------------------------------------------------
-def searxng_search_results(query: str, count: int = 10, time_filter: str = None) -> list[dict]:
-    """Perform a web search using configured provider with caching and retry."""
+def _usable_rows(rows, query="") -> list[dict]:
+    """Only usable web links can count as a provider success or cache hit."""
+    valid = []
+    domains = site_domains(query)
+    for row in rows or []:
+        if not isinstance(row, dict) or not isinstance(row.get("url"), str):
+            continue
+        url = row["url"].strip()
+        try:
+            parsed = urlparse(url)
+            if parsed.scheme not in ("http", "https") or not parsed.hostname:
+                continue
+            if not matches_site(parsed.hostname, domains):
+                continue
+        except ValueError:
+            continue
+        valid.append({
+            **row,
+            "url": url,
+            "title": str(row.get("title") or parsed.hostname),
+            "snippet": str(row.get("snippet") or ""),
+            "age": str(row.get("age") or ""),
+        })
+    return valid
+
+
+# A timed-out synchronous SDK call cannot be killed. Bound the number of
+# stragglers and cancel queued work once its request has expired.
+_provider_pool = ThreadPoolExecutor(max_workers=12, thread_name_prefix="search-provider")
+
+
+def _provider_attempt(provider, query, count, time_filter, budget):
+    if budget is None:
+        return _call_provider(provider, query, count, time_filter)
+    kwargs = {"timeout": budget} if _accepts_timeout_param(_call_provider) else {}
+    future = _provider_pool.submit(
+        copy_context().run, _call_provider, provider, query, count, time_filter, **kwargs
+    )
+    try:
+        return future.result(timeout=budget)
+    except TimeoutError:
+        future.cancel()
+        return ProviderFailure("timeout")
+
+
+def _run_provider_chain(
+    query: str,
+    count: int,
+    time_filter: str = None,
+    deadline: Optional[float] = None,
+) -> tuple[list[dict], Dict[str, str]]:
+    """Run the configured provider fallback chain. Ranking is NOT applied.
+
+    ``deadline`` is a ``time.monotonic()`` timestamp; when exceeded between
+    providers/attempts the chain stops and returns what it has so far.
+    Returns ``(results, provider_attempts)`` where attempts values are
+    ``"ok (n)"``, ``"empty"``, ``"error: …"`` or ``"rate_limited"``.
+    A rate-limited provider is not retried (HTTP 429 will not clear on an
+    immediate retry); other errors and empty results get a second attempt.
+    """
     settings = _get_search_settings()
     search_provider = settings.get("search_provider", "searxng")
-    result_count = _get_result_count()
-    # Use configured count if caller used default
-    if count == 10:
-        count = result_count
+    provider_chain = _build_provider_chain(search_provider)
 
-    cache_key = generate_cache_key(f"{query}|{count}|{time_filter}")
+    results: List[dict] = []
+    provider_attempts: Dict[str, str] = {}
+    for index, provider_name in enumerate(provider_chain):
+        if deadline is not None and time.monotonic() >= deadline:
+            logger.warning("Search deadline exceeded before provider %s", provider_name)
+            break
+        last_err = None
+        empty = False
+        rate_limited = False
+        for attempt in range(2):
+            if attempt:
+                # Retry only happens after error/empty (success & 429 break).
+                if deadline is not None and time.monotonic() >= deadline:
+                    logger.warning("Search deadline exceeded before retrying %s", provider_name)
+                    break
+                delay = _backoff_delay(attempt - 1)
+                if deadline is not None and time.monotonic() + delay >= deadline:
+                    break
+                time.sleep(delay)
+            remaining = None
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    logger.warning("Search deadline exceeded before provider %s", provider_name)
+                    break
+            started = time.monotonic()
+            try:
+                logger.info(f"Attempting {provider_name} search (attempt {attempt + 1})")
+                # Leave a window for a fallback even when the primary hangs.
+                if remaining is not None and index + 1 < len(provider_chain):
+                    remaining /= 2
+                raw = _provider_attempt(provider_name, query, count, time_filter, remaining)
+                latency_s = time.monotonic() - started
+                if isinstance(raw, ProviderFailure):
+                    _record_provider_attempt_guarded(provider_name, "error", latency_s)
+                    last_err = raw.reason
+                    if not raw.retryable:
+                        break
+                    continue
+                attempt_results = _usable_rows(raw, query)
+                if attempt_results:
+                    results = attempt_results
+                    provider_attempts[provider_name] = f"ok ({len(results)})"
+                    _record_provider_attempt_guarded(provider_name, "success", latency_s)
+                    logger.info(f"{provider_name} search succeeded with {len(results)} results")
+                    break
+                empty = True
+                _record_provider_attempt_guarded(provider_name, "empty", latency_s)
+            except RateLimitError as e:
+                latency_s = time.monotonic() - started
+                _record_provider_attempt_guarded(provider_name, "rate_limited", latency_s)
+                error_logger.error("%s search rate-limited", provider_name)
+                provider_attempts[provider_name] = (
+                    "error: human verification required" if isinstance(e, VerificationRequired)
+                    else "rate_limited"
+                )
+                rate_limited = True
+                break
+            except Exception as e:
+                latency_s = time.monotonic() - started
+                _record_provider_attempt_guarded(provider_name, "error", latency_s)
+                # Exception strings can include API keys from request URLs.
+                last_err = "provider failure"
+                error_logger.error("%s search failed (%s)", provider_name, type(e).__name__)
+        if results:
+            break
+        if rate_limited:
+            continue
+        if last_err is not None:
+            provider_attempts[provider_name] = f"error: {last_err}"
+        elif empty:
+            provider_attempts[provider_name] = "empty"
+        if deadline is not None and time.monotonic() >= deadline:
+            break
+    return results, provider_attempts
+
+
+def _search_cached_with_attempts(
+    query: str,
+    count: int,
+    time_filter: str = None,
+    deadline: Optional[float] = None,
+) -> tuple[list[dict], Dict[str, str]]:
+    """Cached provider-chain search. Returns ``(results, provider_attempts)``.
+
+    Shared by ``searxng_search_results`` and ``comprehensive_web_search`` so
+    the live (comprehensive) path uses the disk cache too. Results are
+    stored unranked; callers apply ``rank_search_results`` themselves.
+    """
+    settings = _get_search_settings()
+    search_provider = settings.get("search_provider", "searxng")
+    try:
+        safesearch = _get_safesearch_level()
+    except Exception:
+        safesearch = ""
+    cache_key = generate_cache_key(f"{search_provider}|{safesearch}|{query}|{count}|{time_filter}")
     cache_file = SEARCH_CACHE_DIR / f"{cache_key}.cache"
 
     # Check cache
@@ -150,13 +377,14 @@ def searxng_search_results(query: str, count: int = 10, time_filter: str = None)
         try:
             with open(cache_file, "r", encoding="utf-8") as f:
                 cached_data = json.load(f)
-            expiry_raw = cached_data.get("expiry")
+            expiry_raw = cached_data.get("expiry") if isinstance(cached_data, dict) else None
             expiry = datetime.fromisoformat(expiry_raw) if expiry_raw else None
             if expiry and datetime.now() < expiry:
                 logger.debug(f"Search cache hit for query: {query}")
-                results = cached_data["data"]
-                _record_query(query, bool(results), cache_hit=True)
-                return results
+                results = _usable_rows(cached_data["data"], query)
+                if results:
+                    _record_query(query, True, cache_hit=True)
+                    return results, {}
             else:
                 cache_file.unlink(missing_ok=True)
                 search_cache_index.pop(cache_key, None)
@@ -169,48 +397,62 @@ def searxng_search_results(query: str, count: int = 10, time_filter: str = None)
 
     if search_provider == "disabled":
         logger.info("Search is disabled via admin settings")
-        return []
+        return [], {}
 
-    provider_chain = _build_provider_chain(search_provider)
-
-    results: List[dict] = []
-    for provider_name in provider_chain:
-        for attempt in range(2):
-            try:
-                logger.info(f"Attempting {provider_name} search (attempt {attempt + 1})")
-                results = _call_provider(provider_name, query, count, time_filter)
-                if results:
-                    logger.info(f"{provider_name} search succeeded with {len(results)} results")
-                    break
-            except (NetworkError, ParseError, RateLimitError) as e:
-                error_logger.error(f"{provider_name} search error (attempt {attempt + 1}): {e}")
-            except Exception as e:
-                error_logger.error(f"Unexpected error during {provider_name} search (attempt {attempt + 1}): {e}")
-        if results:
-            break
+    if deadline is None:
+        deadline = time.monotonic() + 45
+    results, provider_attempts = _run_provider_chain(query, count, time_filter, deadline=deadline)
 
     success = bool(results)
     _record_query(query, success, cache_hit=False)
 
     if success:
-        results = rank_search_results(query, results)
         try:
+            SEARCH_CACHE_DIR.mkdir(parents=True, exist_ok=True)
             expiry = datetime.now() + _cache_duration_for_query(query)
             cache_data = {
                 "timestamp": datetime.now().isoformat(),
                 "expiry": expiry.isoformat(),
                 "data": results,
+                "query": query,
+                "provider": search_provider,
             }
-            with open(cache_file, "w", encoding="utf-8") as f:
-                json.dump(cache_data, f)
-            search_cache_index[cache_key] = datetime.now()
-            cleanup_cache(SEARCH_CACHE_DIR, search_cache_index, timedelta(hours=1))
+            tmp_file = SEARCH_CACHE_DIR / f".{cache_key}.tmp"
+            try:
+                with open(tmp_file, "w", encoding="utf-8") as f:
+                    json.dump(cache_data, f)
+                os.replace(tmp_file, cache_file)
+            except Exception:
+                tmp_file.unlink(missing_ok=True)
+                raise
+            cleanup_cache(SEARCH_CACHE_DIR, search_cache_index, timedelta(hours=1), written_key=cache_key)
         except Exception as e:
             logger.warning(f"Failed to write search cache for {query}: {e}")
 
     if not success:
         logger.error(f"All search providers failed for query: {query}")
 
+    return results, provider_attempts
+
+
+def _search_cached(
+    query: str,
+    count: int,
+    time_filter: str = None,
+    deadline: Optional[float] = None,
+) -> list[dict]:
+    """Cached provider-chain search returning just the result rows."""
+    results, _attempts = _search_cached_with_attempts(query, count, time_filter, deadline=deadline)
+    return results
+
+
+def searxng_search_results(query: str, count: Optional[int] = None, time_filter: str = None) -> list[dict]:
+    """Perform a web search using configured provider with caching and retry."""
+    if count is None:
+        count = _get_result_count()
+    results = _search_cached(query, count, time_filter)
+    if results:
+        results = _maybe_semantic_rerank(query, rank_search_results(query, results))
     return results
 
 
@@ -228,25 +470,95 @@ def invalidate_search_cache(query: Optional[str] = None) -> None:
         search_cache_index.clear()
         logger.info("All search cache entries have been cleared.")
     else:
-        # Match the key the write path stores: searxng_search_results replaces
-        # the caller's default count with the configured _get_result_count()
-        # (default 5), so a hardcoded "|10|None" never matched a real entry.
-        cache_key = generate_cache_key(f"{query}|{_get_result_count()}|None")
-        cache_file = SEARCH_CACHE_DIR / f"{cache_key}.cache"
-        if cache_file.exists():
+        # Scan metadata: current entries store "query" in their JSON, so any
+        # count/provider/safesearch/time_filter variant matches. Legacy files
+        # without metadata fall back to the old key f"{query}|{_get_result_count()}|None".
+        legacy_key = generate_cache_key(f"{query}|{_get_result_count()}|None")
+        matched = False
+        try:
+            cache_files = list(SEARCH_CACHE_DIR.glob("*.cache"))
+        except Exception:
+            cache_files = []
+        for cache_file in cache_files:
+            file_key = cache_file.stem
+            stored_query = None
+            try:
+                with open(cache_file, "r", encoding="utf-8") as f:
+                    cached_data = json.load(f)
+                if isinstance(cached_data, dict):
+                    stored_query = cached_data.get("query")
+            except Exception:
+                stored_query = None
+            if stored_query != query and file_key != legacy_key:
+                continue
             try:
                 cache_file.unlink(missing_ok=True)
-                search_cache_index.pop(cache_key, None)
+                search_cache_index.pop(file_key, None)
+                matched = True
                 logger.info(f"Cache entry for query '{query}' has been invalidated.")
             except Exception as e:
                 error_logger.warning(f"Failed to delete cache file for query '{query}': {e}")
-        else:
+        if not matched:
             logger.info(f"No cache entry found for query '{query}'.")
 
 
 # ----------------------------------------------------------------------
 # Comprehensive web search (with advanced filtering)
 # ----------------------------------------------------------------------
+def _fetch_ranked_pages(urls, max_workers, min_content_length, deadline):
+    """Keep source numbers stable while limiting the wait for slow pages."""
+    if time.monotonic() >= deadline:
+        return []
+
+    def download(url):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        return fetch_webpage_content(url, min(8, remaining), retry_attempt=0)
+
+    # A majority of substantive pages is enough to stop waiting for the tail.
+    # Keep all snippets, including those for pages still in flight.
+    target = max(2, len(urls) // 2 + 1)
+    hosts = {urlparse(url).hostname for url in urls}
+    useful_urls = set()
+    useful_hosts = set()
+    pages = []
+    pool = ThreadPoolExecutor(max_workers=max_workers)
+    try:
+        indices = {pool.submit(download, url): i for i, url in enumerate(urls, 1)}
+        pending = set(indices)
+        stop = deadline
+        while pending:
+            remaining = stop - time.monotonic()
+            if remaining <= 0:
+                break
+            done, pending = wait(pending, timeout=remaining, return_when=FIRST_COMPLETED)
+            for future in done:
+                try:
+                    result = future.result()
+                    if not result or not result["success"]:
+                        continue
+                    text = result["content"]
+                    if not text or len(text) < min_content_length:
+                        continue
+                    # The original rank survives redirects and completion order.
+                    pages.append({**result, "source_index": indices[future]})
+                    if len(text.strip()) >= 300:
+                        useful_urls.add(result["url"])
+                        useful_hosts.add(urlparse(result["url"]).hostname)
+                except Exception as exc:
+                    logger.warning("Page %s fetch failed (%s)", indices[future], type(exc).__name__)
+            if len(useful_urls) >= target:
+                # Give high-ranked pages and a second host extra time to arrive.
+                top_pending = any(indices[f] <= 2 for f in pending)
+                need_diversity = len(hosts) > 1 and len(useful_hosts) < 2
+                grace = 1.5 if top_pending or need_diversity else 0.25
+                stop = min(stop, time.monotonic() + grace)
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+    return pages
+
+
 def comprehensive_web_search(
     query: str,
     max_pages: int = 3,
@@ -276,34 +588,17 @@ def comprehensive_web_search(
     # Use configured result count (at least max_pages for content fetching)
     fetch_count = max(result_count, max_pages)
 
-    provider_chain = _build_provider_chain(search_provider)
-
-    search_results = []
-    provider_attempts = {}
-    for provider_name in provider_chain:
-        last_err = None
-        empty = False
-        for attempt in range(2):
-            try:
-                search_results = _call_provider(provider_name, query, fetch_count, time_filter)
-                if search_results:
-                    provider_attempts[provider_name] = f"ok ({len(search_results)})"
-                    logger.info(f"Comprehensive search: {provider_name} returned {len(search_results)} results")
-                    break
-                empty = True
-            except Exception as e:
-                last_err = e
-                logger.warning(f"Comprehensive search: {provider_name} attempt {attempt + 1} failed: {e}")
-        if search_results:
-            break
-        if last_err is not None:
-            provider_attempts[provider_name] = f"error: {last_err}"
-        elif empty:
-            provider_attempts[provider_name] = "empty"
+    # Live path goes through the shared cached entry (45s provider deadline).
+    deadline = time.monotonic() + 45
+    search_results, provider_attempts = _search_cached_with_attempts(
+        query, fetch_count, time_filter, deadline=deadline
+    )
 
     if not search_results:
         tally = ", ".join(f"{p}:{r}" for p, r in provider_attempts.items()) or "no providers configured"
-        any_errors = any(r.startswith("error") for r in provider_attempts.values())
+        any_errors = any(
+            r.startswith("error") or r == "rate_limited" for r in provider_attempts.values()
+        )
         if any_errors:
             msg = f"Web search failed — all providers errored or returned empty. Tried: {tally}"
         else:
@@ -315,7 +610,7 @@ def comprehensive_web_search(
         logger.warning(msg)
         return (msg, []) if return_sources else msg
 
-    search_results = rank_search_results(query, search_results)
+    search_results = _maybe_semantic_rerank(query, rank_search_results(query, search_results))
 
     # URL filter helper
     def url_passes_filters(url: str) -> bool:
@@ -344,7 +639,12 @@ def comprehensive_web_search(
                 return False
         return True
 
-    filtered_urls = [r["url"] for r in search_results[:max_pages] if url_passes_filters(r["url"])]
+    # Apply exclusions to the evidence and citation list too. max_pages
+    # limits only full-page downloads, not the eligible snippets.
+    search_results = [
+        r for r in search_results if r.get("url") and url_passes_filters(r["url"])
+    ]
+    filtered_urls = [r["url"] for r in search_results[:max_pages]]
     if not filtered_urls:
         logger.warning("All URLs filtered out by advanced criteria")
         msg = "No suitable results after applying filters."
@@ -356,31 +656,9 @@ def comprehensive_web_search(
         for r in search_results if r.get("url")
     ]
 
-    # Map each URL to its [i] number in the sources list so fetched content
-    # blocks can be labeled with the SAME index the model cites.
-    _url_index = {
-        r["url"]: i for i, r in enumerate(search_results, 1) if r.get("url")
-    }
-
-    # Fetch content in parallel
-    fetched_content = []
-    with ThreadPoolExecutor(max_workers=max_workers) as executor:
-        future_to_url = {
-            executor.submit(fetch_webpage_content, url, 8, retry_attempt=0): url
-            for url in filtered_urls
-        }
-        for future in as_completed(future_to_url):
-            url = future_to_url[future]
-            try:
-                result = future.result()
-                if result["success"] and result["content"] and len(result["content"]) >= min_content_length:
-                    # Remember which source this fetch belongs to: redirects
-                    # can change result["url"] and completion order is
-                    # arbitrary, so the block label cannot be recomputed later.
-                    result["source_index"] = _url_index.get(url)
-                    fetched_content.append(result)
-            except Exception as e:
-                logger.error(f"Exception while fetching {url}: {str(e)}")
+    fetched_content = _fetch_ranked_pages(
+        filtered_urls, max_workers, min_content_length, deadline
+    )
 
     logger.info(f"Successfully fetched content from {len(fetched_content)} pages")
 

@@ -54,10 +54,14 @@ def _extract_entities(query: str) -> Dict[str, List[str]]:
 
 
 def _split_multi_part(query: str) -> List[str]:
-    """Split a query into sub-queries on common conjunctions."""
+    """Split a query into sub-queries on ';' only.
+
+    Splitting on " and "/" or " destroys entities such as "salt and pepper"
+    or "Trinidad and Tobago", so conjunctions are no longer split points.
+    """
     if not isinstance(query, str):
         return []
-    parts = re.split(r"\s+and\s+|\s+or\s+|;", query, flags=re.I)
+    parts = re.split(r";", query)
     return [p.strip() for p in parts if p.strip()]
 
 
@@ -73,6 +77,20 @@ def _extract_site_filter(query: str) -> Tuple[str, Optional[str]]:
     return query, None
 
 
+def site_domains(query: str) -> tuple[str, ...]:
+    """Positive site operators constrain eligible hosts, including subdomains."""
+    return tuple(
+        host.lower().rstrip(".")
+        for host in re.findall(r"(?:^|\s)site:(?:https?://)?([\w.-]+)", query, re.I)
+        if host.strip(".")
+    )
+
+
+def matches_site(host: str, domains: tuple[str, ...]) -> bool:
+    host = host.lower().rstrip(".")
+    return not domains or any(host == d or host.endswith("." + d) for d in domains)
+
+
 def _boost_entities_in_query(base_query: str, entities: Dict[str, List[str]]) -> str:
     """Append extracted entities to the query using OR to increase relevance."""
     parts = [base_query]
@@ -84,48 +102,29 @@ def _boost_entities_in_query(base_query: str, entities: Dict[str, List[str]]) ->
 
 
 def enhance_query(original_query: str) -> Tuple[str, Optional[str]]:
-    """Process the original query: site filter, question type boosts, entity extraction."""
+    """Return the query essentially unchanged, with any site: token extracted.
+
+    The previous implementation appended invented boost terms (e.g.
+    ``OR (person)`` for "who…" questions, OR-quoted entity/country names),
+    which widened queries nonsense-wards. Only the site: extraction is kept:
+    the token is removed from the returned query and returned separately.
+    """
     if not isinstance(original_query, str):
         original_query = ""
     query_without_site, site = _extract_site_filter(original_query)
-    sub_queries = _split_multi_part(query_without_site)
-
-    enhanced_subs: List[str] = []
-    for sub in sub_queries:
-        qtype = _detect_question_type(sub)
-        boost_keywords = []
-        if qtype == "who":
-            boost_keywords.append("person")
-        elif qtype == "when":
-            boost_keywords.append("date")
-        elif qtype == "where":
-            boost_keywords.append("location")
-        elif qtype == "why":
-            boost_keywords.append("reason")
-        elif qtype == "how":
-            boost_keywords.append("method")
-        entities = _extract_entities(sub)
-        boosted = _boost_entities_in_query(sub, entities)
-        if boost_keywords:
-            boosted = f'({boosted}) OR ({" OR ".join(boost_keywords)})'
-        enhanced_subs.append(boosted)
-
-    final_query = " AND ".join(f"({s})" for s in enhanced_subs)
-    if site:
-        final_query = f"{final_query} site:{site}"
+    final_query = re.sub(r"\s+", " ", query_without_site).strip()
     return final_query, site
 
 
 def build_enhanced_query(query: str, time_filter: str = None) -> str:
-    """Build an enhanced search query with optional time filtering."""
-    enhanced_query, _ = enhance_query(query)
+    """Return the (site-stripped) query unchanged.
 
-    if time_filter:
-        time_map = {"day": "d", "week": "w", "month": "m", "year": "y"}
-        if time_filter in time_map:
-            enhanced_query = f"{enhanced_query} after:{time_map[time_filter]}"
-            logger.info(f"Added time filter '{time_filter}' to query")
-
+    Freshness is passed to providers via their native params (Brave
+    ``freshness``, Tavily ``days``, …); appending invented ``after:d``
+    syntax to the query text is not supported by providers and is dropped.
+    ``time_filter`` is accepted for signature compatibility and unused here.
+    """
+    enhanced_query, _site = enhance_query(query)
     logger.info(f"Enhanced query: '{query}' -> '{enhanced_query}'")
     return enhanced_query
 

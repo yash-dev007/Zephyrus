@@ -801,6 +801,9 @@ async def build_chat_context(
         agent_mode=agent_mode,
         incognito=incognito,
     )
+    if _preface_kwargs["use_web"]:
+        # Enhanced context may contain uploaded file text or generated instructions.
+        _preface_kwargs["web_query_message"] = message
     if use_rag is not None or is_research_spinoff or casual_low_signal:
         _preface_kwargs["use_rag"] = use_rag_val
     # build_context_preface does blocking sync I/O (LLM query-gen call,

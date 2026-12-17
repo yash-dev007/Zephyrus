@@ -257,3 +257,103 @@ def test_tool_layer_emits_partial_notice_and_parses_full(monkeypatch):
         json.dumps({"url": "https://example.com/big.txt", "full": True}), ctx={}
     ))
     assert calls["max_bytes"] == WEB_FETCH_HARD_MAX_BYTES
+
+
+def test_pinned_transport_returns_lazy_stream_without_consuming_body(monkeypatch):
+    # Regression: _PinnedTransport used to join the whole httpcore body
+    # inside handle_request, so the size cap in _get_public_url ran only
+    # after a lied-about/chunked huge body was already fully buffered.
+    # Exercise the REAL transport with a fake pool whose stream records
+    # consumption (other tests here replace httpx.Client wholesale).
+    import ipaddress
+    import types as _types
+
+    import httpx
+
+    consumed = []
+    closed = []
+
+    class _RecordingStream:
+        def __iter__(self):
+            consumed.append("iterated")
+            yield b"hello "
+            yield b"world"
+
+        def close(self):
+            closed.append(True)
+
+    fake_resp = _types.SimpleNamespace(
+        status=200,
+        headers=[(b"content-type", b"text/plain")],
+        extensions={"x-test": 1},
+        stream=_RecordingStream(),
+    )
+
+    class _FakePool:
+        def __init__(self, **kwargs):
+            pass
+
+        def handle_request(self, request):
+            return fake_resp
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(content_mod.httpcore, "ConnectionPool", _FakePool)
+    transport = content_mod._PinnedTransport(ipaddress.ip_address("93.184.216.34"))
+    response = transport.handle_request(httpx.Request("GET", "https://example.com/a.txt"))
+
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "text/plain"
+    assert consumed == []  # body not pulled yet
+    assert b"".join(response.iter_bytes()) == b"hello world"
+    assert consumed == ["iterated"]
+    response.close()
+    assert closed == [True]
+
+
+def test_pinned_transport_maps_httpcore_errors_dispatch_and_stream(monkeypatch):
+    import ipaddress
+    import types as _types
+
+    import httpcore
+    import httpx
+
+    def _gen():
+        yield b"part"
+        raise httpcore.ReadError("boom")
+
+    fake_resp = _types.SimpleNamespace(
+        status=200, headers=[], extensions={}, stream=_gen(),
+    )
+
+    class _FakePool:
+        def __init__(self, **kwargs):
+            pass
+
+        def handle_request(self, request):
+            return fake_resp
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(content_mod.httpcore, "ConnectionPool", _FakePool)
+    transport = content_mod._PinnedTransport(ipaddress.ip_address("93.184.216.34"))
+    response = transport.handle_request(httpx.Request("GET", "https://example.com/a.txt"))
+    with pytest.raises(httpx.ReadError):
+        b"".join(response.iter_bytes())
+
+    class _FailingPool:
+        def __init__(self, **kwargs):
+            pass
+
+        def handle_request(self, request):
+            raise httpcore.ConnectError("refused")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(content_mod.httpcore, "ConnectionPool", _FailingPool)
+    transport2 = content_mod._PinnedTransport(ipaddress.ip_address("93.184.216.34"))
+    with pytest.raises(httpx.ConnectError):
+        transport2.handle_request(httpx.Request("GET", "https://example.com/a.txt"))

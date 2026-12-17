@@ -227,13 +227,15 @@ async function streamToPane(paneIdx, sessionId, message, aiMsgEl, opts) {
     fd.append('session', sessionId);
 
     // Compare mode determines what tools/features are enabled
-    const isAgent = state._compareMode === 'agent';
-    const isResearch = state._compareMode === 'research';
+    const mode = opts.mode ?? state._compareMode;
+    const isAgent = mode === 'agent';
+    const isResearch = mode === 'research';
 
-    // Agent mode: enable all tools (web, bash, etc.)
     if (isAgent) {
+      // Pane retries read the current compare checkbox. Never inherit the main composer.
+      const allowWeb = opts.allowWeb ?? !!document.getElementById('compare-web-toggle')?.checked;
       fd.append('mode', 'agent');
-      fd.append('allow_web_search', 'true');
+      fd.append('allow_web_search', String(allowWeb));
       fd.append('allow_bash', 'true');
     } else if (isResearch) {
       fd.append('use_research', 'true');

@@ -27,8 +27,12 @@ if os.name == "nt":
     os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 
 import glob
+import json
 import logging
+from pathlib import Path
+import re
 import shutil
+import threading
 import time
 
 import numpy as np
@@ -160,6 +164,9 @@ _FASTEMBED_BASE_BACKOFF = float(os.getenv("FASTEMBED_RETRY_BASE_SECONDS") or "60
 _FASTEMBED_MAX_BACKOFF = float(os.getenv("FASTEMBED_RETRY_MAX_SECONDS") or "1800")
 _fastembed_failures = 0
 _fastembed_next_attempt = 0.0
+_local_lock = threading.Lock()
+_local_client = None
+_local_key = None
 
 
 class FastEmbedBackoff(RuntimeError):
@@ -177,9 +184,11 @@ def reset_fastembed_state() -> None:
     so a transient network failure doesn't keep semantic features disabled for
     the rest of the process.
     """
-    global _fastembed_failures, _fastembed_next_attempt
-    _fastembed_failures = 0
-    _fastembed_next_attempt = 0.0
+    global _fastembed_failures, _fastembed_next_attempt, _local_client, _local_key
+    with _local_lock:
+        _fastembed_failures = 0
+        _fastembed_next_attempt = 0.0
+        _local_client = _local_key = None
 
 
 def _looks_like_corrupt_model(exc: BaseException) -> bool:
@@ -252,6 +261,35 @@ def _clear_corrupt_onnx_cache(cache_dir: str, model: str) -> int:
     return removed
 
 
+def _windows_minilm_snapshot(cache_dir: str, model: str) -> Optional[str]:
+    """Reuse complete Windows MiniLM caches on Linux without rewriting shared metadata."""
+    if model != _DEFAULT_FASTEMBED_MODEL:
+        return None
+    source = _hf_source_for_model(model)
+    if not source:
+        return None
+    name = "models--" + source.replace("/", "--")
+    required = ("model.onnx", "config.json", "tokenizer.json", "tokenizer_config.json", "special_tokens_map.json")
+    for repo in Path(cache_dir).glob("models--*"):
+        if repo.name.casefold() != name.casefold():
+            continue
+        try:
+            revision = (repo / "refs" / "main").read_text(encoding="utf-8").strip()
+            if not re.fullmatch("[a-f0-9]{40}", revision):
+                continue
+            metadata = json.loads((repo / "files_metadata.json").read_text(encoding="utf-8"))
+            snapshot = repo / "snapshots" / revision
+            if all(
+                (snapshot / filename).is_file()
+                and (snapshot / filename).stat().st_size == metadata[f"snapshots\\{revision}\\{filename}"]["size"] > 0
+                for filename in required
+            ):
+                return str(snapshot)
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return None
+
+
 class FastEmbedClient:
     """Local embedding client using fastembed (ONNX). No external service needed."""
 
@@ -309,6 +347,9 @@ class FastEmbedClient:
             except Exception as _e:
                 logger.debug("embedding cache symlink-heal skipped: %s", _e)
         kwargs = {"model_name": self.model, "cache_dir": cache_dir}
+        snapshot = _windows_minilm_snapshot(cache_dir, self.model) if os.name != "nt" else None
+        if snapshot:
+            kwargs["specific_model_path"] = snapshot
         try:
             self._embedding = TextEmbedding(**kwargs)
         except Exception as e:
@@ -372,8 +413,7 @@ def _load_persisted_endpoint() -> dict:
     try:
         endpoint_file = EMBEDDING_ENDPOINT_FILE
         if os.path.exists(endpoint_file):
-            import json
-            data = json.loads(open(endpoint_file, encoding="utf-8").read())
+            data = json.loads(Path(endpoint_file).read_text(encoding="utf-8"))
             if data.get("url"):
                 return data
     except Exception:
@@ -382,6 +422,8 @@ def _load_persisted_endpoint() -> dict:
 
 
 _http_embed_down = False  # process-level latch: skip re-probing a dead endpoint
+_http_lock = threading.Lock()
+_http_client = None
 
 
 def reset_http_embed_state():
@@ -390,45 +432,68 @@ def reset_http_embed_state():
     setting changes (e.g. the user starts Ollama and saves the endpoint) —
     otherwise a latch tripped at startup would keep us on FastEmbed for the
     whole process even after the endpoint comes back."""
-    global _http_embed_down
-    _http_embed_down = False
+    global _http_embed_down, _http_client
+    with _http_lock:
+        _http_embed_down = False
+        _http_client = None
+
+
+def get_local_embedding_client():
+    """Share one validated ONNX session across search, memory, RAG and tools."""
+    global _local_client, _local_key
+    with _local_lock:
+        key = (FASTEMBED_CACHE_DIR, os.getenv("FASTEMBED_MODEL") or _DEFAULT_FASTEMBED_MODEL)
+        if _local_client is None or _local_key != key:
+            client = FastEmbedClient()
+            client.get_sentence_embedding_dimension()
+            _local_client, _local_key = client, key
+        return _local_client
+
+
+def _in_docker():
+    return os.path.exists("/.dockerenv")
+
+
+def get_http_embedding_client():
+    """Return a healthy custom client without initializing the local fallback."""
+    global _http_embed_down, _http_client
+    with _http_lock:
+        if _http_embed_down or _http_client is not None:
+            return _http_client
+        persisted = _load_persisted_endpoint()
+        url = (persisted.get("url") or os.getenv("EMBEDDING_URL") or "").strip()
+        host = (os.getenv("LLM_HOST") or "localhost").strip().lower()
+        # Container loopback is not the host's Ollama. Keep desktop discovery,
+        # explicit endpoints (including loopback), and configured remote hosts.
+        if not url and _in_docker() and host in {"", "localhost", "127.0.0.1", "::1", "[::1]"}:
+            return None
+        try:
+            if persisted.get("url"):
+                key = persisted.get("api_key")
+                if key:
+                    from src.secret_storage import decrypt
+                    key = decrypt(key)
+                client = EmbeddingClient(url=url, model=persisted.get("model"), api_key=key)
+            else:
+                client = EmbeddingClient()
+            client.get_sentence_embedding_dimension()
+            _http_client = client
+            logger.info("Using HTTP embedding API model=%s", client.model)
+            return client
+        except Exception as e:
+            _http_embed_down = True
+            logger.warning("HTTP embedding API unavailable (%s); using local FastEmbed", e)
+            return None
 
 
 def get_embedding_client():
     """Factory: try HTTP API first, fall back to local fastembed."""
-    global _http_embed_down
-
-    # Check for a persisted custom endpoint (saved from admin panel)
-    persisted = _load_persisted_endpoint()
-    if persisted.get("url"):
-        url = persisted["url"]
-        model = persisted.get("model", "")
-        api_key = persisted.get("api_key", "")
-        # Also set in env so other code sees it
-        os.environ["EMBEDDING_URL"] = url
-        if model:
-            os.environ["EMBEDDING_MODEL"] = model
-        if api_key:
-            from src.secret_storage import decrypt
-            os.environ["EMBEDDING_API_KEY"] = decrypt(api_key)
-    # Try the HTTP embedding API — unless we already found it down this process
-    # (avoids paying the connect timeout again on every RAG/memory/tool probe).
-    if not _http_embed_down:
-        try:
-            client = EmbeddingClient()
-            client.get_sentence_embedding_dimension()  # health check
-            logger.info(f"Using HTTP embedding API: {client.url} model={client.model}")
-            return client
-        except Exception as e:
-            _http_embed_down = True
-            logger.warning(f"HTTP embedding API unavailable ({e}); using local FastEmbed for the rest of this process")
-
-    # Fall back to local fastembed
-    try:
-        client = FastEmbedClient()
-        client.get_sentence_embedding_dimension()
-        logger.info(f"Using local FastEmbed: model={client.model}")
+    client = get_http_embedding_client()
+    if client is not None:
         return client
+
+    try:
+        return get_local_embedding_client()
     except ImportError:
         logger.error("fastembed not installed — run: pip install fastembed")
     except FastEmbedBackoff as e:

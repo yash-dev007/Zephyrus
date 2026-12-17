@@ -120,3 +120,44 @@ def test_npx_cache_check_fallback_treats_timeout_as_cache_miss(monkeypatch, tmp_
             timeout_s=2,
         )
     ) is False
+
+
+def test_bundled_browser_uses_installed_chromium_without_npx(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    builtin = _load_builtin_mcp(monkeypatch)
+    monkeypatch.setenv("ZEPHYRUS_BROWSER_MCP_URL", "http://browser:8931/mcp")
+    monkeypatch.setattr(builtin, "_BUILTIN_SERVERS", {})
+    monkeypatch.setattr(builtin, "MCP_DISABLED", False)
+    monkeypatch.setattr(builtin.asyncio, "sleep", AsyncMock())
+    cached = AsyncMock(return_value=False)
+    monkeypatch.setattr(builtin, "_is_npx_package_cached", cached)
+    manager = types.SimpleNamespace(connect_server=AsyncMock(return_value=True))
+
+    async def run():
+        await builtin.register_builtin_servers(manager)
+        await asyncio.gather(*builtin._BG_TASKS)
+
+    asyncio.run(run())
+    cached.assert_not_called()
+    options = manager.connect_server.call_args.kwargs
+    assert options["transport"] == "http"
+    assert options["url"] == "http://browser:8931/mcp"
+    assert options["server_id"] == "builtin_browser"
+
+
+def test_browser_reconnect_does_not_repeat_a_click(monkeypatch):
+    from unittest.mock import AsyncMock
+    from src.mcp_manager import McpManager
+
+    monkeypatch.setenv("ZEPHYRUS_BROWSER_MCP_URL", "http://browser:8931/mcp")
+    manager = McpManager()
+    manager._sessions["builtin_browser"] = object()
+    manager._do_call = AsyncMock(side_effect=ConnectionError("closed"))
+    manager.disconnect_server = AsyncMock()
+    manager.connect_server = AsyncMock(return_value=True)
+    result = asyncio.run(manager.call_tool("mcp__builtin_browser__browser_click", {"target": "e3"}))
+    manager._do_call.assert_awaited_once()
+    assert manager.connect_server.call_args.kwargs["transport"] == "http"
+    assert result["exit_code"] == 1
+    assert "may have completed" in result["error"]
