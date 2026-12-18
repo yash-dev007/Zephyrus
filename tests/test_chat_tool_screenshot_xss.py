@@ -159,9 +159,9 @@ def test_edit_preview_shows_escaped_path_and_preserves_full_input():
 
 
 @needs_node
-def test_failed_tool_keeps_error_visible_and_readable():
+def test_failed_tool_shows_status_and_preserves_collapsed_diagnostics():
     html = _toolnode([{"tool": "bash", "command": "mkdir example", "output": "The syntax is incorrect.", "exit_code": 1}])[0]
-    assert 'aria-expanded="true"' in html
+    assert 'aria-expanded="false"' in html
     assert "The syntax is incorrect." in html
     assert "Failed" in html
 
@@ -377,3 +377,21 @@ def test_canonical_renderer_screens_screenshot_and_escapes_output_smoke():
     assert "var screenshotSrc = safeToolScreenshotSrc(ev.screenshot);" in renderer
     assert '<pre class="agent-tool-output">${esc(ev.output)}</pre>' in renderer
     assert '<span class="agent-thread-tool">${esc(toolLabel(ev.tool))}</span>' in renderer
+
+
+@needs_node
+def test_failed_tools_start_collapsed_with_safe_preview_and_copyable_details():
+    search, shell, write = _toolnode([
+        {"tool": "web_search", "command": '{"query":"<img onerror=bad>"}',
+         "output": "timed out\n" * 100, "exit_code": 1},
+        {"tool": "bash", "command": "cd repo && python -m unittest -v",
+         "output": "failed", "exit_code": 124},
+        {"tool": "write_file", "command": "test.py\nsecret content", "exit_code": 0},
+    ])
+    for html in (search, shell):
+        assert 'aria-expanded="false"' in html and "Failed" in html
+        assert "Copy output" in html
+    assert "<img" not in search and search.count("timed out") == 100
+    assert 'agent-thread-preview">Timeout<' in search and "&lt;img" in search
+    assert 'agent-thread-preview">python -m unittest<' in shell
+    assert 'agent-thread-preview">test.py<' in write

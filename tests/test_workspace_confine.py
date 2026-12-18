@@ -292,7 +292,9 @@ def test_low_signal_without_workspace_excludes_file_tools(monkeypatch):
 
 # ── browse route is admin-gated ─────────────────────────────────────────
 
-def test_browse_is_admin_gated(monkeypatch):
+def test_browse_is_admin_gated(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     from fastapi import HTTPException
     import routes.workspace_routes as wr
 
@@ -428,7 +430,9 @@ def test_browse_marks_unwritable_dir_unselectable(tmp_path, monkeypatch):
     assert browse(request=object(), path=str(parent))["selectable"] is True
 
 
-def test_browse_marks_root_unselectable_and_vet_endpoint(monkeypatch):
+def test_browse_marks_root_unselectable_and_vet_endpoint(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     import routes.workspace_routes as wr
 
     router = wr.setup_workspace_routes()

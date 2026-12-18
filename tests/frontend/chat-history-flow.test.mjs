@@ -52,7 +52,8 @@ test('tool-only rounds restore thinking, ordered receipts, failures and a primar
   assert.equal(nodes[0].innerHTML, 'collapsed:thinking:Saved thinking');
   const thread = nodes[1];
   assert.equal(thread.children[0].innerHTML, 'bash:1');
-  assert.equal(thread.children[0].classList.contains('open'), true);
+  assert.equal(thread.children[0].classList.contains('error'), true);
+  assert.equal(thread.children[0].classList.contains('open'), false);
   assert.equal(thread.children[1].innerHTML, 'write_file:0');
   assert.equal(thread.children[1].classList.contains('open'), false);
   const reply = nodes[2];

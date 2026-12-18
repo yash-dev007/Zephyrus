@@ -38,6 +38,9 @@ def _tool_call(tool, args):
 
 
 def _patch_common(monkeypatch, exec_results):
+    from unittest.mock import AsyncMock
+    monkeypatch.setattr("src.model_context.budget_context_for_model", lambda *a, **kw: 0)
+    monkeypatch.setattr("src.llm_core.llm_call_async", AsyncMock(return_value=""))
     monkeypatch.setattr(al, "get_setting", lambda key, default=None: default, raising=False)
     monkeypatch.setattr(al, "get_mcp_manager", lambda: None, raising=False)
     monkeypatch.setattr(al, "estimate_tokens", lambda *a, **k: 10, raising=False)
@@ -180,3 +183,46 @@ def test_wikipedia_denials_end_with_one_answer_and_no_more_tools(monkeypatch):
     assert "Web retries have ended" in rounds[-1][1]
     assert answer in "".join(e.get("delta", "") for e in events)
     assert not any(e.get("type") == "loop_breaker_triggered" for e in events)
+
+
+def test_coding_loop_recovers_before_breaker_and_restores_read(monkeypatch, tmp_path):
+    _patch_common(monkeypatch, [
+        {"exit_code": 1, "output": "FAILED (errors=1)"},
+        *[{"exit_code": 0, "output": "unchanged source"} for _ in range(3)],
+        {"exit_code": 0, "output": "Edited a.py"},
+        {"exit_code": 0, "output": "updated source"},
+    ])
+    # Simulate the authenticated workspace owner from the live trial.
+    monkeypatch.setattr(al, "blocked_tools_for_owner", lambda owner: set())
+    actions = iter([
+        ("bash", {"command": "pytest"}),
+        *[("read_file", {"path": "a.py"}) for _ in range(3)],
+        ("edit_file", {"path": "a.py", "old_string": "a", "new_string": "b"}),
+        ("read_file", {"path": "a.py"}),
+    ])
+    rounds = []
+    original = al.stream_round
+
+    async def capture(ctx, state):
+        rounds.append(set(ctx.tool_names_sent))
+        async for chunk in original(ctx, state):
+            yield chunk
+
+    async def stream(_candidates, messages, **kwargs):
+        action = next(actions, None)
+        if action:
+            yield _tool_call(*action)
+        else:
+            yield 'data: {"delta": "Updated a.py."}\n\n'
+        yield "data: [DONE]\n\n"
+
+    monkeypatch.setattr(al, "stream_round", capture)
+    monkeypatch.setattr(al, "stream_llm_with_fallback", stream)
+    events = _types(_collect(al.stream_agent_loop(
+        "https://api.openai.com/v1", "m",
+        [{"role": "user", "content": "Fix a.py and run pytest in this workspace"}],
+        workspace=str(tmp_path), max_rounds=8,
+    )))
+    assert not any(e.get("type") == "loop_breaker_triggered" for e in events)
+    assert "read_file" in rounds[3] and "read_file" in rounds[5]
+    assert "read_file" not in rounds[4] and "edit_file" in rounds[4]

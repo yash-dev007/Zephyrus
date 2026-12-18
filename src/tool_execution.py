@@ -25,6 +25,7 @@ from src.tool_security import (
     owner_is_admin_or_single_user,
 )
 from src.tool_policy import ToolPolicy
+from src import constants
 from src.constants import MAX_OUTPUT_CHARS, MAX_READ_CHARS, MAX_DIFF_LINES, DATA_DIR
 from src.tool_utils import _truncate, get_mcp_manager
 
@@ -65,7 +66,7 @@ _SENSITIVE_BASENAMES: set[str] = {
 
 _SENSITIVE_FILE_PATTERNS: tuple[str, ...] = (
     "authorized_keys", "id_rsa", "id_ed25519", "id_ecdsa",
-    "known_hosts",
+    "known_hosts", ".app_key", ".key", "api_keys.json",
 )
 
 # Case-folded views used for matching. On a case-insensitive filesystem
@@ -78,6 +79,16 @@ _SENSITIVE_BASENAMES_CF: frozenset[str] = frozenset(b.casefold() for b in _SENSI
 _SENSITIVE_FILE_PATTERNS_CF: frozenset[str] = frozenset(p.casefold() for p in _SENSITIVE_FILE_PATTERNS)
 
 
+_PRIVATE_TOOL_PATHS = frozenset(
+    os.path.realpath(path).casefold()
+    for path in (
+        constants.APP_DB, constants.APP_DB + "-wal", constants.APP_DB + "-shm",
+        constants.APP_DB + "-journal", constants.AUTH_FILE, constants.SETTINGS_FILE,
+        constants.VAULT_FILE, constants.INTEGRATIONS_FILE, constants.EMBEDDING_ENDPOINT_FILE,
+    )
+)
+
+
 def _is_sensitive_path(resolved: str) -> bool:
     """Return True if *resolved* falls under a sensitive directory or
     matches a sensitive filename — regardless of what root it sits under.
@@ -87,7 +98,12 @@ def _is_sensitive_path(resolved: str) -> bool:
     the lowercase form, so a case-sensitive check would let it slip past the
     deny-list in every file tool that relies on it.
     """
-    parts = [p.casefold() for p in resolved.split(os.sep)]
+    if os.altsep:
+        resolved = resolved.replace(os.altsep, os.sep)
+    folded = resolved.casefold()
+    if folded in _PRIVATE_TOOL_PATHS:
+        return True
+    parts = folded.split(os.sep)
     filename = parts[-1] if parts else ""
 
     # Check if any path component is a sensitive directory.
@@ -108,7 +124,7 @@ def _tool_path_roots() -> list[str]:
 
     # Project data directory — the agent's primary workspace.
     from src.constants import DATA_DIR
-    roots.append(DATA_DIR)
+    roots.extend((DATA_DIR, tempfile.gettempdir()))
 
     # /tmp (and its macOS realpath /private/tmp).
     roots.append("/tmp")
@@ -338,6 +354,10 @@ def vet_workspace(raw: str) -> Optional[str]:
     # confinement into host-wide file access. A root is its own dirname, which
     # also covers C:\ and \\server\share without platform-specific lists.
     if os.path.dirname(resolved) == resolved:
+        return None
+    # The persistent runner sees one fixed mount. Never imply a narrower
+    # boundary by binding the file tools to a subfolder of that mount.
+    if os.environ.get("ZEPHYRUS_AGENT_SOCKET") and resolved != "/workspace":
         return None
     if not _workspace_is_writable(resolved):
         return None
@@ -638,8 +658,16 @@ def _agent_subproc_env() -> Dict[str, str]:
     The persistent-cache concern the override addressed is handled by pinning
     the cache dirs to the data volume instead.
     """
+    workspace = get_active_workspace()
     return {
-        **os.environ,
+        # Avoid git status/log discovering a parent checkout in a nested project.
+        **({"GIT_CEILING_DIRECTORIES": os.path.dirname(os.path.realpath(workspace))} if workspace else {}),
+        **{key: value for key, value in os.environ.items()
+           if key.upper() in _SUBAGENT_SAFE_ENV_KEYS | {
+               "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH",
+               "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA", "NUMBER_OF_PROCESSORS",
+               "PROCESSOR_ARCHITECTURE", "JAVA_HOME", "GOROOT", "GOPATH", "CARGO_HOME",
+           }},
         "TERM": "xterm-256color",
         "COLUMNS": "120",
         "LINES": "40",
@@ -881,6 +909,15 @@ async def _execute_tool_block_impl(
         return desc, result
 
 
+    if tool in {"bash", "python"} and (
+        os.environ.get("ZEPHYRUS_AGENT_CONTAINER_IMAGE", "").strip() or os.environ.get("ZEPHYRUS_AGENT_SOCKET")
+    ):
+        # A configured sandbox must never silently fall back to MCP or detached host jobs.
+        if tool == "bash" and _split_bg_marker(content)[0]:
+            return "bash", {"error": "Detached jobs are disabled in container mode", "exit_code": 1}
+        result = await _direct_fallback(tool, content, progress_cb=progress_cb, scrub_env=scrub_env)
+        return f"{tool}: {content.split(chr(10))[0][:80]}", result
+
     # Background execution: a `bash` block whose first line is the `#!bg`
     # marker runs DETACHED — returns a job id immediately so the chat stream
     # isn't held open for a multi-minute install/ffmpeg/download. The always-on
@@ -1119,7 +1156,8 @@ def format_tool_result(description: str, result: Dict) -> str:
     elif "output" in result:
         # bash / python canonical result shape: {"output": ..., "exit_code": ...}
         parts.append(f"```\n{result['output']}\n```")
-        if result.get("exit_code") not in (0, None):
+        # Zero confirms a successful command. Missing status is inconclusive.
+        if result.get("exit_code") is not None:
             parts.append(f"**exit_code:** {result['exit_code']}")
     elif "content" in result:
         parts.append(f"**content ({result.get('size', '?')} chars):**\n```\n{result['content']}\n```")

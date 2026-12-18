@@ -17,6 +17,7 @@ from src.request_models import ChatRequest
 from src.llm_core import llm_call_async, stream_llm, stream_llm_with_fallback, normalize_model_id
 from src.agent_loop import stream_agent_loop
 from src import agent_runs
+from src.agent.checkpoints import RunCheckpoint, recovery_context
 from src.model_context import estimate_tokens
 from src.chat_helpers import coerce_message_and_session
 from src.endpoint_resolver import normalize_base as _normalize_base, build_chat_url
@@ -872,7 +873,7 @@ def setup_chat_routes(
         # (`use_web=true`) or agent web toggle (`allow_web_search=true`) must
         # explicitly enable it.
         if allow_bash is not None and str(allow_bash).lower() != "true":
-            disabled_tools.add("bash")
+            disabled_tools.update({"bash", "python"})
         _explicit_web_intent = bool(_tool_intent and _tool_intent.category == "web")
         if is_web_search_explicitly_denied(allow_web_search) or not _search_enabled:
             disabled_tools.update(WEB_TOOL_NAMES)
@@ -1570,6 +1571,14 @@ def setup_chat_routes(
                     if _search_enabled:
                         _forced_tools = set(WEB_TOOL_NAMES)
 
+                    checkpoint = None
+                    if workspace and not incognito and _user_msg_id and not plan_mode:
+                        checkpoint = RunCheckpoint(session, _md, workspace)
+                        recovery = recovery_context(sess.history, _user_msg_id, workspace, message)
+                        if recovery:
+                            from src.agent.intent import _insert_before_latest_user
+                            messages = _insert_before_latest_user(messages, recovery)
+
                     async for chunk in stream_agent_loop(
                         sess.endpoint_url,
                         sess.model,
@@ -1622,6 +1631,8 @@ def setup_chat_routes(
                                     "ask_user",
                                     "plan_update", "plan_generated", "teacher_takeover", "escalation_failed",
                                 ):
+                                    if checkpoint and data.get("type") == "tool_output":
+                                        await checkpoint.update(data)
                                     if data.get("type") == "agent_step":
                                         _agent_rounds = max(_agent_rounds, data.get("round", 1))
                                     elif data.get("type") == "tool_start":
@@ -1671,6 +1682,8 @@ def setup_chat_routes(
                                     used_memories=ctx.used_memories,
                                     incognito=incognito,
                                 )
+                                if _saved_id and checkpoint:
+                                    await checkpoint.update()
                                 if _saved_id:
                                     yield f'data: {json.dumps({"type": "message_saved", "id": _saved_id})}\n\n'
                                 run_post_response_tasks(

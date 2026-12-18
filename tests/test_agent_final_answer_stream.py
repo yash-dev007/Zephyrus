@@ -40,6 +40,9 @@ def _types(chunks):
 
 
 def _patch_common(monkeypatch):
+    from unittest.mock import AsyncMock
+    monkeypatch.setattr("src.model_context.budget_context_for_model", lambda *a, **kw: 0)
+    monkeypatch.setattr("src.llm_core.llm_call_async", AsyncMock(return_value=""))
     monkeypatch.setattr(al, "get_setting", lambda key, default=None: default, raising=False)
     monkeypatch.setattr(al, "get_mcp_manager", lambda: None, raising=False)
     monkeypatch.setattr(al, "estimate_tokens", lambda *a, **k: 10, raising=False)

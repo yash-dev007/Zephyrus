@@ -41,6 +41,7 @@ from src.agent.prompts import (
     _with_workspace_file_tools,
     build_active_plan_note,
 )
+from src.agent.workspace_history import WorkspaceHistory, check_test_claim
 from src.agent.web_evidence import collect_web_evidence, web_evidence_notice, web_guidance
 from src.chat_processor import PRESEARCH_FAILED
 from src.agent.text import (
@@ -893,6 +894,9 @@ async def _stream_agent_loop(
     # on such turns and at most _VERIFIER_MAX_ROUNDS times.
     _effectful_used = False
     _verifier_rounds = 0
+    workspace_history = WorkspaceHistory() if getattr(prepared, "workspace_coding", False) else None
+    test_claim_checked = False
+    schema_cache = {}
     _verifier_instruction = _extract_last_user_message(messages)
     real_input_tokens = 0   # Accumulated real usage from API
     real_output_tokens = 0
@@ -963,19 +967,25 @@ async def _stream_agent_loop(
 
         # Tool-schema policy: native schemas, MCP schemas, admin gating,
         # skill reader, and disabled-tool filtering.
-        all_tool_schemas = build_tool_schemas(
-            force_answer=_force_answer,
-            first_round=round_num == 1,
-            is_api_model=_is_api_model,
-            relevant_tools=_relevant_tools,
-            needs_admin=_needs_admin,
-            mcp_schemas=mcp_schemas,
-            ody_qwen_finetune_model=_ody_qwen_finetune_model,
-            disabled_tools=disabled_tools,
-            mcp_keywords=_MCP_KEYWORDS,
-            last_user=_last_user,
-            owner=owner,
-        )
+        # Skill loading can expand the set. Never share schemas across runs
+        # or reuse an ordinary round's tools during a forced answer.
+        schema_key = (_force_answer, round_num == 1, frozenset(_relevant_tools or ()),
+                      frozenset(disabled_tools or ()))
+        if schema_key not in schema_cache:
+            schema_cache[schema_key] = build_tool_schemas(
+                force_answer=_force_answer,
+                first_round=round_num == 1,
+                is_api_model=_is_api_model,
+                relevant_tools=_relevant_tools,
+                needs_admin=_needs_admin,
+                mcp_schemas=mcp_schemas,
+                ody_qwen_finetune_model=_ody_qwen_finetune_model,
+                disabled_tools=disabled_tools,
+                mcp_keywords=_MCP_KEYWORDS,
+                last_user=_last_user,
+                owner=owner,
+            )
+        all_tool_schemas = list(schema_cache[schema_key])
         round_messages = messages
         if team_pending:
             # Only expose already-authorized delegation schemas on the opening
@@ -998,6 +1008,12 @@ async def _stream_agent_loop(
                 round_messages[0] = {**messages[0], "content": directive + "\n\n" + (messages[0].get("content") or "")}
             else:
                 round_messages.insert(0, {"role": "system", "content": directive})
+        if workspace_history and not team_pending and not _force_answer:
+            round_messages, all_tool_schemas = workspace_history.recovery_round(
+                round_messages, all_tool_schemas
+            )
+            if round_messages is not messages:
+                logger.info("[agent] workspace recovery after duplicate reads round=%s", round_num)
         guidance = web_guidance(len(web_sources), lookup_failed)
         if guidance:
             # Keep native assistant/tool pairs contiguous and use current counts
@@ -1287,6 +1303,22 @@ async def _stream_agent_loop(
             # to re-trigger). Skipped on force-answer rounds (no tools to
             # fix with), pure Q&A, and when the toggle is off.
             _claimed_done = bool(_strip_think_blocks(cleaned_round).strip())
+            if workspace_history and not _force_answer and _claimed_done and not test_claim_checked:
+                issue = check_test_claim(cleaned_round, tool_events)
+                if issue:
+                    test_claim_checked = True
+                    notice = f"\n\nVerification: {issue}\n\n"
+                    full_response += notice
+                    yield sse({"delta": notice})
+                    if (max_rounds <= 0 or round_num < max_rounds) and (
+                        max_tool_calls <= 0 or total_tool_calls < max_tool_calls
+                    ):
+                        messages.append({"role": "system", "content": issue + (
+                            " Check the evidence. Only rerun tests if authorized by the original "
+                            "request. Correct the answer or explain what remains unverified."
+                        )})
+                        yield sse({"type": "agent_step", "round": round_num + 1})
+                        continue
             if (_effectful_used and not _force_answer
                     and _claimed_done
                     and _verifier_rounds < _VERIFIER_MAX_ROUNDS
@@ -1535,6 +1567,7 @@ async def _stream_agent_loop(
             context_length=context_length,
             incognito=bool(getattr(config, "incognito", False)),
         )
+        event_start = len(tool_events)
         _tool_gen = execute_tool_blocks(tool_blocks, _tool_ctx, _tool_state)
         try:
             async for _event in _tool_gen:
@@ -1550,7 +1583,7 @@ async def _stream_agent_loop(
         _round_tool_succeeded = _tool_state.round_tool_succeeded
         _round_tool_failed = _tool_state.round_tool_failed
         _awaiting_user = _tool_state.awaiting_user
-        _effectful_used = _tool_state.effectful_used
+        _effectful_used |= _tool_state.effectful_used
         _doc_stream_create_completed = _tool_state.doc_stream_create_completed
         _ody_doc_tool_completed = _tool_state.ody_doc_tool_completed
         _ody_notes_tool_completed = _tool_state.ody_notes_tool_completed
@@ -1668,9 +1701,25 @@ async def _stream_agent_loop(
         # tool_blocks but stayed in native_tool_calls, so indexing results by
         # native position mis-attached each result to the wrong tool_call_id
         # (and left the real call answered empty).
+        history_start = len(messages)
         _append_tool_results(messages, round_response, converted_calls,
                              tool_results, tool_result_texts, used_native, round_num,
                              round_reasoning=round_reasoning)
+
+        if workspace_history:
+            retries = workspace_history.retries
+            workspace_history.record(messages, history_start, tool_events[event_start:])
+            if retries < 2 <= workspace_history.retries:
+                messages.append({
+                    "role": "system",
+                    "content": (
+                        "Multiple test runs failed without a file edit. Use the tracebacks already "
+                        "available. Isolate one cause, make a targeted fix if justified, then run "
+                        "that case. Check test assumptions against the user's requirements. "
+                        "Do not weaken tests or reread unchanged files in a loop. If blocked, "
+                        "report the specific failing case and blocker."
+                    ),
+                })
 
         if any(e["tool"] == "web_fetch" and e["exit_code"] and "HTTP 403" in e["output"]
                for e in tool_events if e["round"] == round_num):

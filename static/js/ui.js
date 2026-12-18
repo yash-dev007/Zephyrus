@@ -467,7 +467,8 @@ export function getAutoScroll() {
  * Auto-resize textarea based on content
  */
 export function autoResize(textarea) {
-  const lineHeight = parseInt(getComputedStyle(textarea).lineHeight);
+  const style = getComputedStyle(textarea);
+  const lineHeight = parseInt(style.lineHeight);
   const isMobile = window.innerWidth <= 768;
   const maxHeight = isMobile ? 150 : lineHeight * 8;
 
@@ -475,7 +476,11 @@ export function autoResize(textarea) {
   let clone = textarea._resizeClone;
   if (!clone) {
     clone = textarea.cloneNode(false);
-    clone.style.cssText = getComputedStyle(textarea).cssText;
+    for (const attr of ['id', 'name', 'aria-label', 'aria-labelledby', 'autofocus', 'required']) {
+      clone.removeAttribute(attr);
+    }
+    clone.setAttribute('aria-hidden', 'true');
+    clone.tabIndex = -1;
     clone.style.position = 'absolute';
     clone.style.visibility = 'hidden';
     clone.style.height = '0';
@@ -492,6 +497,11 @@ export function autoResize(textarea) {
   }
   const width = textarea.offsetWidth;
   if (!width) return;
+  // The clone has no ID, so copy the properties that affect line wrapping.
+  for (const prop of ['boxSizing', 'font', 'lineHeight', 'letterSpacing', 'padding',
+                      'borderWidth', 'borderStyle', 'whiteSpace', 'overflowWrap', 'wordBreak']) {
+    clone.style[prop] = style[prop];
+  }
   clone.style.width = width + 'px';
   clone.value = textarea.value;
   clone.style.height = '0';

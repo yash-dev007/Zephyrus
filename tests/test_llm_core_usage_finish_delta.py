@@ -9,6 +9,8 @@ stream_llm only captured usage when the delta was exactly None / {} /
 import asyncio
 import json
 
+import pytest
+
 from src import llm_core
 
 
@@ -154,3 +156,30 @@ def test_null_tool_call_in_delta_is_skipped(monkeypatch):
     result = _drive(monkeypatch, lines)
     # The stream completes without error; the valid tool call was accumulated.
     assert result is not None
+
+
+def test_usage_and_content_share_chunk(monkeypatch):
+    chunk = {"choices": [{"delta": {"content": "Hello"}}],
+             "usage": {"prompt_tokens": 4, "completion_tokens": 2}}
+    result = _drive(monkeypatch, ["data: " + json.dumps(chunk), "data: [DONE]"])
+    assert "Hello" in result
+    assert _usage_events(result) == [{"input_tokens": 4, "output_tokens": 2}]
+
+
+@pytest.mark.parametrize("bad", ["{bad", "corrupt", '{"error":{"message":"failed"}}'])
+def test_corrupt_stream_discards_pending_actions(monkeypatch, bad):
+    call = {"index": 0, "function": {"name": "bash", "arguments": "{}"}}
+    chunk = {"choices": [{"delta": {"tool_calls": [call]}}]}
+    result = _drive(monkeypatch, ["data: " + json.dumps(chunk), "data: " + bad, "data: [DONE]"])
+    assert "event: error" in result
+    assert "tool_calls" not in result
+    assert "[DONE]" not in result
+
+
+def test_cumulative_usage_is_reported_once(monkeypatch):
+    chunks = [{"choices": [{"delta": {"content": word}}],
+               "usage": {"prompt_tokens": 7, "completion_tokens": n}}
+              for n, word in enumerate(["Hello", " world"], start=1)]
+    result = _drive(monkeypatch, ["data: " + json.dumps(c) for c in chunks] + ["data: [DONE]"])
+    assert "Hello" in result and "world" in result
+    assert _usage_events(result) == [{"input_tokens": 7, "output_tokens": 2}]

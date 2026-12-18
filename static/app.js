@@ -899,7 +899,10 @@ function initializeEventListeners() {
     if (active) {
       if (bashChk && bashChk.checked) {
         bashChk.checked = false;
-        if (bashBtn) bashBtn.classList.remove('active');
+        if (bashBtn) {
+          bashBtn.classList.remove('active');
+          bashBtn.setAttribute('aria-pressed', 'false');
+        }
         saveToolPref('bash', (loadToggleState().mode || 'chat'), false);
       }
     }
@@ -1305,10 +1308,7 @@ function initializeEventListeners() {
         }
         // Hide bash toggle
         if (!p.can_use_bash) {
-          const bashToggle = document.getElementById('bash-toggle');
-          if (bashToggle) bashToggle.closest('.chat-input-toggle')?.style.setProperty('display', 'none');
-          const bashBtn = document.getElementById('bash-toggle-btn');
-          if (bashBtn) bashBtn.style.display = 'none';
+          applyModeToToggles(loadToggleState().mode || 'chat');
         }
         // Hide document button
         if (!p.can_use_documents) {
@@ -1706,16 +1706,14 @@ function initializeEventListeners() {
     MODE_TOOLS.forEach(({ btnId, checkboxId, stateKey }) => {
       const btn = el(btnId);
       if (!btn) return;
-      // Hide bash button in chat mode
-      if (mode === 'chat' && stateKey === 'bash') {
-        btn.style.display = 'none';
-        return;
-      }
-      // Show buttons in agent mode (or for web toggle in any mode)
-      btn.style.display = '';
-      if (btn.style.display === 'none') return;
-      const on = loadToolPref(stateKey, mode);
+      const hideShell = stateKey === 'bash' &&
+        (mode !== 'agent' || (window._userPrivileges && !window._userPrivileges.can_use_bash));
+      btn.style.display = hideShell ? 'none' : '';
+      const research = el('research-toggle')?.checked;
+      const privateChat = mode === 'chat' && el('incognito-toggle')?.checked;
+      const on = !hideShell && !research && !privateChat && loadToolPref(stateKey, mode);
       btn.classList.toggle('active', on);
+      btn.setAttribute('aria-pressed', String(on));
       if (checkboxId) { const chk = el(checkboxId); if (chk) chk.checked = on; }
     });
   }
@@ -1727,12 +1725,6 @@ function initializeEventListeners() {
     if (!agentBtn || !chatBtn) return;
     const state = loadToggleState();
     let currentMode = state.mode || 'chat';
-
-    // Immediately hide bash button in chat mode on page load
-    if (currentMode === 'chat') {
-      const bashBtn = el('bash-toggle-btn');
-      if (bashBtn) bashBtn.style.display = 'none';
-    }
 
     function setMode(mode) {
       currentMode = mode;
@@ -1748,8 +1740,8 @@ function initializeEventListeners() {
       if (toggle) toggle.classList.toggle('mode-chat', mode === 'chat');
       // Workspace pill + overflow entry are agent-only - hide immediately (no flash).
       try { workspaceModule.applyMode(mode); } catch (_) {}
-      // Delay tool glow-up for a staggered effect
-      setTimeout(() => applyModeToToggles(mode), 500);
+      // A submission in this same event must use the new mode's permissions.
+      applyModeToToggles(mode);
     }
     window.__zephyrusSetChatMode = setMode;
     agentBtn.addEventListener('click', () => {
@@ -1767,7 +1759,7 @@ function initializeEventListeners() {
   const SPLASH_MAX = 2;
   const _toolSplashes = {
     web: { role: 'Web Search', text: 'Searches the web for relevant information to include in the response. Results are fetched and summarized before the AI answers.' },
-    bash: { role: 'Shell Access', text: 'Gives the AI access to a sandboxed shell for running commands, installing packages, and executing scripts. Use with caution.' },
+    bash: { role: 'Shell and Python access', text: 'By default, commands and Python run with the server account’s permissions and can access files outside the workspace. Enable shell access only for trusted tasks.' },
     builder: { role: 'Tool Builder', text: 'Create custom mini-apps and tools the AI can use. Describe what you need and the AI will build a tool you can reuse across conversations.' },
     research: { role: 'Deep Research', text: 'Multi-round web search with source analysis. Takes longer but produces comprehensive, well-sourced answers. Your next message will trigger a deep research cycle.' },
   };
@@ -1797,13 +1789,6 @@ function initializeEventListeners() {
   function setupToggle(btnId, checkboxId, stateKey) {
     const btn = el(btnId);
     if (!btn) return;
-    // Restore per-mode saved state for both Agent and Chat modes.
-    const mode = (loadToggleState().mode) || 'chat';
-    const saved = loadToolPref(stateKey, mode);
-    const chk = el(checkboxId);
-    if (chk) chk.checked = saved;
-    btn.classList.toggle('active', saved);
-    btn.setAttribute('aria-pressed', String(saved));
     btn.addEventListener('click', () => {
       const curMode = (loadToggleState().mode) || 'chat';
       const chk = el(checkboxId);
@@ -2087,15 +2072,7 @@ function initializeEventListeners() {
             saveToolPref('web', (loadToggleState().mode || 'chat'), false);
           }
           // Research requires chat mode — force switch from agent
-          const rs = loadToggleState();
-          if (rs.mode === 'agent') {
-            rs.mode = 'chat';
-            saveToggleState(rs);
-            const ab = el('mode-agent-btn'), cb = el('mode-chat-btn');
-            if (ab) ab.classList.remove('active');
-            if (cb) cb.classList.add('active');
-            applyModeToToggles('chat');
-          }
+          window.__zephyrusSetChatMode?.('chat');
         }
       });
     }
@@ -2317,15 +2294,7 @@ function initializeEventListeners() {
           saveToolPref('web', (loadToggleState().mode || 'chat'), false);
         }
         // Research requires chat mode
-        const rs2 = loadToggleState();
-        if (rs2.mode === 'agent') {
-          rs2.mode = 'chat';
-          saveToggleState(rs2);
-          const ab2 = el('mode-agent-btn'), cb2 = el('mode-chat-btn');
-          if (ab2) ab2.classList.remove('active');
-          if (cb2) cb2.classList.add('active');
-          applyModeToToggles('chat');
-        }
+        window.__zephyrusSetChatMode?.('chat');
       }
     });
   }
@@ -2455,14 +2424,10 @@ function initializeEventListeners() {
           welcomeSub2.style.display = '';
         }
         if (tipEl && tipEl.dataset.originalTip) { tipEl.textContent = tipEl.dataset.originalTip; tipEl.style.opacity = ''; tipEl.style.marginTop = ''; }
-        // Heal any previously-persisted false values from the old Nobody bug
-        // so agent-mode defaults (web/bash ON) come back.
+        // A saved false is a deliberate opt-out, including for shell access.
         const _ts = Storage.getJSON(Storage.KEYS.TOGGLES, {});
         const _restoreMode = _ts.nobody_prev_mode || 'agent';
         delete _ts.nobody_prev_mode;
-        ['web_agent', 'bash_agent', 'web_chat', 'bash_chat'].forEach(k => {
-          if (_ts[k] === false) delete _ts[k];
-        });
         Storage.setJSON(Storage.KEYS.TOGGLES, _ts);
         if (typeof window.__zephyrusSetChatMode === 'function') {
           window.__zephyrusSetChatMode(_restoreMode === 'chat' ? 'chat' : 'agent');

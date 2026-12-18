@@ -370,7 +370,7 @@ def test_bash_explicit_false_disables_even_for_admin(monkeypatch):
         monkeypatch, {"allow_bash": "false"},
         privs={"can_use_bash": True}, session_id="sess-b3",
     )
-    assert "bash" in captured["disabled_tools"]
+    assert {"bash", "python"} <= set(captured["disabled_tools"])
 
 
 def test_bash_unset_privilege_deny_disables(monkeypatch):

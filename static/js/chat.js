@@ -141,6 +141,7 @@ import agentsModule from './agentsPanel.js';
           }
           node.querySelectorAll('.agent-thread-status').forEach(status => { status.textContent = statusText; });
           node.querySelector('.agent-thread-wave')?.remove();
+          node.querySelector('.agent-idle-note')?.remove();
         }
       });
     } catch (_) { /* best-effort */ }
@@ -2150,7 +2151,7 @@ import agentsModule from './agentsPanel.js';
                 turnThreads.add(threadWrap);
                 const target = chatRenderer.toolTarget(json);
                 const preview = target ? '<span class="agent-thread-preview">' + esc(target) + '</span>' : '';
-                const toolLabel = _toolLabels[json.tool.toLowerCase()] || json.tool.replaceAll('_', ' ');
+                const toolLabel = ({ bash: 'Shell', python: 'Python' })[json.tool] || _toolLabels[json.tool.toLowerCase()] || json.tool.replaceAll('_', ' ');
                 const toolIcon = _toolIcons[json.tool.toLowerCase()] || '\u25B6';
                 const node = document.createElement('div')
                 node.className = 'agent-thread-node running';
@@ -2176,6 +2177,19 @@ import agentsModule from './agentsPanel.js';
                 if (!currentToolBubble) return;
                 // The single node ticker (started in tool_start) owns the
                 // elapsed display; here we just surface the live output tail.
+                const idle = Number(json.idle_s || 0);
+                const limit = Number(json.idle_limit_s || 0);
+                const warning = idle >= 30 ? 'No terminal output for ' + idle + 's.' +
+                  (limit ? ' Test stops after ' + limit + 's of silence.' : '') : '';
+                let note = currentToolBubble.querySelector('.agent-idle-note');
+                if (warning && !note) {
+                  note = document.createElement('div');
+                  note.className = 'agent-idle-note';
+                  note.setAttribute('role', 'status');
+                  currentToolBubble.querySelector('.agent-thread-header')?.after(note);
+                }
+                if (!warning) note?.remove();
+                else note.textContent = warning;
                 const tailStr = (json.tail || '').trim();
                 if (tailStr) {
                   let tailEl = currentToolBubble.querySelector('.agent-thread-tail');
@@ -2204,16 +2218,19 @@ import agentsModule from './agentsPanel.js';
                   // click again. Click handling is delegated (see init at
                   // bottom of file) so no per-node listener needed.
                   const _wasOpen = currentToolBubble.classList.contains('open');
-                  // A failed call opens itself: the error is the thing the
-                  // user needs to see, not something to click for.
-                  currentToolBubble.className = 'agent-thread-node' + (ok ? '' : ' error open') + (_wasOpen ? ' open' : '');
+                  currentToolBubble.className = 'agent-thread-node' + (ok ? '' : ' error') + (_wasOpen ? ' open' : '');
                   // Canonical tool/diff renderer (also used by history restore).
                   // Includes Output, screenshot, and diff <details>.
                   if (json.ask_user || json.diff || json.image_url || ['write_file', 'edit_file', 'spawn_agent'].includes(json.tool)) currentToolBubble.dataset.keepVisible = '1';
+                  if (json.tool === 'edit_file' && json.diff?.file) currentToolBubble.dataset.editTarget = json.diff.file;
                   currentToolBubble.innerHTML = chatRenderer.buildToolNodeInnerHtml(json);
                   delete currentToolBubble.agentRequest;
                   chatRenderer.watchDelegation(currentToolBubble, json, streamSessionId);
-                  currentToolBubble.querySelector('.agent-thread-header')?.setAttribute('aria-expanded', String(!ok || _wasOpen));
+                  currentToolBubble.querySelector('.agent-thread-header')?.setAttribute('aria-expanded', String(_wasOpen));
+                  const thread = currentToolBubble.parentElement;
+                  if (thread && thread.childElementCount >= 3 && uiModule.getAutoScroll()) {
+                    chatRenderer.summarizeThread(thread, true);
+                  }
                   // Reset so thinking spinner between tools says "Thinking" not the old tool's label
                   _lastToolName = '';
                   uiModule.scrollHistory();
@@ -2973,7 +2990,7 @@ import agentsModule from './agentsPanel.js';
           if (_ragBox) holder.querySelector('.body').appendChild(_ragBox);
         }
 
-        if (uiModule.getAutoScroll()) turnThreads.forEach(chatRenderer.summarizeThread);
+        if (uiModule.getAutoScroll()) turnThreads.forEach(thread => chatRenderer.summarizeThread(thread));
         // Bound long-session DOM cost (collapse old completed tool threads).
         chatRenderer.capChatHistoryDom();
 
@@ -5198,6 +5215,8 @@ import agentsModule from './agentsPanel.js';
         const pendingCard = thread?.nextElementSibling;
         if (pendingCard?.classList.contains('ask-user-card')) {
           requestAnimationFrame(() => pendingCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' }));
+        } else {
+          requestAnimationFrame(() => node.scrollIntoView({ block: 'nearest' }));
         }
       }
     });

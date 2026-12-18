@@ -7,6 +7,7 @@ import fnmatch
 import shutil
 from typing import Optional, Dict, Any, Tuple
 
+from core.atomic_io import atomic_write_text
 from src.constants import MAX_READ_CHARS, MAX_DIFF_LINES, MAX_OUTPUT_CHARS
 
 _CODENAV_SKIP_DIRS = frozenset({
@@ -102,8 +103,7 @@ class EditFileTool:
             if count > 1 and not replace_all:
                 return original, None, f"not_unique:{count}"
             updated = original.replace(old, new) if replace_all else original.replace(old, new, 1)
-            with open(path, "w", encoding="utf-8") as f:
-                f.write(updated)
+            atomic_write_text(path, updated)
             return original, updated, "ok"
 
         try:
@@ -213,12 +213,9 @@ class WriteFileTool:
                         old = f.read()
                 except (FileNotFoundError, IsADirectoryError, UnicodeDecodeError, OSError):
                     old = ""
-                d = os.path.dirname(path)
-                if d:
-                    os.makedirs(d, exist_ok=True)
-                with open(path, "w", encoding="utf-8") as f:
-                    f.write(body)
-                return old, len(body)
+                atomic_write_text(path, body)
+                # The atomic text writer uses native newline translation.
+                return old, len(body.encode("utf-8")) + body.count("\n") * (len(os.linesep) - 1)
             old_content, size = await asyncio.to_thread(_write)
         except PermissionError:
             return {"error": f"write_file: {path}: permission denied", "exit_code": 1}
@@ -383,6 +380,8 @@ class GlobTool:
 class GrepTool:
     async def execute(self, content: str, ctx: dict) -> dict:
         from src.tool_execution import (
+            _PRIVATE_TOOL_PATHS,
+            _SENSITIVE_BASENAMES,
             _SENSITIVE_FILE_PATTERNS,
             _is_sensitive_path,
             _resolve_tool_path,
@@ -430,13 +429,27 @@ class GrepTool:
                 # Python fallback below already folds case via _is_sensitive_path.
                 for _pat in _SENSITIVE_FILE_PATTERNS:
                     cmd += ["--iglob", f"!*{_pat}*"]
+                for _pat in _SENSITIVE_BASENAMES:
+                    cmd += ["--iglob", f"!{_pat}"]
+                # Scope exclusions to searches that include the runtime files.
+                prefix = root.casefold().rstrip(os.sep) + os.sep
+                for private in _PRIVATE_TOOL_PATHS:
+                    if private.startswith(prefix):
+                        # Anchor to the search root, so nested projects can
+                        # still have their own settings.json or app.db.
+                        relative = private[len(prefix):].replace(os.sep, "/")
+                        escaped = _re.sub(r"([*?{}\[\]\\])", r"\\\1", relative)
+                        cmd += ["--iglob", "!/" + escaped]
                 for _d in _CODENAV_SKIP_DIRS:
                     cmd += ["--glob", f"!**/{_d}/**"]
-                cmd += ["--regexp", pattern, root]
+                directory = root if os.path.isdir(root) else None
+                cmd += ["--regexp", pattern, "." if directory else root]
                 try:
                     import subprocess
-                    p = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+                    p = subprocess.run(cmd, cwd=directory, capture_output=True, text=True, timeout=20)
                     lines = [ln for ln in (p.stdout or "").splitlines() if ln][:max_hits]
+                    if directory:
+                        lines = [os.path.join(directory, ln.removeprefix("." + os.sep)) for ln in lines]
                     return lines, None
                 except subprocess.TimeoutExpired:
                     return None, "grep: timed out"
@@ -460,7 +473,7 @@ class GrepTool:
             for fp in file_iter:
                 if len(hits) >= max_hits:
                     break
-                if _is_sensitive_path(os.path.realpath(fp)):
+                if os.path.islink(fp) or _is_sensitive_path(os.path.realpath(fp)):
                     continue
                 try:
                     with open(fp, "r", encoding="utf-8", errors="strict") as f:

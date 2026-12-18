@@ -1478,6 +1478,8 @@ async def _stream_openai_compatible(
     """Stream the OpenAI-compatible SSE protocol (the default provider path)."""
     # Accumulate native tool_calls across streaming chunks
     _tc_acc: Dict[int, Dict] = {}  # index -> {id, name, arguments}
+    # Usage is cumulative within a request. Publish only the latest snapshot.
+    _usage_data = None
     _finish_reason = None
     _tc_last_idx = [-1]  # most-recently-touched slot, for providers that omit `index`
     # For thinking models: prepend <think> to first content delta so frontend
@@ -1535,18 +1537,14 @@ async def _stream_openai_compatible(
                 if line.startswith("data:"):
                     data = line[5:].strip()
                     if data == "[DONE]":
-                        for event in _format_routed_content(_harmony_router.flush()):
-                            yield event
-                        tc_event = _emit_tool_calls()
-                        if tc_event:
-                            yield tc_event
-                        yield "data: [DONE]\n\n"
-                        return
+                        break
 
                     try:
                         if data.strip():
                             if data.startswith("{"):
                                 j = json.loads(data)
+                                if j.get("error"):
+                                    raise ValueError("Provider reported an in-stream error")
                                 chunk_model = j.get("model")
                                 if isinstance(chunk_model, str) and chunk_model.strip():
                                     _actual_model = chunk_model.strip()
@@ -1563,22 +1561,9 @@ async def _stream_openai_compatible(
                                     if _finish_reason in ("length", "content_filter"):
                                         yield f'event: error\ndata: {json.dumps({"error": "Model generation stopped: " + _finish_reason, "status": 502})}\n\n'
                                         return
-                                _delta0 = _choices[0].get("delta") if (_choices and _choices[0] is not None) else None
-                                # Capture usage whenever the chunk carries it and
-                                # the delta has no actual output. Some gateways /
-                                # local servers attach usage to the FINAL delta,
-                                # which also carries role/finish_reason (so it is
-                                # not exactly None/{}/{"content": None}); gating on
-                                # those exact shapes discarded their token counts.
-                                _delta_has_output = isinstance(_delta0, dict) and (
-                                    _delta0.get("content")
-                                    or _delta0.get("reasoning_content")
-                                    or _delta0.get("reasoning")
-                                    or _delta0.get("thinking")
-                                    or _delta0.get("tool_calls")
-                                )
-                                if "usage" in j and not _delta_has_output:
-                                    u = j["usage"] or {}
+                                # Some gateways attach usage to the last content or tool delta.
+                                u = j.get("usage")
+                                if isinstance(u, dict) and any(k in u for k in ("prompt_tokens", "completion_tokens")):
                                     _usage_data = {"input_tokens": u.get("prompt_tokens", 0), "output_tokens": u.get("completion_tokens", 0)}
                                     # llama.cpp puts a `timings` block alongside `usage` with the
                                     # TRUE generation speed (predicted_per_second) — pure decode,
@@ -1595,8 +1580,7 @@ async def _stream_openai_compatible(
                                         _usage_data["model"] = _actual_model
                                         if not _same_model_identity(_actual_model, model):
                                             _usage_data["requested_model"] = model
-                                    yield f'data: {json.dumps({"type": "usage", "data": _usage_data})}\n\n'
-                                elif "choices" in j:
+                                if "choices" in j:
                                     _c0 = (j["choices"] or [None])[0]
                                     if _c0 is None:
                                         continue
@@ -1740,20 +1724,26 @@ async def _stream_openai_compatible(
                                     if j["text"]:
                                         for event in _format_routed_content(_harmony_router.feed(j["text"])):
                                             yield event
+                            elif _tc_acc:
+                                raise ValueError("Unexpected non-JSON data in tool stream")
                             else:
                                 if data.strip():
                                     for event in _format_routed_content(_harmony_router.feed(data)):
                                         yield event
                     except Exception as e:
-                        logger.error(f"Error parsing stream data: {e}")
-                        continue
+                        # Never publish a partial action batch on a later DONE.
+                        logger.warning("Invalid stream chunk (%s)", type(e).__name__)
+                        yield 'event: error\ndata: {"error": "Invalid model stream chunk", "status": 502}\n\n'
+                        return
 
-            # End of stream (no explicit [DONE] received)
-            # EOF alone is not evidence of a complete action batch. Some
-            # compatible servers omit DONE but still send finish_reason.
-            if not _finish_reason:
-                yield f'event: error\ndata: {json.dumps({"error": "Model stream ended before completion", "status": 502})}\n\n'
-                return
+            else:
+                # EOF alone cannot authorize a batch. Some providers omit DONE
+                # but supply an explicit finish reason.
+                if not _finish_reason:
+                    yield f'event: error\ndata: {json.dumps({"error": "Model stream ended before completion", "status": 502})}\n\n'
+                    return
+            if _usage_data is not None:
+                yield f'data: {json.dumps({"type": "usage", "data": _usage_data})}\n\n'
             for event in _format_routed_content(_harmony_router.flush()):
                 yield event
             tc_event = _emit_tool_calls()

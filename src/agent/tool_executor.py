@@ -83,13 +83,43 @@ class ToolExecutionContext:
     incognito: bool = False
 
 
+_PARALLEL_READS = frozenset({"read_file", "grep", "glob", "ls", "get_workspace"})
+
+
+async def _invoke(block, ctx, progress_cb):
+    return await ctx.execute_fn(
+        block, session_id=ctx.session_id, disabled_tools=ctx.disabled_tools,
+        tool_policy=ctx.tool_policy, owner=ctx.owner, progress_cb=progress_cb,
+        workspace=ctx.workspace, model=ctx.model, endpoint_url=ctx.endpoint_url,
+        headers=ctx.headers, fallbacks=ctx.fallbacks, context_length=ctx.context_length,
+        incognito=ctx.incognito,
+    )
+
+
+def _read_batch(blocks, index, ctx, remaining):
+    if not ctx.workspace:
+        return []
+    batch = []
+    for candidate in blocks[index:index + min(4, remaining)]:
+        if candidate.tool_type not in _PARALLEL_READS or candidate.tool_type in (ctx.disabled_tools or ()):
+            break
+        if ctx.tool_policy and ctx.tool_policy.blocks(candidate.tool_type):
+            break
+        batch.append(candidate)
+    return batch
+
+
 async def execute_tool_blocks(
     tool_blocks,
     ctx: ToolExecutionContext,
     state: ToolExecutionState,
 ):
     """Yield SSE events for each tool block and mutate the shared state."""
-    for block in tool_blocks:
+    # Only prefetch contiguous local reads. A write, shell or denied action
+    # is a barrier. Consume results in call order for SSE and native tool IDs.
+    tool_blocks = list(tool_blocks)
+    prefetched = {}
+    for index, block in enumerate(tool_blocks):
         # --- Tool budget check ---
         if ctx.max_tool_calls > 0 and state.total_tool_calls >= ctx.max_tool_calls:
             yield sse({"type": "budget_exceeded", "limit": ctx.max_tool_calls, "used": state.total_tool_calls})
@@ -133,21 +163,19 @@ async def execute_tool_blocks(
 
             async def _run_tool():
                 try:
-                    return await ctx.execute_fn(
-                        block,
-                        session_id=ctx.session_id,
-                        disabled_tools=ctx.disabled_tools,
-                        tool_policy=ctx.tool_policy,
-                        owner=ctx.owner,
-                        progress_cb=_push_progress,
-                        workspace=ctx.workspace,
-                        model=ctx.model,
-                        endpoint_url=ctx.endpoint_url,
-                        headers=ctx.headers,
-                        fallbacks=ctx.fallbacks,
-                        context_length=ctx.context_length,
-                        incognito=ctx.incognito,
-                    )
+                    if index not in prefetched:
+                        remaining = ctx.max_tool_calls - state.total_tool_calls + 1 if ctx.max_tool_calls else 4
+                        batch = _read_batch(tool_blocks, index, ctx, remaining)
+                        if len(batch) < 2:
+                            return await _invoke(block, ctx, _push_progress)
+                        results = await asyncio.gather(
+                            *(_invoke(item, ctx, None) for item in batch), return_exceptions=True
+                        )
+                        prefetched.update(enumerate(results, index))
+                    value = prefetched.pop(index)
+                    if isinstance(value, BaseException):
+                        raise value
+                    return value
                 finally:
                     # Sentinel so the drainer knows to stop.
                     await _progress_q.put(None)
@@ -323,7 +351,7 @@ async def execute_tool_blocks(
             # On a bash/python timeout the result carries error + (often
             # empty) stdout/stderr; fall back to the error so the "timed
             # out" reason reaches the UI instead of a blank result.
-            raw = result["stdout"] or result["stderr"] or result.get("error", "")
+            raw = "\n".join(filter(None, (result.get("error"), result["stdout"], result.get("stderr"))))
             output_text = _truncate(raw)
         elif "output" in result:
             # bash / python canonical result: {"output": ..., "exit_code": ...}

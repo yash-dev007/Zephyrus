@@ -130,8 +130,10 @@ def launch(command: str, session_id: str, cwd: Optional[str] = None,
         )
         argv = [os.environ.get("ComSpec", "cmd.exe"), "/c", str(script_path)]
 
+    from src.tool_execution import _agent_subproc_env
     proc = subprocess.Popen(
         argv,
+        env=_agent_subproc_env(),
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         stdin=subprocess.DEVNULL,

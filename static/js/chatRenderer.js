@@ -1089,6 +1089,22 @@ var TOOL_LABELS = {
 
 // A collapsed step should never echo shell input, search terms or raw JSON.
 export function toolTarget(ev) {
+  if (ev.tool === 'web_search' || ev.tool === 'web_fetch') {
+    // Keep raw searches and URLs inside the disclosure.
+    if (!ev.exit_code) return '';
+    const output = String(ev.output || '');
+    if (/timed? ?out/i.test(output)) return 'Timeout';
+    if (/\b429\b|rate limit/i.test(output)) return 'Rate limited';
+    if (/\b403\b|access denied/i.test(output)) return 'Access denied';
+    return '';
+  }
+  if (ev.tool === 'bash') {
+    const runner = String(ev.command || '').match(/(?:^|[&|;\n])\s*(pytest|python(?:3)?\s+-m\s+(?:pytest|unittest)|npm\s+(?:run\s+)?test|cargo test|go test|dotnet test)\b/i);
+    return runner?.[1] || '';
+  }
+  if (ev.tool === 'write_file' && typeof ev.command === 'string' && !ev.command.trimStart().startsWith('{')) {
+    return ev.command.split(/\r?\n/, 1)[0].trim().slice(-120);
+  }
   if (!['read_file', 'write_file', 'edit_file', 'list_files'].includes(ev.tool)) return '';
   let path = ev.diff?.file;
   if (!path) {
@@ -1102,29 +1118,41 @@ export function toolTarget(ev) {
   return typeof path === 'string' ? path.trim().slice(-120) : '';
 }
 
-export function summarizeThread(thread) {
-  if (thread.querySelector('.step-summary')) return;
+export function summarizeThread(thread, live = false) {
   let run = [];
+  let edit = '';
   function fold() {
     if (run.length < 3) return;
     const rows = run;
+    const label = edit ? rows.length + ' edits to ' + edit : rows.length + ' actions';
+    for (const row of rows) row.dataset.grouped = '1';
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'step-summary';
     function expand(open) {
       button.setAttribute('aria-expanded', String(open));
-      button.textContent = open ? 'Hide activity' : 'Show activity';
+      button.textContent = (open ? 'Hide ' : 'Show ') + label;
       for (const row of rows) row.classList.toggle('step-folded', !open);
     }
     button.addEventListener('click', () => expand(button.getAttribute('aria-expanded') !== 'true'));
     rows[0].before(button);
     expand(false);
   }
-  for (const row of Array.from(thread.children)) {
-    if (row.matches('.agent-thread-node:not(.running,.open,.error,:focus-within)') &&
+  // Bound work per streamed result even on very long coding turns.
+  const rows = live ? [thread.lastElementChild?.previousElementSibling?.previousElementSibling,
+    thread.lastElementChild?.previousElementSibling, thread.lastElementChild] : thread.children;
+  for (const row of Array.from(rows)) {
+    if (!row) continue;
+    const path = row.dataset.editTarget || '';
+    if (path !== edit) {
+      fold();
+      run = [];
+      edit = path;
+    }
+    if (!row.dataset.grouped && row.matches('.agent-thread-node:not(.running,.open,.error,:focus-within)') &&
         row.querySelector('.agent-thread-status')?.textContent === 'Finished' &&
         !row.querySelector('details,img,.agent-receipt,[aria-expanded="true"]') &&
-        !row.dataset.keepVisible) {
+        (!row.dataset.keepVisible || path)) {
       run.push(row);
     } else {
       fold();
@@ -1314,7 +1342,7 @@ export function buildToolNodeInnerHtml(ev) {
   var exitHtml = (typeof ev.exit_code === 'number' && ev.exit_code !== 0)
     ? `<span class="agent-thread-exit">exit ${ev.exit_code}</span>` : '';
 
-  return `<button type="button" class="agent-thread-header" aria-expanded="${!ok}"><span class="agent-thread-icon" aria-hidden="true">${ok ? '\u2713' : '\u2717'}</span><span class="agent-thread-tool">${esc(toolLabel(ev.tool))}</span>${preview}<span class="agent-thread-status">${ok ? 'Finished' : 'Failed'}</span>${exitHtml}<span class="agent-thread-chevron" aria-hidden="true">\u203A</span></button><div class="agent-thread-content">${cmdHtml}${outHtml}${diffHtml}</div>`;
+  return `<button type="button" class="agent-thread-header" aria-expanded="false"><span class="agent-thread-icon" aria-hidden="true">${ok ? '\u2713' : '\u2717'}</span><span class="agent-thread-tool">${esc(toolLabel(ev.tool))}</span>${preview}<span class="agent-thread-status">${ok ? 'Finished' : 'Failed'}</span>${exitHtml}<span class="agent-thread-chevron" aria-hidden="true">\u203A</span></button><div class="agent-thread-content">${cmdHtml}${outHtml}${diffHtml}</div>`;
 }
 
 /**
@@ -2700,11 +2728,10 @@ export function addMessage(role, content, modelName, metadata) {
             if (ev.ask_user) pendingAskUser = ev.ask_user;
             const ok = (ev.exit_code === 0 || ev.exit_code == null);
             const node = document.createElement('div');
-            // A failed call opens itself: the error is the thing the user
-            // needs to see, not something to click for.
-            node.className = 'agent-thread-node' + (ok ? '' : ' error open');
+            node.className = 'agent-thread-node' + (ok ? '' : ' error');
             // Canonical tool/diff renderer (also used by the live stream).
             if (ev.ask_user || ev.diff || ev.image_url || ['write_file', 'edit_file', 'spawn_agent'].includes(ev.tool)) node.dataset.keepVisible = '1';
+            if (ev.tool === 'edit_file' && ev.diff?.file) node.dataset.editTarget = ev.diff.file;
             node.innerHTML = buildToolNodeInnerHtml(ev);
             if (ev.tool === 'spawn_agent') watchDelegation(node, ev, window.sessionModule?.getCurrentSessionId());
             // Click handling is delegated globally \u2014 see chat.js init.

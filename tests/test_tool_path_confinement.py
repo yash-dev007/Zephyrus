@@ -118,11 +118,11 @@ def test_blocks_symlink_into_ssh(tmp_path):
     """A symlink under /tmp that points into ~/.ssh must be caught
     because realpath resolves the link before the deny-list check."""
     from src.tool_execution import _resolve_tool_path
-    ssh_dir = os.path.join(os.path.expanduser("~"), ".ssh")
+    ssh_dir = tmp_path / ".ssh"
     os.makedirs(ssh_dir, exist_ok=True)
     link = tmp_path / "ssh_link"
     try:
-        link.symlink_to(ssh_dir)
+        link.symlink_to(ssh_dir, target_is_directory=True)
     except OSError:
         pytest.skip("cannot create symlink")
     with pytest.raises(ValueError, match="sensitive directory"):
@@ -301,3 +301,16 @@ async def test_write_file_dispatch_blocks_cron(monkeypatch):
     )
     assert "outside the allowed roots" in (result.get("error") or "")
     assert result.get("exit_code") == 1
+
+
+def test_private_storage_is_scoped_to_runtime_directory(tmp_path):
+    from src import constants
+    from src.tool_execution import _is_sensitive_path
+
+    for name in (".app_key", ".KEY", "api_keys.json"):
+        assert _is_sensitive_path(str(tmp_path / name))
+    for path in (constants.APP_DB, constants.APP_DB + "-wal", constants.SETTINGS_FILE,
+                 constants.AUTH_FILE, constants.VAULT_FILE):
+        assert _is_sensitive_path(os.path.realpath(path))
+    assert not _is_sensitive_path(str(tmp_path / "demo" / "app.db"))
+    assert not _is_sensitive_path(str(tmp_path / "demo" / "settings.json"))

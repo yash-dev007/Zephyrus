@@ -5,6 +5,11 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
+import uuid
+from pathlib import Path
+
+from core.atomic_io import atomic_write_json
 from urllib.parse import urlsplit
 from fastapi import APIRouter, Request, HTTPException, Query
 
@@ -100,6 +105,30 @@ def _local_desktop(request: Request) -> bool:
     )
 
 
+def _picker_directory():
+    folder = os.getenv("ZEPHYRUS_PICKER_DIR")
+    return Path(folder) if folder and os.getenv("ZEPHYRUS_AGENT_SOCKET") else None
+
+
+def _recent(path, age):
+    try:
+        return abs(time.time() - path.stat().st_mtime) < age
+    except OSError:
+        return False
+
+
+def _request_windows_pick(folder):
+    if not _recent(folder / "ready", 12):
+        return {"native": False}
+    with _picker_lock:
+        request = folder / "request.json"
+        if _recent(request, 600):
+            raise HTTPException(409, "A Windows folder dialog is already open.")
+        ticket = uuid.uuid4().hex
+        atomic_write_json(request, {"ticket": ticket})
+        return {"native": True, "ticket": ticket}
+
+
 def setup_workspace_routes():
     router = APIRouter(prefix="/api/workspace", tags=["workspace"])
 
@@ -108,6 +137,13 @@ def setup_workspace_routes():
         """Open a desktop dialog only for a same-origin local user."""
         if not owner_is_admin_or_single_user(get_current_user(request)):
             raise HTTPException(403, "Workspace selection is admin-only")
+        if os.environ.get("ZEPHYRUS_AGENT_SOCKET"):
+            folder = _picker_directory()
+            if not folder or request.url.hostname not in _LOOPBACK:
+                return {"native": False}
+            if request.headers.get("origin") != f"{request.url.scheme}://{request.url.netloc}":
+                raise HTTPException(403, "Open the folder picker from Zephyrus.")
+            return _request_windows_pick(folder)
         if not _local_desktop(request):
             return {"native": False}
         origin = urlsplit(request.headers.get("origin", ""))
@@ -136,6 +172,27 @@ def setup_workspace_routes():
         finally:
             _picker_lock.release()
 
+    @router.get("/pick/{ticket}")
+    def pick_status(request: Request, ticket: uuid.UUID):
+        if not owner_is_admin_or_single_user(get_current_user(request)):
+            raise HTTPException(403, "Workspace selection is admin-only")
+        folder = _picker_directory()
+        if not folder:
+            raise HTTPException(404)
+        try:
+            result = json.loads((folder / "result.json").read_text(encoding="utf8"))
+        except (OSError, ValueError):
+            result = {}
+        if not isinstance(result, dict) or result.get("ticket") != ticket.hex:
+            return {"state": "waiting"}
+        if result.get("state") == "selected":
+            from src.tool_execution import vet_workspace
+            if not vet_workspace("/workspace"):
+                raise HTTPException(409, "The new project mount is not writable.")
+            return {"state": "selected", "path": "/workspace",
+                    "label": os.path.basename(os.getenv("ZEPHYRUS_PROJECT_SOURCE", ""))}
+        return {"state": result.get("state"), "detail": result.get("detail")}
+
     @router.get("/browse")
     def browse(request: Request, path: str = Query(default="")):
         """List subdirectories of `path` (default: home) so the UI can navigate
@@ -149,6 +206,13 @@ def setup_workspace_routes():
         owner = get_current_user(request)
         if not owner_is_admin_or_single_user(owner):
             raise HTTPException(status_code=403, detail="Workspace browsing is admin-only")
+
+        if os.environ.get("ZEPHYRUS_AGENT_SOCKET"):
+            from src.tool_execution import vet_workspace
+            return {"path": "/workspace", "parent": None, "dirs": [], "truncated": False,
+                    "docker_workspace": True,
+                    "label": os.path.basename(os.getenv("ZEPHYRUS_PROJECT_SOURCE", "")),
+                    "selectable": vet_workspace("/workspace") is not None}
 
         # Resolve symlinks so the reported path is canonical and the UI navigates
         # real directories (defends against symlink games in displayed paths).

@@ -87,7 +87,7 @@ TOOL_HANDLERS["manage_agents"] = _manage_agents_handler
 # Constants (re-exported for backward compatibility — single source of truth
 # is src.constants; always prefer importing from there for new code)
 # ---------------------------------------------------------------------------
-MAX_AGENT_ROUNDS = 50
+MAX_AGENT_ROUNDS = 0  # Unlimited unless the caller supplies an explicit budget.
 SHELL_TIMEOUT = 60
 PYTHON_TIMEOUT = 30
 

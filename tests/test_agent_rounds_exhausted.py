@@ -30,6 +30,9 @@ def _types(chunks):
 
 
 def _patch_common(monkeypatch):
+    from unittest.mock import AsyncMock
+    monkeypatch.setattr("src.model_context.budget_context_for_model", lambda *a, **kw: 0)
+    monkeypatch.setattr("src.llm_core.llm_call_async", AsyncMock(return_value=""))
     # Skip RAG/tool-index, MCP, and settings lookups; keep the real loop body,
     # _resolve_tool_blocks, and parse_tool_blocks.
     monkeypatch.setattr(al, "get_setting", lambda key, default=None: default, raising=False)
@@ -70,23 +73,23 @@ def test_no_rounds_exhausted_on_normal_finish(monkeypatch):
     assert not any(e.get("type") == "rounds_exhausted" for e in events), events
 
 
-def test_unlimited_rounds_continue_past_twenty_and_finish(monkeypatch):
+def test_default_unlimited_rounds_continue_past_fifty_and_finish(monkeypatch):
     _patch_common(monkeypatch)
     calls = 0
 
     async def stream(_candidates, messages, **kwargs):
         nonlocal calls
         calls += 1
-        reply = f"```bash\necho step{calls}\n```" if calls <= 21 else "The task is complete."
+        reply = f"```bash\necho step{calls}\n```" if calls <= 51 else "The task is complete."
         yield f'data: {json.dumps({"delta": reply})}\n\n'
         yield "data: [DONE]\n\n"
 
     monkeypatch.setattr(al, "stream_llm_with_fallback", stream)
     events = _types(_collect(al.stream_agent_loop(
         "http://x/v1", "m", [{"role": "user", "content": "do a multi-step task"}],
-        max_rounds=0, relevant_tools={"bash"},
+        relevant_tools={"bash"},
     )))
-    assert calls == 22
+    assert calls == 52
     assert not any(e.get("type") == "rounds_exhausted" for e in events)
 
 
@@ -109,3 +112,18 @@ def test_emits_loop_breaker_triggered_when_loop_breaker_trips(monkeypatch):
     guard = next((e for e in events if e.get("type") == "loop_breaker_triggered"), None)
     assert guard is not None, events
     assert guard["reason"] == "loop_breaker_stall"
+
+
+def test_context_discovery_runs_off_event_loop(monkeypatch):
+    import threading
+
+    _patch_common(monkeypatch)
+    threads = []
+
+    def probe(*args, **kwargs):
+        threads.append(threading.get_ident())
+        return 8192
+
+    monkeypatch.setattr("src.model_context.budget_context_for_model", probe)
+    _run_loop(monkeypatch, "Done.")
+    assert threads and threading.get_ident() not in threads

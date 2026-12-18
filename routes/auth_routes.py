@@ -664,6 +664,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
         # Per-key validation for numeric settings: coerce to int and clamp to a
         # sane range so a bad value can't disable the agent or let it run away.
         _INT_RANGES = {
+            "agent_test_idle_seconds": (0, 3600),
             "agent_max_rounds": (0, 200),  # 0 = unlimited
             "agent_max_tool_calls": (0, 1000),  # 0 = unlimited
         }

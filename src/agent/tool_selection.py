@@ -34,6 +34,25 @@ _BROWSER_ACTIONS = {
 }
 
 
+# Keep general retrieval for mixed workflows. "lease token", "document
+# the design" and "server.py" alone should not load admin and office schemas.
+_CODE_TASK = re.compile(
+    r"\b(?:pytest|unittest|npm|tsc|cargo|refactor|codebase|unit tests?|"
+    r"integration tests?|stack trace|pull request|source code)\b|"
+    r"\w+\.(?:py|tsx?|jsx?|rs|go|cpp|java|cs|rb|php|vue|svelte)\b", re.I,
+)
+_EXTERNAL_TASK = re.compile(
+    r"\b(?:browser|screenshot|mcp|web search|search the web|look up|research|"
+    r"calendar|email|spreadsheet|presentation|pdf|zephyrus settings|admin|"
+    r"my (?:notes|documents|tasks|sessions)|(?:switch|download|serve) (?:a |the )?model|"
+    r"webhook|deploy|github|jira|slack|subagents?)\b|https?://", re.I,
+)
+
+
+def is_workspace_coding_task(text: str) -> bool:
+    return bool(_CODE_TASK.search(text) and not _EXTERNAL_TASK.search(text))
+
+
 @dataclass
 class ToolSelection:
     relevant_tools: Optional[set]

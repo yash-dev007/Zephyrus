@@ -1,0 +1,57 @@
+# Optional Compose overlay. Set AGENT_WORKSPACE to one existing project folder.
+services:
+  zephyrus:
+    environment:
+      ZEPHYRUS_AGENT_CONTAINER_IMAGE: zephyrus-agent:1.0
+      ZEPHYRUS_AGENT_SOCKET: /run/agent/exec.sock
+      ZEPHYRUS_PICKER_DIR: /run/workspace-picker
+      ZEPHYRUS_PROJECT_SOURCE: ${AGENT_WORKSPACE}
+    volumes:
+      - &project
+        type: bind
+        source: ${AGENT_WORKSPACE:?Set AGENT_WORKSPACE to an existing project directory}
+        target: /workspace
+        bind:
+          create_host_path: false
+      - agent-control:/run/agent:ro
+      - ./tmp/workspace-picker:/run/workspace-picker
+    depends_on:
+      agent:
+        condition: service_healthy
+
+  agent:
+    image: zephyrus-agent:1.0
+    pull_policy: never
+    user: "${PUID:-1000}:${PGID:-1000}"
+    command: ["python3", "-I", "-B", "/opt/agent_bridge.py", "serve"]
+    init: true
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 256
+    mem_limit: 2g
+    cpus: 2
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=256m,mode=1777
+    environment:
+      HOME: /tmp
+    volumes:
+      - *project
+      - agent-control:/run/agent
+      - ./src/agent_tools/agent_bridge.py:/opt/agent_bridge.py:ro
+    healthcheck:
+      test: ["CMD", "python3", "-I", "-B", "/opt/agent_bridge.py", "check"]
+      interval: 10s
+      timeout: 4s
+      start_period: 5s
+      retries: 3
+    restart: unless-stopped
+
+volumes:
+  agent-control:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "size=1m,mode=1777"

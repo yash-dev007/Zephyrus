@@ -765,7 +765,7 @@
             </svg>
           </button>
           <!-- Shell commands (terminal) -->
-          <button type="button" class="input-icon-btn" title="Shell Access" id="bash-toggle-btn" data-mode-tool="true" aria-label="Shell access" aria-pressed="false">
+          <button type="button" class="input-icon-btn" title="Shell and Python access" id="bash-toggle-btn" data-mode-tool="true" aria-label="Shell and Python access" aria-pressed="false">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
               <polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/>
             </svg>
@@ -1788,7 +1788,11 @@
             <div class="admin-toggle-sub" style="margin-bottom:8px">Controls for the agent tool loop.</div>
             <div class="settings-col">
               <div class="settings-row">
-                <label class="settings-label">Tool call limit</label>
+                <label class="settings-label" for="set-agentMaxRounds">Steps per message (0 = unlimited)</label>
+                <input id="set-agentMaxRounds" type="text" inputmode="numeric" placeholder="0 = unlimited" class="settings-select" style="width:120px;">
+              </div>
+              <div class="settings-row">
+                <label class="settings-label" for="set-agentMaxTools">Tool call limit</label>
                 <input id="set-agentMaxTools" type="text" inputmode="numeric" placeholder="0 = unlimited" class="settings-select" style="width:120px;">
               </div>
               <div id="set-agentMsg" style="font-size:11px;color:color-mix(in srgb, var(--fg) 45%, transparent);"></div>

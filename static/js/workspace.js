@@ -14,6 +14,7 @@ const API_BASE = window.location.origin;
 const _FOLDER_SVG = '<svg class="workspace-row-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>';
 let _modal = null;
 let _picking = false;
+let _dockerLabel = '';
 
 // The visible selection is tab-local. A different tab changing localStorage
 // must not silently redirect a task, and storage may be unavailable.
@@ -47,7 +48,10 @@ export function syncWorkspaceIndicator(path) {
     pill.classList.toggle('active', !!path);
     if (path) pill.title = `Workspace: ${path}\nFile tools are confined here; shell commands start here but are not sandboxed and can reach outside it.\nClick to clear.`;
   }
-  if (name) name.textContent = path ? _basename(path) : '';
+  if (path === '/workspace' && _dockerLabel) {
+    if (pill) pill.title = _dockerLabel + ' (Docker /workspace)\nClick to clear.';
+    if (name) name.textContent = _dockerLabel;
+  } else if (name) name.textContent = path ? _basename(path) : '';
   if (overflow) {
     overflow.style.display = chat ? 'none' : '';
     overflow.classList.toggle('active', !!path);
@@ -110,6 +114,7 @@ function _render(data) {
   const pathEl = _modal.querySelector('#workspace-cur-path');
   if (pathEl) {
     // Reflect the resolved (realpath) location back into the editable field.
+    pathEl.readOnly = Boolean(data.docker_workspace);
     pathEl.value = data.path;
     pathEl.title = data.path;
   }
@@ -125,6 +130,14 @@ function _render(data) {
     rows += '<div class="workspace-empty">Too many folders to list. Type or paste a path above to jump in.</div>';
   }
   if (!data.dirs.length && !data.parent) rows = '<div class="workspace-empty">No subfolders</div>';
+  _modal.querySelector('.workspace-note').hidden = Boolean(data.docker_workspace);
+  if (data.docker_workspace) {
+    _dockerLabel = data.label || '';
+    const message = data.selectable
+      ? 'To choose another project, run "Start Workspace Picker.cmd" on Windows and reopen the folder picker. You can still use the current mount.'
+      : 'Docker workspace unavailable. Check the project mount and its write permissions.';
+    rows = '<div class="workspace-empty">' + message + '</div>';
+  }
   body.innerHTML = rows || '<div class="workspace-empty">No subfolders</div>';
   body.querySelectorAll('.workspace-row').forEach((row) => {
     row.addEventListener('click', () => _navigate(decodeURIComponent(row.dataset.path)));
@@ -201,6 +214,42 @@ function _getModal() {
   return _modal;
 }
 
+async function _waitForWindowsFolder(ticket) {
+  let switching = false;
+  const deadline = Date.now() + 10 * 60 * 1000;
+  uiModule.showToast?.('Choose a project in the Windows folder dialog.');
+  while (Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    let result;
+    try {
+      const response = await fetch(API_BASE + '/api/workspace/pick/' + encodeURIComponent(ticket), {
+        credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(5000),
+      });
+      if (response.status >= 500) continue;
+      result = await response.json();
+      if (!response.ok || result.state === 'error') {
+        uiModule.showError(result.detail || 'Could not reconnect to the workspace.');
+        return;
+      }
+    } catch (_) {
+      // Docker recreates the app during a switch. Keep the existing chat in place.
+      continue;
+    }
+    if (result.state === 'cancelled') return;
+    if (result.state === 'switching' && !switching) {
+      switching = true;
+      uiModule.showToast?.('Switching projects. Waiting for Docker to restart Zephyrus...');
+    }
+    if (result.state === 'selected') {
+      _dockerLabel = result.label || '';
+      setWorkspace(result.path);
+      uiModule.showToast?.('Workspace set to ' + (_dockerLabel || result.path));
+      return;
+    }
+  }
+  uiModule.showError('The Windows picker timed out. Reopen the folder picker to check the mount.');
+}
+
 export async function openWorkspaceBrowser() {
   if (_picking) return;
   _picking = true;
@@ -217,6 +266,10 @@ export async function openWorkspaceBrowser() {
       return;
     }
     if (initial !== getWorkspace()) return;
+    if (data.ticket) {
+      await _waitForWindowsFolder(data.ticket);
+      return;
+    }
     if (data.native) {
       if (data.path) setWorkspace(data.path);
       return; // Cancel keeps the existing selection.
@@ -244,6 +297,14 @@ export function closeWorkspaceBrowser() {
 export function initWorkspace() {
   // Restore persisted workspace into the pill on load.
   syncWorkspaceIndicator(getWorkspace());
+  if (getWorkspace() === '/workspace') {
+    _load('/workspace').then(data => {
+      if (data.docker_workspace && getWorkspace() === '/workspace') {
+        _dockerLabel = data.label || '';
+        syncWorkspaceIndicator(getWorkspace());
+      }
+    }).catch(() => {});
+  }
   const overflow = document.getElementById('overflow-workspace-btn');
   if (overflow) overflow.addEventListener('click', openWorkspaceBrowser);
   const pill = document.getElementById('workspace-indicator-btn');

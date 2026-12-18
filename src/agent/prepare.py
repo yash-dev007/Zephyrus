@@ -24,7 +24,7 @@ from src.agent.intent import (
 )
 from src.agent.prompts import PLAN_MODE_DIRECTIVE, build_active_plan_note
 from src.agent.text import _extract_last_user_message
-from src.agent.tool_selection import select_tools
+from src.agent.tool_selection import is_workspace_coding_task, select_tools
 from src.tool_policy import GUIDE_ONLY_DIRECTIVE
 
 logger = logging.getLogger(__name__)
@@ -34,6 +34,7 @@ logger = logging.getLogger(__name__)
 class PreparedRun:
     direct_low_signal: bool = False
     team_requested: bool = False
+    workspace_coding: bool = False
     messages: list = field(default_factory=list)
     last_user: str = ""
     ody_qwen_finetune_model: bool = False
@@ -236,6 +237,18 @@ async def prepare_run(config: AgentRunConfig, deps: PrepareDeps) -> PreparedRun:
     # Tool selection: RAG, keyword fallback, domain seeding, workspace and
     # document unions, forced tools, and skill-toolset unlocking.
     _t1 = time.time()
+    workspace_coding = bool(
+        workspace and not guide_only and not team_requested and not plan_mode
+        and not uploaded_files and not active_document and is_workspace_coding_task(_last_user)
+    )
+    # Short, explicit requests such as "fix a.py and run pytest" can be
+    # classified as low signal. Preserve their tool policy and enable recovery.
+    if workspace_coding and not _low_signal_turn and relevant_tools is None:
+        # select_tools still adds workspace, forced and skill tools. Avoid a
+        # vector lookup and broad substring matches for unambiguous code work.
+        relevant_tools = {"ask_user", "update_plan", "propose_plan"}
+        _intent = {**_intent, "domains": {"files"}}
+        _needs_admin = False
     _selection = await select_tools(
         intent=_intent,
         low_signal_turn=_low_signal_turn,
@@ -432,7 +445,14 @@ async def prepare_run(config: AgentRunConfig, deps: PrepareDeps) -> PreparedRun:
             # Scale only off a window we actually discovered, bound to the value it
             # proves (else 0) — not the passed-in context_length, which can be stale
             # or unset for some callers (#4122 review).
-            ctx_for_budget = budget_context_for_model(endpoint_url, model, fallback=context_length)
+            try:
+                ctx_for_budget = await asyncio.wait_for(
+                    asyncio.to_thread(budget_context_for_model, endpoint_url, model, fallback=context_length),
+                    timeout=2.0,
+                )
+            except asyncio.TimeoutError:
+                logger.debug("Context discovery timed out, using conservative budget")
+                ctx_for_budget = 0
             effective_budget = compute_input_token_budget(
                 soft_budget,
                 ctx_for_budget,
@@ -474,6 +494,7 @@ async def prepare_run(config: AgentRunConfig, deps: PrepareDeps) -> PreparedRun:
     return PreparedRun(
         direct_low_signal=False,
         team_requested=team_requested,
+        workspace_coding=workspace_coding,
         messages=messages,
         last_user=_last_user,
         ody_qwen_finetune_model=_ody_qwen_finetune_model,
