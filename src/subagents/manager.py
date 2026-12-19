@@ -126,7 +126,8 @@ def _global_token_limit() -> int:
 
 
 def global_budget_snapshot() -> dict:
-    return {"used": _GLOBAL_TOKENS["used"], "limit": _global_token_limit()}
+    return {"used": _GLOBAL_TOKENS["used"], "reserved": _GLOBAL_TOKENS.get("reserved", 0),
+            "limit": _global_token_limit()}
 
 
 def _fingerprint(*parts) -> str:
@@ -203,9 +204,20 @@ class SubagentManager:
         except Exception as exc:
             return {"available": False, "reason": str(exc)[:200]}
 
-    def global_budget_exhausted(self) -> bool:
+    def reserve_global_tokens(self, prompt: int, output: int) -> int:
+        """Admit a child round atomically on the orchestration event loop."""
         limit = _global_token_limit()
-        return limit > 0 and _GLOBAL_TOKENS["used"] >= limit
+        reserved = _GLOBAL_TOKENS.get("reserved", 0)
+        if limit:
+            output = min(output, limit - _GLOBAL_TOKENS["used"] - reserved - prompt)
+        if output <= 0:
+            raise SubagentError("global token budget exhausted")
+        _GLOBAL_TOKENS["used"] += prompt
+        _GLOBAL_TOKENS["reserved"] = reserved + output
+        return output
+
+    def release_global_output(self, output: int) -> None:
+        _GLOBAL_TOKENS["reserved"] = max(0, _GLOBAL_TOKENS.get("reserved", 0) - output)
 
     def charge_global_tokens(self, units: int) -> None:
         _GLOBAL_TOKENS["used"] = max(0, _GLOBAL_TOKENS["used"] + int(units))
@@ -474,8 +486,9 @@ class SubagentManager:
                     record.finish(AgentStatus.FAILED.value, error=reason)
                     await self.emit(self.event("subagent_finished", record))
                     return
-            async with _global_semaphore(self.limits.global_max_concurrent):
-                async with self._sem:
+            # A locally queued child must not reserve another session's capacity.
+            async with self._sem:
+                async with _global_semaphore(self.limits.global_max_concurrent):
                     await run_subagent(record, profile, parent, self, emit=self.emit)
         except asyncio.TimeoutError:
             record.finish(AgentStatus.TIMED_OUT.value, error="dependency wait timed out")
@@ -616,6 +629,14 @@ class SubagentManager:
             return record.snapshot()
         if record.staging_workspace:
             raise SubagentError("Review or discard the staged changes before retrying this task.")
+        recovering = record.status == AgentStatus.INTERRUPTED.value
+        if recovering and record.owner and record.owner != str(parent.owner or ""):
+            raise SubagentError("Only the original owner can resume interrupted work.")
+        if recovering and record.pending_action:
+            raise SubagentError(
+                "An interrupted action has an unknown outcome. Check the workspace "
+                "and start a new task instead of replaying it."
+            )
         record.incognito = record.incognito or parent.incognito
         record.retries += 1
         record.status = AgentStatus.PENDING.value
@@ -631,7 +652,10 @@ class SubagentManager:
         record.errors.clear()
         record.blockers.clear()
         record.remaining_work.clear()
-        record.tool_calls.clear()
+        # Preserve only read-only evidence on an explicit interrupted retry.
+        # Failed or cancelled ordinary retries still start from scratch.
+        if not (recovering and record.read_only and not record.incognito):
+            record.tool_calls.clear()
         record.read_hashes.clear()
         record.waiting_on.clear()
         record.token_units = 0
@@ -833,6 +857,10 @@ class SubagentManager:
             "total_tokens": sum(
                 sum(record.token_usage.values()) for record in records
             ),
+            "estimated_tokens": sum(r.estimated_tokens for r in records),
+            "model_calls": sum(r.model_calls for r in records),
+            "model_failures": sum(r.model_failures for r in records),
+            "model_wait_ms": round(sum(r.model_wait_ms for r in records), 3),
             "total_tool_calls": sum(record.tool_calls_used for record in records),
             "global_tokens": global_budget_snapshot(),
             "counts": counts,
@@ -888,6 +916,10 @@ def _restore_records(manager: SubagentManager) -> None:
             continue
         if not record.agent_id:
             continue
+        # Restart must not silently expand either the original task budget
+        # or stricter limits applied by the administrator since the crash.
+        for field in ("max_tokens", "max_rounds", "max_tool_calls", "max_seconds"):
+            setattr(record, field, min(getattr(record, field), getattr(manager.limits, field)))
         if record.status not in TERMINAL:
             record.status = AgentStatus.INTERRUPTED.value
             record.errors.append("server restarted while running")
@@ -980,4 +1012,4 @@ def reset_for_tests() -> None:
                 task.cancel()
     _MANAGERS.clear()
     _GLOBAL_SEMS.clear()
-    _GLOBAL_TOKENS["used"] = 0
+    _GLOBAL_TOKENS.update(used=0, reserved=0)

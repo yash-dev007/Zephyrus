@@ -1631,7 +1631,7 @@ def setup_chat_routes(
                                     "ask_user",
                                     "plan_update", "plan_generated", "teacher_takeover", "escalation_failed",
                                 ):
-                                    if checkpoint and data.get("type") == "tool_output":
+                                    if checkpoint and data.get("type") in ("tool_start", "tool_output"):
                                         await checkpoint.update(data)
                                     if data.get("type") == "agent_step":
                                         _agent_rounds = max(_agent_rounds, data.get("round", 1))

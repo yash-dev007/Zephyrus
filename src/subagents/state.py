@@ -135,6 +135,12 @@ class AgentRecord:
     rounds_used: int = 0
     tool_calls_used: int = 0
     token_units: int = 0
+    # Cumulative across retries, like token_usage. Estimates never enter billing totals.
+    estimated_tokens: int = 0
+    model_calls: int = 0
+    model_failures: int = 0
+    model_wait_ms: float = 0.0
+    pending_action: str = ""
 
     @classmethod
     def from_snapshot(cls, data: dict) -> "AgentRecord":
@@ -195,9 +201,18 @@ class AgentRecord:
             messages=list(data.get("messages") or []),
             cost_usd=float(data.get("cost_usd") or 0.0),
             validation=dict(data.get("validation") or {}),
+            max_tokens=int(data.get("max_tokens", cls.max_tokens)),
+            max_seconds=float(data.get("max_seconds", cls.max_seconds)),
+            max_tool_calls=int(data.get("max_tool_calls", cls.max_tool_calls)),
+            max_rounds=int(data.get("max_rounds", cls.max_rounds)),
+            pending_action=str(data.get("pending_action") or ""),
             rounds_used=int(data.get("rounds_used") or 0),
             tool_calls_used=int(data.get("tool_calls_used") or 0),
             token_units=int(data.get("token_units") or 0),
+            estimated_tokens=int(data.get("estimated_tokens") or 0),
+            model_calls=int(data.get("model_calls") or 0),
+            model_failures=int(data.get("model_failures") or 0),
+            model_wait_ms=float(data.get("model_wait_ms") or 0),
         )
 
     # -- lifecycle ---------------------------------------------------------
@@ -349,6 +364,11 @@ class AgentRecord:
             "tool_calls": list(self.tool_calls),
             "token_usage": dict(self.token_usage),
             "token_units": self.token_units,
+            "estimated_tokens": self.estimated_tokens,
+            "model_calls": self.model_calls,
+            "model_failures": self.model_failures,
+            "model_wait_ms": round(self.model_wait_ms, 3),
+            "pending_action": self.pending_action,
             "rounds_used": self.rounds_used,
             "tool_calls_used": self.tool_calls_used,
             "max_rounds": self.max_rounds,

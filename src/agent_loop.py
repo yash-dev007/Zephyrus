@@ -361,8 +361,10 @@ def _build_system_prompt(
                 "are CONFINED to this folder. Use paths relative to it, or "
                 "absolute paths inside it. Do NOT write to Desktop, the home "
                 "folder, or any other location unless the user explicitly asks "
-                "and the path is inside the workspace. If you are unsure where "
-                "you are, call get_workspace or ls with no path first."
+                "and the path is inside the workspace. Relative paths already "
+                "start here. For a named file, use read_file directly without "
+                "a preliminary ls or get_workspace. Use directory discovery "
+                "when the target is unknown or a lookup fails."
             ),
             "metadata": {"trusted": True, "source": "workspace"},
         }
@@ -971,7 +973,9 @@ async def _stream_agent_loop(
         # or reuse an ordinary round's tools during a forced answer.
         schema_key = (_force_answer, round_num == 1, frozenset(_relevant_tools or ()),
                       frozenset(disabled_tools or ()))
-        if schema_key not in schema_cache:
+        if tool_policy and tool_policy.block_all_tool_calls:
+            schema_cache[schema_key] = ()
+        elif schema_key not in schema_cache:
             schema_cache[schema_key] = build_tool_schemas(
                 force_answer=_force_answer,
                 first_round=round_num == 1,

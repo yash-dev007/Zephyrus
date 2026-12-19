@@ -118,7 +118,7 @@ def test_agent_run_config_defaults():
         model="gpt-test",
         messages=[],
     )
-    assert config.max_rounds > 0
+    assert config.max_rounds == 0  # Unlimited unless the caller supplies a cap.
     assert config.disabled_tools == frozenset()
     assert config.forced_tools == frozenset()
     assert config.workload == "foreground"

@@ -80,6 +80,13 @@ class RunCheckpoint:
                     item["path"] = str(path)[:200]
                 except (ValueError, KeyError, TypeError):
                     pass
+            if event.get("type") == "tool_start":
+                item["outcome"] = "unknown"
+            elif (self.actions and self.actions[-1].get("outcome") == "unknown"
+                  and self.actions[-1]["tool"] == tool):
+                pending = self.actions.pop()
+                if "path" in pending:
+                    item.setdefault("path", pending["path"])
             self.actions.append(item)
             self.actions = self.actions[-16:]
             record = {"workspace": self.workspace, "actions": self.actions}

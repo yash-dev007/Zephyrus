@@ -25,7 +25,7 @@ from src.agent.intent import (
 from src.agent.prompts import PLAN_MODE_DIRECTIVE, build_active_plan_note
 from src.agent.text import _extract_last_user_message
 from src.agent.tool_selection import is_workspace_coding_task, select_tools
-from src.tool_policy import GUIDE_ONLY_DIRECTIVE
+from src.tool_policy import GUIDE_ONLY_DIRECTIVE, known_tool_names
 
 logger = logging.getLogger(__name__)
 
@@ -122,7 +122,11 @@ async def prepare_run(config: AgentRunConfig, deps: PrepareDeps) -> PreparedRun:
     disabled_tools = set(disabled_tools or [])
     if tool_policy:
         disabled_tools.update(tool_policy.all_disabled_names())
-        if tool_policy.disable_mcp:
+        if tool_policy.block_all_tool_calls:
+            # Direct callers can construct a policy without enumerating names.
+            # Keep the advertised capabilities consistent with execution.
+            disabled_tools.update(known_tool_names())
+        if tool_policy.disable_mcp or tool_policy.block_all_tool_calls:
             mcp_mgr = None
     guide_only = bool(tool_policy and tool_policy.mode == "guide_only")
     # Subagent orchestration is opt-in. Filter the schemas when the admin has
@@ -338,7 +342,7 @@ async def prepare_run(config: AgentRunConfig, deps: PrepareDeps) -> PreparedRun:
         _is_api_model = False
     else:
         _is_api_model = deps.host_in_api_hosts(endpoint_url) or _model_supports_tools
-        if not _is_api_model:
+        if not _is_api_model and not (tool_policy and tool_policy.block_all_tool_calls):
             # Unknown third-party model/endpoint: probe once (cached on disk)
             # instead of guessing from the model name. A provider that accepts
             # an OpenAI `tools` array and returns `tool_calls` gets native
@@ -352,7 +356,7 @@ async def prepare_run(config: AgentRunConfig, deps: PrepareDeps) -> PreparedRun:
                     _is_api_model = _probed
             except Exception as _probe_err:
                 logger.debug(f"tool-capability probe skipped: {_probe_err}")
-    _compact_agent_prompt = _is_api_model or _is_ollama_native or _ollama_openai_compat
+    _compact_agent_prompt = guide_only or _is_api_model or _is_ollama_native or _ollama_openai_compat
     messages, mcp_schemas = deps.build_system_prompt(
         messages, model, _prompt_active_document, mcp_mgr, disabled_tools,
         needs_admin=_needs_admin, relevant_tools=_relevant_tools,

@@ -26,7 +26,8 @@ export const KEYS = {
   UI_SCALE: 'zephyrus-ui-scale',
   FONT: 'zephyrus-font',
   BG_EFFECT: 'zephyrus-bg-effect',
-  WORKSPACE: 'zephyrus-workspace'
+  WORKSPACE: 'zephyrus-workspace',
+  WORKSPACE_RECENTS: 'zephyrus-workspace-recents'
 };
 
 /**

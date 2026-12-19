@@ -13,6 +13,14 @@ const API_BASE = window.location.origin;
 // Same folder glyph as the overflow menu item + pill (not an emoji).
 const _FOLDER_SVG = '<svg class="workspace-row-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>';
 let _modal = null;
+let _pendingFolderClick = null;
+
+function _cancelFolderClick() {
+  if (_pendingFolderClick !== null) {
+    clearTimeout(_pendingFolderClick);
+    _pendingFolderClick = null;
+  }
+}
 let _picking = false;
 let _dockerLabel = '';
 
@@ -24,11 +32,49 @@ export function getWorkspace() {
   return _workspace;
 }
 
+// Recently used folders: re-picking your last project is the common case, so
+// it must be one click, not a fresh dialog/browsing session every time.
+// '/workspace' (the Docker mount alias) is not a real path — never stored.
+const _RECENTS_KEY = KEYS.WORKSPACE_RECENTS || 'zephyrus-workspace-recents';
+const _RECENTS_MAX = 5;
+
+function _getRecents() {
+  try {
+    const raw = Storage.getJSON ? Storage.getJSON(_RECENTS_KEY, [])
+      : JSON.parse(Storage.get(_RECENTS_KEY, '[]'));
+    if (!Array.isArray(raw)) return [];
+    return raw.filter(p => typeof p === 'string' && p && p !== '/workspace').slice(0, _RECENTS_MAX);
+  } catch (_) {
+    return [];
+  }
+}
+
+function _rememberRecent(path) {
+  if (!path || path === '/workspace') return;
+  const recents = [path, ..._getRecents().filter(p => p !== path)].slice(0, _RECENTS_MAX);
+  try { Storage.set(_RECENTS_KEY, JSON.stringify(recents)); } catch (_) {}
+}
+
+function _forgetRecent(path) {
+  const recents = _getRecents().filter(p => p !== path);
+  try { Storage.set(_RECENTS_KEY, JSON.stringify(recents)); } catch (_) {}
+}
+
 function _basename(p) {
   if (!p) return '';
   // Handle both POSIX (/) and Windows (\) separators.
   const parts = p.replace(/[\\/]+$/, '').split(/[\\/]/);
   return parts[parts.length - 1] || p;
+}
+
+// One display label for every surface (topbar crumb, workbench button, pill):
+// the Docker mount alias '/workspace' must never render as the bare word
+// 'workspace' — show the real project label, or the select call-to-action.
+export function getWorkspaceLabel(path) {
+  const p = path === undefined ? _workspace : (path || '');
+  if (!p) return 'Select workspace';
+  if (p === '/workspace') return _dockerLabel || 'Select workspace';
+  return _basename(p) || p;
 }
 
 // Workspace only applies to agent mode (it scopes the file/shell tools), so the
@@ -46,12 +92,12 @@ export function syncWorkspaceIndicator(path) {
   if (pill) {
     pill.style.display = (path && !chat) ? '' : 'none';
     pill.classList.toggle('active', !!path);
-    if (path) pill.title = `Workspace: ${path}\nFile tools are confined here; shell commands start here but are not sandboxed and can reach outside it.\nClick to clear.`;
+    if (path) pill.title = `Workspace: ${path}\nFile tools are confined here; shell commands start here but are not sandboxed and can reach outside it.\nClick to deselect.`;
   }
   if (path === '/workspace' && _dockerLabel) {
-    if (pill) pill.title = _dockerLabel + ' (Docker /workspace)\nClick to clear.';
+    if (pill) pill.title = _dockerLabel + ' (Docker /workspace)\nClick to deselect.';
     if (name) name.textContent = _dockerLabel;
-  } else if (name) name.textContent = path ? _basename(path) : '';
+  } else if (name) name.textContent = getWorkspaceLabel(path);
   if (overflow) {
     overflow.style.display = chat ? 'none' : '';
     overflow.classList.toggle('active', !!path);
@@ -60,7 +106,7 @@ export function syncWorkspaceIndicator(path) {
   try { document.dispatchEvent(new CustomEvent('overflow-state-change')); } catch (_) {}
   // Keep the design-v1 topbar project crumb in sync with the workspace.
   if (typeof window._updateTopbarProject === 'function') {
-    try { window._updateTopbarProject(path || ''); } catch (_) {}
+    try { window._updateTopbarProject(path || '', getWorkspaceLabel(path || '')); } catch (_) {}
   }
 }
 
@@ -71,7 +117,10 @@ export function applyMode(_mode) {
 
 export function setWorkspace(path) {
   _workspace = path || '';
-  if (path) Storage.set(KEYS.WORKSPACE, path);
+  if (path) {
+    Storage.set(KEYS.WORKSPACE, path);
+    _rememberRecent(path);
+  }
   else Storage.remove(KEYS.WORKSPACE);
   syncWorkspaceIndicator(path || '');
 }
@@ -109,7 +158,35 @@ async function _load(path) {
   return res.json();
 }
 
+function _crumbTrail(path) {
+  if (!path || path === '/workspace') return [];
+  const win = /^[A-Za-z]:/.test(path);
+  const parts = path.replace(/[\\/]+$/, '').split(/[\\/]+/).filter(Boolean);
+  const out = [];
+  let cur = '';
+  parts.forEach((part, i) => {
+    if (i === 0) cur = win ? part + '\\' : '/' + part;
+    else cur = cur.endsWith('\\') || cur.endsWith('/') ? cur + part : cur + (win ? '\\' : '/') + part;
+    out.push({ label: part, path: cur });
+  });
+  return out;
+}
+
+async function _useFolder(path) {
+  _cancelFolderClick();
+  if (!path) return false;
+  const result = await vetAndSetWorkspace(path);
+  if (!result.ok) {
+    _forgetRecent(path);
+    return false;
+  }
+  uiModule.showToast?.(`Workspace set: ${_basename(result.path)}`);
+  closeWorkspaceBrowser();
+  return true;
+}
+
 function _render(data) {
+  _cancelFolderClick();
   const body = _modal.querySelector('#workspace-body');
   const pathEl = _modal.querySelector('#workspace-cur-path');
   if (pathEl) {
@@ -118,29 +195,81 @@ function _render(data) {
     pathEl.value = data.path;
     pathEl.title = data.path;
   }
+  const filterEl = _modal.querySelector('#workspace-filter');
+  if (filterEl) filterEl.value = '';
+  const filterWrap = _modal.querySelector('.workspace-filter-wrap');
+  if (filterWrap) filterWrap.hidden = Boolean(data.docker_workspace);
+  const clearBtn = _modal.querySelector('#workspace-clear');
+  if (clearBtn) clearBtn.hidden = !getWorkspace();
+
+  const crumbsEl = _modal.querySelector('#workspace-crumbs');
+  if (crumbsEl) {
+    const trail = _crumbTrail(data.path);
+    crumbsEl.hidden = !trail.length;
+    crumbsEl.innerHTML = trail.map((c, i) =>
+      `<button type="button" class="workspace-crumb${i === trail.length - 1 ? ' active' : ''}" data-path="${encodeURIComponent(c.path)}">${uiModule.esc(c.label)}</button>`
+    ).join('<span class="workspace-crumb-sep">›</span>');
+    crumbsEl.querySelectorAll('.workspace-crumb').forEach((crumb) => {
+      crumb.addEventListener('click', () => _navigate(decodeURIComponent(crumb.dataset.path)));
+    });
+  }
+
+  const recentsEl = _modal.querySelector('#workspace-recents');
+  if (recentsEl) {
+    const recents = data.docker_workspace ? [] : _getRecents().filter(p => p !== getWorkspace());
+    recentsEl.hidden = !recents.length;
+    recentsEl.innerHTML = recentsEl.hidden ? '' :
+      '<div class="workspace-section-title">Recent</div>' + recents.map(p =>
+        `<div class="workspace-row workspace-recent" data-path="${encodeURIComponent(p)}" title="${uiModule.esc(p)}">${_FOLDER_SVG}<span>${uiModule.esc(_basename(p))}</span><span class="workspace-recent-path">${uiModule.esc(p)}</span></div>`
+      ).join('');
+    recentsEl.querySelectorAll('.workspace-recent').forEach((row) => {
+      row.addEventListener('click', async () => {
+        if (!(await _useFolder(decodeURIComponent(row.dataset.path)))) {
+          uiModule.showError('That recent folder is no longer available.');
+          _navigate(pathEl ? pathEl.value : '');
+        }
+      });
+    });
+  }
+
   let rows = '';
   if (data.parent) {
-    rows += `<div class="workspace-row workspace-up" data-path="${encodeURIComponent(data.parent)}">↑ ..</div>`;
+    rows += `<div class="workspace-row workspace-up" data-name=".." data-path="${encodeURIComponent(data.parent)}">↑ ..</div>`;
   }
   for (const d of data.dirs) {
     // Backend supplies the full child path (os.path.join → cross-platform).
-    rows += `<div class="workspace-row" data-path="${encodeURIComponent(d.path)}">${_FOLDER_SVG}<span>${uiModule.esc(d.name)}</span></div>`;
+    const current = d.path === getWorkspace() ? '<span class="workspace-current-tag">current</span>' : '';
+    rows += `<div class="workspace-row" data-name="${uiModule.esc(d.name.toLowerCase())}" data-path="${encodeURIComponent(d.path)}" title="${uiModule.esc(d.path)}">${_FOLDER_SVG}<span>${uiModule.esc(d.name)}</span>${current}</div>`;
   }
   if (data.truncated) {
-    rows += '<div class="workspace-empty">Too many folders to list. Type or paste a path above to jump in.</div>';
+    rows += '<div class="workspace-empty">Too many folders to list. Filter above or type a path to jump in.</div>';
   }
   if (!data.dirs.length && !data.parent) rows = '<div class="workspace-empty">No subfolders</div>';
   _modal.querySelector('.workspace-note').hidden = Boolean(data.docker_workspace);
   if (data.docker_workspace) {
     _dockerLabel = data.label || '';
     const message = data.selectable
-      ? 'To choose another project, run "Start Workspace Picker.cmd" on Windows and reopen the folder picker. You can still use the current mount.'
+      ? 'You can use the current Docker mount. To change projects, update the workspace mount on the host.'
       : 'Docker workspace unavailable. Check the project mount and its write permissions.';
     rows = '<div class="workspace-empty">' + message + '</div>';
   }
   body.innerHTML = rows || '<div class="workspace-empty">No subfolders</div>';
   body.querySelectorAll('.workspace-row').forEach((row) => {
-    row.addEventListener('click', () => _navigate(decodeURIComponent(row.dataset.path)));
+    const path = decodeURIComponent(row.dataset.path);
+    // Keep the original row mounted until the double-click window closes.
+    row.addEventListener('click', () => {
+      _cancelFolderClick();
+      _pendingFolderClick = setTimeout(() => {
+        _pendingFolderClick = null;
+        _navigate(path);
+      }, 400);
+    });
+    row.addEventListener('dblclick', async () => {
+      _cancelFolderClick();
+      if (!(await _useFolder(path))) {
+        uiModule.showError('Choose an existing, writable project folder.');
+      }
+    });
   });
   // Filesystem roots (and sensitive dirs) can be browsed through but never
   // bound as the workspace; the backend rejects them too.
@@ -152,6 +281,7 @@ function _render(data) {
 }
 
 async function _navigate(path) {
+  _cancelFolderClick();
   try {
     _render(await _load(path));
   } catch (e) {
@@ -176,9 +306,14 @@ function _getModal() {
       <input type="text" class="styled-prompt-input workspace-cur" id="workspace-cur-path"
              spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off"
              placeholder="Type or paste a folder path, then press Enter" />
-      <p class="muted workspace-note">File tools are <strong>confined</strong> to this folder. Shell commands start here but are <strong>not sandboxed</strong> and can reach outside it. A workspace scopes the tools; it is not a security boundary.</p>
+      <div class="workspace-crumbs" id="workspace-crumbs" hidden></div>
+      <div class="workspace-recents" id="workspace-recents" hidden></div>
+      <label class="workspace-filter-wrap"><input type="search" class="styled-prompt-input workspace-filter" id="workspace-filter"
+             spellcheck="false" autocomplete="off" placeholder="Filter folders in this directory…" /></label>
+      <p class="muted workspace-note">Click a folder to open it, <strong>double-click to use it as workspace</strong>. File tools are <strong>confined</strong> to this folder. Shell commands start here but are <strong>not sandboxed</strong> and can reach outside it. A workspace scopes the tools; it is not a security boundary.</p>
       <div class="modal-body workspace-body" id="workspace-body"></div>
       <div class="modal-footer workspace-footer">
+        <button type="button" class="confirm-btn confirm-btn-secondary workspace-clear" id="workspace-clear" hidden>Clear workspace</button>
         <button type="button" class="confirm-btn confirm-btn-secondary" id="workspace-cancel">Cancel</button>
         <button type="button" class="confirm-btn confirm-btn-primary" id="workspace-use">Use this folder</button>
       </div>
@@ -186,26 +321,33 @@ function _getModal() {
   document.body.appendChild(_modal);
   _modal.querySelector('#workspace-close').addEventListener('click', closeWorkspaceBrowser);
   _modal.querySelector('#workspace-cancel').addEventListener('click', closeWorkspaceBrowser);
-  // Editable path bar: Enter navigates to a typed/pasted folder.
+  // Editable path bar: Enter selects a typed/pasted folder; if it cannot be
+  // used as a workspace, fall back to browsing into it.
   _modal.querySelector('#workspace-cur-path').addEventListener('input', (event) => {
     _modal.querySelector('#workspace-use').disabled = !event.target.value.trim();
   });
-  _modal.querySelector('#workspace-cur-path').addEventListener('keydown', (e) => {
+  _modal.querySelector('#workspace-cur-path').addEventListener('keydown', async (e) => {
     if (e.key === 'Enter') {
       e.preventDefault();
       const v = e.target.value.trim();
-      if (v) _navigate(v);
+      if (v && !(await _useFolder(v))) _navigate(v);
     }
+  });
+  _modal.querySelector('#workspace-filter').addEventListener('input', (event) => {
+    const q = event.target.value.trim().toLowerCase();
+    _modal.querySelectorAll('.workspace-row[data-name]').forEach((row) => {
+      row.style.display = !q || row.dataset.name.includes(q) ? '' : 'none';
+    });
   });
   _modal.querySelector('#workspace-use').addEventListener('click', async () => {
     const typed = _modal.querySelector('#workspace-cur-path').value.trim();
     if (!typed) return;
-    const result = await vetAndSetWorkspace(typed);
-    if (!result.ok) {
+    if (!(await _useFolder(typed))) {
       uiModule.showError('Choose an existing, writable project folder.');
-      return;
     }
-    uiModule.showToast?.(`Workspace set: ${_basename(result.path)}`);
+  });
+  _modal.querySelector('#workspace-clear').addEventListener('click', () => {
+    clearWorkspace();
     closeWorkspaceBrowser();
   });
   const content = _modal.querySelector('.modal-content');
@@ -274,6 +416,11 @@ export async function openWorkspaceBrowser() {
       if (data.path) setWorkspace(data.path);
       return; // Cancel keeps the existing selection.
     }
+    if (data.picker_offline) {
+      // Docker deployment without its host helper: the Windows dialog lives
+      // in a separate desktop process, so say so instead of failing silently.
+      uiModule.showError('Windows folder picker is not running. Double-click "Start Workspace Picker.cmd" in the Zephyrus folder, then try again.');
+    }
   } catch (_) {
     uiModule.showError('Could not reach the workspace picker.');
     return;
@@ -291,6 +438,7 @@ export async function openWorkspaceBrowser() {
 }
 
 export function closeWorkspaceBrowser() {
+  _cancelFolderClick();
   if (_modal) _modal.style.display = 'none';
 }
 
@@ -307,8 +455,11 @@ export function initWorkspace() {
   }
   const overflow = document.getElementById('overflow-workspace-btn');
   if (overflow) overflow.addEventListener('click', openWorkspaceBrowser);
+  // The pill is the deselect control (as before): one click clears the
+  // workspace. Changing folder lives on the topbar/workbench picker buttons
+  // and the modal's Clear button.
   const pill = document.getElementById('workspace-indicator-btn');
   if (pill) pill.addEventListener('click', clearWorkspace);
 }
 
-export default { initWorkspace, openWorkspaceBrowser, getWorkspace, setWorkspace, vetAndSetWorkspace, clearWorkspace, syncWorkspaceIndicator, applyMode };
+export default { initWorkspace, openWorkspaceBrowser, getWorkspace, getWorkspaceLabel, setWorkspace, vetAndSetWorkspace, clearWorkspace, syncWorkspaceIndicator, applyMode };

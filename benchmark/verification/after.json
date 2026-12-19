@@ -1,0 +1,669 @@
+{
+  "main": [
+    {
+      "ms": 55.345900000020265,
+      "calls": 3,
+      "tools": 2,
+      "usage": "estimated",
+      "cap": true,
+      "final": true,
+      "tool_free": true
+    },
+    {
+      "ms": 5.145200000015393,
+      "calls": 3,
+      "tools": 2,
+      "usage": "estimated",
+      "cap": true,
+      "final": true,
+      "tool_free": true
+    },
+    {
+      "ms": 4.830999999967389,
+      "calls": 3,
+      "tools": 2,
+      "usage": "estimated",
+      "cap": true,
+      "final": true,
+      "tool_free": true
+    },
+    {
+      "ms": 5.781600000091203,
+      "calls": 3,
+      "tools": 2,
+      "usage": "estimated",
+      "cap": true,
+      "final": true,
+      "tool_free": true
+    },
+    {
+      "ms": 5.333399999926769,
+      "calls": 3,
+      "tools": 2,
+      "usage": "estimated",
+      "cap": true,
+      "final": true,
+      "tool_free": true
+    },
+    {
+      "ms": 5.349399999886373,
+      "calls": 3,
+      "tools": 2,
+      "usage": "estimated",
+      "cap": true,
+      "final": true,
+      "tool_free": true
+    },
+    {
+      "ms": 5.2766999999676045,
+      "calls": 3,
+      "tools": 2,
+      "usage": "estimated",
+      "cap": true,
+      "final": true,
+      "tool_free": true
+    },
+    {
+      "ms": 4.507800000055795,
+      "calls": 3,
+      "tools": 2,
+      "usage": "estimated",
+      "cap": true,
+      "final": true,
+      "tool_free": true
+    },
+    {
+      "ms": 4.648099999940314,
+      "calls": 3,
+      "tools": 2,
+      "usage": "estimated",
+      "cap": true,
+      "final": true,
+      "tool_free": true
+    },
+    {
+      "ms": 4.934399999910966,
+      "calls": 3,
+      "tools": 2,
+      "usage": "estimated",
+      "cap": true,
+      "final": true,
+      "tool_free": true
+    },
+    {
+      "ms": 4.363699999885284,
+      "calls": 3,
+      "tools": 2,
+      "usage": "estimated",
+      "cap": true,
+      "final": true,
+      "tool_free": true
+    },
+    {
+      "ms": 5.367900000010195,
+      "calls": 3,
+      "tools": 2,
+      "usage": "estimated",
+      "cap": true,
+      "final": true,
+      "tool_free": true
+    },
+    {
+      "ms": 4.796400000032008,
+      "calls": 3,
+      "tools": 2,
+      "usage": "estimated",
+      "cap": true,
+      "final": true,
+      "tool_free": true
+    },
+    {
+      "ms": 4.301599999962491,
+      "calls": 3,
+      "tools": 2,
+      "usage": "estimated",
+      "cap": true,
+      "final": true,
+      "tool_free": true
+    },
+    {
+      "ms": 4.719400000112728,
+      "calls": 3,
+      "tools": 2,
+      "usage": "estimated",
+      "cap": true,
+      "final": true,
+      "tool_free": true
+    },
+    {
+      "ms": 4.457799999954659,
+      "calls": 3,
+      "tools": 2,
+      "usage": "estimated",
+      "cap": true,
+      "final": true,
+      "tool_free": true
+    },
+    {
+      "ms": 4.385399999819128,
+      "calls": 3,
+      "tools": 2,
+      "usage": "estimated",
+      "cap": true,
+      "final": true,
+      "tool_free": true
+    },
+    {
+      "ms": 5.568200000197976,
+      "calls": 3,
+      "tools": 2,
+      "usage": "estimated",
+      "cap": true,
+      "final": true,
+      "tool_free": true
+    },
+    {
+      "ms": 5.671399999982896,
+      "calls": 3,
+      "tools": 2,
+      "usage": "estimated",
+      "cap": true,
+      "final": true,
+      "tool_free": true
+    },
+    {
+      "ms": 4.456000000118365,
+      "calls": 3,
+      "tools": 2,
+      "usage": "estimated",
+      "cap": true,
+      "final": true,
+      "tool_free": true
+    }
+  ],
+  "compact": [
+    {
+      "ms": 0.120499999866297,
+      "compacted": true,
+      "before": 5568,
+      "after": 2810,
+      "tail_seen": false,
+      "returned": [
+        "RULE",
+        "[Conv",
+        "MARK4",
+        "MARK5",
+        "MARK6",
+        "MARK7"
+      ],
+      "history": [
+        "RULE",
+        "[Conv",
+        "MARK4",
+        "MARK5",
+        "MARK6",
+        "MARK7"
+      ]
+    },
+    {
+      "ms": 0.09009999985210015,
+      "compacted": true,
+      "before": 5568,
+      "after": 2810,
+      "tail_seen": false,
+      "returned": [
+        "RULE",
+        "[Conv",
+        "MARK4",
+        "MARK5",
+        "MARK6",
+        "MARK7"
+      ],
+      "history": [
+        "RULE",
+        "[Conv",
+        "MARK4",
+        "MARK5",
+        "MARK6",
+        "MARK7"
+      ]
+    },
+    {
+      "ms": 0.09629999999560823,
+      "compacted": true,
+      "before": 5568,
+      "after": 2810,
+      "tail_seen": false,
+      "returned": [
+        "RULE",
+        "[Conv",
+        "MARK4",
+        "MARK5",
+        "MARK6",
+        "MARK7"
+      ],
+      "history": [
+        "RULE",
+        "[Conv",
+        "MARK4",
+        "MARK5",
+        "MARK6",
+        "MARK7"
+      ]
+    },
+    {
+      "ms": 0.07779999987178599,
+      "compacted": true,
+      "before": 5568,
+      "after": 2810,
+      "tail_seen": false,
+      "returned": [
+        "RULE",
+        "[Conv",
+        "MARK4",
+        "MARK5",
+        "MARK6",
+        "MARK7"
+      ],
+      "history": [
+        "RULE",
+        "[Conv",
+        "MARK4",
+        "MARK5",
+        "MARK6",
+        "MARK7"
+      ]
+    },
+    {
+      "ms": 0.0804999999672873,
+      "compacted": true,
+      "before": 5568,
+      "after": 2810,
+      "tail_seen": false,
+      "returned": [
+        "RULE",
+        "[Conv",
+        "MARK4",
+        "MARK5",
+        "MARK6",
+        "MARK7"
+      ],
+      "history": [
+        "RULE",
+        "[Conv",
+        "MARK4",
+        "MARK5",
+        "MARK6",
+        "MARK7"
+      ]
+    },
+    {
+      "ms": 0.07919999984551396,
+      "compacted": true,
+      "before": 5568,
+      "after": 2810,
+      "tail_seen": false,
+      "returned": [
+        "RULE",
+        "[Conv",
+        "MARK4",
+        "MARK5",
+        "MARK6",
+        "MARK7"
+      ],
+      "history": [
+        "RULE",
+        "[Conv",
+        "MARK4",
+        "MARK5",
+        "MARK6",
+        "MARK7"
+      ]
+    },
+    {
+      "ms": 0.07669999990866927,
+      "compacted": true,
+      "before": 5568,
+      "after": 2810,
+      "tail_seen": false,
+      "returned": [
+        "RULE",
+        "[Conv",
+        "MARK4",
+        "MARK5",
+        "MARK6",
+        "MARK7"
+      ],
+      "history": [
+        "RULE",
+        "[Conv",
+        "MARK4",
+        "MARK5",
+        "MARK6",
+        "MARK7"
+      ]
+    },
+    {
+      "ms": 0.07699999991928053,
+      "compacted": true,
+      "before": 5568,
+      "after": 2810,
+      "tail_seen": false,
+      "returned": [
+        "RULE",
+        "[Conv",
+        "MARK4",
+        "MARK5",
+        "MARK6",
+        "MARK7"
+      ],
+      "history": [
+        "RULE",
+        "[Conv",
+        "MARK4",
+        "MARK5",
+        "MARK6",
+        "MARK7"
+      ]
+    },
+    {
+      "ms": 0.07890000006227638,
+      "compacted": true,
+      "before": 5568,
+      "after": 2810,
+      "tail_seen": false,
+      "returned": [
+        "RULE",
+        "[Conv",
+        "MARK4",
+        "MARK5",
+        "MARK6",
+        "MARK7"
+      ],
+      "history": [
+        "RULE",
+        "[Conv",
+        "MARK4",
+        "MARK5",
+        "MARK6",
+        "MARK7"
+      ]
+    },
+    {
+      "ms": 0.09319999981016736,
+      "compacted": true,
+      "before": 5568,
+      "after": 2810,
+      "tail_seen": false,
+      "returned": [
+        "RULE",
+        "[Conv",
+        "MARK4",
+        "MARK5",
+        "MARK6",
+        "MARK7"
+      ],
+      "history": [
+        "RULE",
+        "[Conv",
+        "MARK4",
+        "MARK5",
+        "MARK6",
+        "MARK7"
+      ]
+    },
+    {
+      "ms": 0.07759999994050304,
+      "compacted": true,
+      "before": 5568,
+      "after": 2810,
+      "tail_seen": false,
+      "returned": [
+        "RULE",
+        "[Conv",
+        "MARK4",
+        "MARK5",
+        "MARK6",
+        "MARK7"
+      ],
+      "history": [
+        "RULE",
+        "[Conv",
+        "MARK4",
+        "MARK5",
+        "MARK6",
+        "MARK7"
+      ]
+    },
+    {
+      "ms": 0.07580000010420918,
+      "compacted": true,
+      "before": 5568,
+      "after": 2810,
+      "tail_seen": false,
+      "returned": [
+        "RULE",
+        "[Conv",
+        "MARK4",
+        "MARK5",
+        "MARK6",
+        "MARK7"
+      ],
+      "history": [
+        "RULE",
+        "[Conv",
+        "MARK4",
+        "MARK5",
+        "MARK6",
+        "MARK7"
+      ]
+    },
+    {
+      "ms": 0.07530000016231497,
+      "compacted": true,
+      "before": 5568,
+      "after": 2810,
+      "tail_seen": false,
+      "returned": [
+        "RULE",
+        "[Conv",
+        "MARK4",
+        "MARK5",
+        "MARK6",
+        "MARK7"
+      ],
+      "history": [
+        "RULE",
+        "[Conv",
+        "MARK4",
+        "MARK5",
+        "MARK6",
+        "MARK7"
+      ]
+    },
+    {
+      "ms": 0.07720000007793715,
+      "compacted": true,
+      "before": 5568,
+      "after": 2810,
+      "tail_seen": false,
+      "returned": [
+        "RULE",
+        "[Conv",
+        "MARK4",
+        "MARK5",
+        "MARK6",
+        "MARK7"
+      ],
+      "history": [
+        "RULE",
+        "[Conv",
+        "MARK4",
+        "MARK5",
+        "MARK6",
+        "MARK7"
+      ]
+    },
+    {
+      "ms": 0.07470000014109246,
+      "compacted": true,
+      "before": 5568,
+      "after": 2810,
+      "tail_seen": false,
+      "returned": [
+        "RULE",
+        "[Conv",
+        "MARK4",
+        "MARK5",
+        "MARK6",
+        "MARK7"
+      ],
+      "history": [
+        "RULE",
+        "[Conv",
+        "MARK4",
+        "MARK5",
+        "MARK6",
+        "MARK7"
+      ]
+    },
+    {
+      "ms": 0.07460000006176415,
+      "compacted": true,
+      "before": 5568,
+      "after": 2810,
+      "tail_seen": false,
+      "returned": [
+        "RULE",
+        "[Conv",
+        "MARK4",
+        "MARK5",
+        "MARK6",
+        "MARK7"
+      ],
+      "history": [
+        "RULE",
+        "[Conv",
+        "MARK4",
+        "MARK5",
+        "MARK6",
+        "MARK7"
+      ]
+    },
+    {
+      "ms": 0.08569999999963329,
+      "compacted": true,
+      "before": 5568,
+      "after": 2810,
+      "tail_seen": false,
+      "returned": [
+        "RULE",
+        "[Conv",
+        "MARK4",
+        "MARK5",
+        "MARK6",
+        "MARK7"
+      ],
+      "history": [
+        "RULE",
+        "[Conv",
+        "MARK4",
+        "MARK5",
+        "MARK6",
+        "MARK7"
+      ]
+    },
+    {
+      "ms": 0.08170000000973232,
+      "compacted": true,
+      "before": 5568,
+      "after": 2810,
+      "tail_seen": false,
+      "returned": [
+        "RULE",
+        "[Conv",
+        "MARK4",
+        "MARK5",
+        "MARK6",
+        "MARK7"
+      ],
+      "history": [
+        "RULE",
+        "[Conv",
+        "MARK4",
+        "MARK5",
+        "MARK6",
+        "MARK7"
+      ]
+    },
+    {
+      "ms": 0.08100000013655517,
+      "compacted": true,
+      "before": 5568,
+      "after": 2810,
+      "tail_seen": false,
+      "returned": [
+        "RULE",
+        "[Conv",
+        "MARK4",
+        "MARK5",
+        "MARK6",
+        "MARK7"
+      ],
+      "history": [
+        "RULE",
+        "[Conv",
+        "MARK4",
+        "MARK5",
+        "MARK6",
+        "MARK7"
+      ]
+    },
+    {
+      "ms": 0.09219999992637895,
+      "compacted": true,
+      "before": 5568,
+      "after": 2810,
+      "tail_seen": false,
+      "returned": [
+        "RULE",
+        "[Conv",
+        "MARK4",
+        "MARK5",
+        "MARK6",
+        "MARK7"
+      ],
+      "history": [
+        "RULE",
+        "[Conv",
+        "MARK4",
+        "MARK5",
+        "MARK6",
+        "MARK7"
+      ]
+    }
+  ],
+  "interleaved": {
+    "ms": 0.0804999999672873,
+    "compacted": true,
+    "before": 5568,
+    "after": 2810,
+    "tail_seen": false,
+    "returned": [
+      "RULE",
+      "[Conv",
+      "MARK4",
+      "MARK5",
+      "MARK6",
+      "MARK7"
+    ],
+    "history": [
+      "RULE",
+      "[Conv",
+      "MARK4",
+      "MARK5",
+      "MARK6",
+      "MARK7"
+    ]
+  }
+}

@@ -14,8 +14,13 @@ GUIDE_ONLY_DIRECTIVE = (
     "## GUIDE-ONLY MODE - TOOL POLICY\n"
     "The latest user turn explicitly forbids tool use. Do not call tools, do not "
     "run shell commands, and do not inspect local files or the environment. "
-    "Respond in normal text by guiding the user or asking them to paste the "
-    "output they will produce locally."
+    "Answer from the supplied information in the user's requested format. "
+    "For requested code or scripts, provide the smallest complete solution for "
+    "the specified environment. Check constraints together, preserve unrelated "
+    "behavior and avoid unnecessary dependencies. For a fixed set of inputs, "
+    "resolve the constraints before writing code and apply the resulting edit "
+    "directly. Build a general solver only if requested. Do not claim execution. "
+    "Ask for local output only if it is needed to answer."
 )
 
 WEB_TOOL_NAMES = frozenset({"web_search", "web_fetch"})

@@ -1,0 +1,1 @@
+{"model": "deepseekv4.1-flash-1214", "status": "completed", "observed": ["pending.txt", "current.txt"], "rounds": 3, "usage": {}, "estimated_tokens": 1621, "model_calls": 3, "model_wait_ms": 2033.006282000315, "elapsed_ms": 2395.33, "ok": true}

@@ -1,0 +1,112 @@
+{
+  "scope": "local subset, unofficial",
+  "framework": "BrowserGym MiniWoB++",
+  "version": "0.14.3",
+  "assets": "63ef788082fc5f51bd8f134ff8135831f6621457",
+  "seed": 42,
+  "step_limit": 8,
+  "episodes": [
+    {
+      "case": "click-button",
+      "reward": 1.0,
+      "stop": "terminated",
+      "actions": [
+        "click('12')"
+      ],
+      "seconds": 6.47
+    },
+    {
+      "case": "click-link",
+      "reward": 0,
+      "stop": "invalid action",
+      "actions": [],
+      "seconds": 2.2
+    },
+    {
+      "case": "click-option",
+      "reward": 1.0,
+      "stop": "terminated",
+      "actions": [
+        "click('27')",
+        "click('36')"
+      ],
+      "seconds": 4.34
+    },
+    {
+      "case": "click-button-sequence",
+      "reward": 1.0,
+      "stop": "terminated",
+      "actions": [
+        "click('12')",
+        "click('13')"
+      ],
+      "seconds": 4.59
+    },
+    {
+      "case": "click-checkboxes",
+      "reward": 1.0,
+      "stop": "terminated",
+      "actions": [
+        "click('21')",
+        "click('24')",
+        "click('30')",
+        "click('33')",
+        "click('36')"
+      ],
+      "seconds": 8.64
+    },
+    {
+      "case": "click-dialog",
+      "reward": 1.0,
+      "stop": "terminated",
+      "actions": [
+        "click('20')"
+      ],
+      "seconds": 3.47
+    },
+    {
+      "case": "click-tab",
+      "reward": 1.0,
+      "stop": "terminated",
+      "actions": [
+        "click('18')"
+      ],
+      "seconds": 3.5
+    },
+    {
+      "case": "enter-text",
+      "reward": 1.0,
+      "stop": "terminated",
+      "actions": [
+        "fill('14', 'Ashlea')",
+        "click('15')"
+      ],
+      "seconds": 4.56
+    },
+    {
+      "case": "enter-password",
+      "reward": 1.0,
+      "stop": "terminated",
+      "actions": [
+        "fill('16', 'teOPO')",
+        "fill('19', 'teOPO')",
+        "click('20')"
+      ],
+      "seconds": 5.97
+    },
+    {
+      "case": "login-user",
+      "reward": 1.0,
+      "stop": "terminated",
+      "actions": [
+        "fill('16', 'augus')",
+        "fill('19', 'eO')",
+        "click('20')"
+      ],
+      "seconds": 5.67
+    }
+  ],
+  "model": "deepseekv4.1-flash-1214",
+  "graded": 10,
+  "successes": 9
+}

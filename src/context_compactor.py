@@ -309,6 +309,15 @@ def trim_for_context(messages: List[Dict], context_length: int, reserve_tokens: 
     return result
 
 
+def _summary_excerpt(content: Any) -> str:
+    """Keep instructions and final outcomes within the original character budget."""
+    text = _content_as_text(content)
+    if len(text) <= 2000:
+        return text
+    gap = "\n[... middle omitted ...]\n"
+    return text[:1000] + gap + text[-(1000 - len(gap)):]
+
+
 async def maybe_compact(
     session,
     endpoint_url: str,
@@ -351,7 +360,7 @@ async def maybe_compact(
 
     # Build the text to summarize
     convo_text = "\n".join(
-        f"{msg.get('role', 'user').upper()}: {_content_as_text(msg.get('content'))[:2000]}"
+        f"{msg.get('role', 'user').upper()}: {_summary_excerpt(msg.get('content'))}"
         for msg in older
     )
 
@@ -394,6 +403,10 @@ async def maybe_compact(
         # caller nothing was summarized; trim_for_context handles length.
         return messages, context_length, False
 
+    if not isinstance(summary, str) or not summary.strip():
+        logger.warning("Ignoring empty compaction summary")
+        return messages, context_length, False
+
     summary_msg = {
         "role": "system",
         "content": f"[Conversation summary — earlier messages were compacted]\n{summary}",
@@ -401,12 +414,7 @@ async def maybe_compact(
 
     compacted = system_msgs + [summary_msg] + recent
 
-    # Update session history to match. Pass len(system_msgs) so the
-    # recent_history slice in _update_session_history uses the correct
-    # offset — session.history INCLUDES the system messages, but
-    # split_point is indexed against convo_msgs which does NOT. Without
-    # this, the slice drops the leading system message(s).
-    _update_session_history(session, split_point, summary, system_msg_count=len(system_msgs))
+    _update_session_history(session, older, summary)
 
     new_used = estimate_tokens(compacted)
     logger.info(
@@ -417,40 +425,46 @@ async def maybe_compact(
     return compacted, context_length, True
 
 
-def _update_session_history(session, split_point: int, summary: str,
-                            system_msg_count: int = 0):
-    """Update the in-memory session history after compaction.
+def _update_session_history(session, older: List[Dict], summary: str) -> None:
+    """Replace only the stored conversational prefix actually summarized.
 
-    `split_point` is the index in `convo_msgs` (system-stripped). The
-    in-memory `session.history` includes leading system messages, so the
-    actual recent-history slice starts at `system_msg_count + split_point`.
-    Prepending `session.history[:system_msg_count]` to the new history
-    preserves persona, preset, and RAG system messages that would
-    otherwise be dropped.
+    The prompt can include transient prefaces, and history can include
+    interleaved system messages or UI-only slash replies. A prompt offset
+    is therefore not a safe index into history.
     """
     if not session or not hasattr(session, "history"):
         return
 
-    effective_split = system_msg_count + split_point
-    if effective_split >= len(session.history):
+    prefix, recent = [], []
+    matched = 0
+    for msg in session.history:
+        if msg.role == "system":
+            prefix.append(msg)
+        elif (getattr(msg, "metadata", None) or {}).get("source") == "slash":
+            (prefix if matched < len(older) else recent).append(msg)
+        elif matched < len(older):
+            expected = older[matched]
+            if msg.role != expected.get("role") or msg.content != expected.get("content"):
+                logger.warning("Skipping history replacement: compaction prefix differs")
+                return
+            matched += 1
+        else:
+            recent.append(msg)
+    if matched != len(older):
         return
-
-    # Keep the recent messages, prepend summary AND the leading system
-    # messages so the system prompt survives compaction.
-    system_prefix = list(session.history[:system_msg_count])
-    recent_history = session.history[effective_split:]
     summary_msg = ChatMessage(
         role="system",
         content=f"[Conversation summary]\n{summary}",
-        metadata={"compacted": True, "summarized_count": split_point},
+        metadata={"compacted": True, "summarized_count": matched},
     )
-    new_history = system_prefix + [summary_msg] + recent_history
+    new_history = prefix + [summary_msg] + recent
     try:
         from core.models import get_session_manager_instance
         manager = get_session_manager_instance()
     except Exception:
         manager = None
     if manager and getattr(session, "id", None):
-        if manager.replace_messages(session.id, new_history):
-            return
+        # The manager updates memory only on commit. Respect a rollback.
+        manager.replace_messages(session.id, new_history)
+        return
     session.history = new_history

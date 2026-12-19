@@ -174,33 +174,22 @@ class TestRunningInContainer:
 class TestAppleSiliconDetection:
     """APFEL should only surface as available on native Apple Silicon Macs."""
 
-    def test_reports_true_on_macos_arm64(self, monkeypatch):
+    def test_reports_true_on_macos_arm64(self):
         import core.platform_compat as platform_compat
 
-        monkeypatch.setattr(platform_compat.platform, "system", lambda: "Darwin")
-        monkeypatch.setattr(platform_compat.platform, "machine", lambda: "arm64")
-        importlib.reload(platform_compat)
-
-        assert platform_compat.IS_APPLE_SILICON is True
+        assert platform_compat._is_apple_silicon(True, "Darwin", "arm64") is True
 
     @pytest.mark.parametrize("machine", ["x86_64", "amd64"])
-    def test_reports_false_off_apple_silicon(self, monkeypatch, machine):
+    def test_reports_false_off_apple_silicon(self, machine):
         import core.platform_compat as platform_compat
 
-        monkeypatch.setattr(platform_compat.platform, "system", lambda: "Darwin")
-        monkeypatch.setattr(platform_compat.platform, "machine", lambda: machine)
-        importlib.reload(platform_compat)
+        assert platform_compat._is_apple_silicon(True, "Darwin", machine) is False
 
-        assert platform_compat.IS_APPLE_SILICON is False
-
-    def test_reports_false_on_non_macos(self, monkeypatch):
+    def test_reports_false_on_non_macos(self):
         import core.platform_compat as platform_compat
 
-        monkeypatch.setattr(platform_compat.platform, "system", lambda: "Linux")
-        monkeypatch.setattr(platform_compat.platform, "machine", lambda: "arm64")
-        importlib.reload(platform_compat)
-
-        assert platform_compat.IS_APPLE_SILICON is False
+        assert platform_compat._is_apple_silicon(True, "Linux", "arm64") is False
+        assert platform_compat._is_apple_silicon(False, "Windows", "arm64") is False
 
 
 class TestDockerRowStatus:
@@ -290,34 +279,35 @@ class TestHostDockerAccess:
 
         assert _host_docker_access_enabled(str(socket_path)) is False
 
+    @pytest.fixture
+    def unix_path(self, tmp_path, monkeypatch):
+        path = str(tmp_path / "docker.sock")
+        if hasattr(socket, "AF_UNIX") and len(os.fsencode(path)) < 104:
+            with socket.socket(socket.AF_UNIX) as sock:
+                sock.bind(path)
+                yield path
+        else:
+            # Windows or paths longer than sockaddr_un. Keep the real mode check.
+            import stat
+            from types import SimpleNamespace
+            import src.host_docker_access as access
+
+            monkeypatch.setattr(access, "os", SimpleNamespace(
+                environ=os.environ, stat=lambda p: SimpleNamespace(st_mode=stat.S_IFSOCK)
+            ))
+            yield path
+
     @pytest.mark.parametrize("flag", [None, "false"])
-    def test_socket_without_explicit_opt_in_is_disabled(
-        self,
-        monkeypatch,
-        tmp_path,
-        flag,
-    ):
-        socket_path = tmp_path / "docker.sock"
-        with socket.socket(socket.AF_UNIX) as unix_socket:
-            unix_socket.bind(str(socket_path))
-            if flag is None:
-                monkeypatch.delenv("ZEPHYRUS_ENABLE_HOST_DOCKER", raising=False)
-            else:
-                monkeypatch.setenv("ZEPHYRUS_ENABLE_HOST_DOCKER", flag)
+    def test_socket_without_explicit_opt_in_is_disabled(self, monkeypatch, unix_path, flag):
+        if flag is None:
+            monkeypatch.delenv("ZEPHYRUS_ENABLE_HOST_DOCKER", raising=False)
+        else:
+            monkeypatch.setenv("ZEPHYRUS_ENABLE_HOST_DOCKER", flag)
+        assert _host_docker_access_enabled(unix_path) is False
 
-            assert _host_docker_access_enabled(str(socket_path)) is False
-
-    def test_explicit_opt_in_with_unix_socket_is_enabled(
-        self,
-        monkeypatch,
-        tmp_path,
-    ):
-        socket_path = tmp_path / "docker.sock"
-        with socket.socket(socket.AF_UNIX) as unix_socket:
-            unix_socket.bind(str(socket_path))
-            monkeypatch.setenv("ZEPHYRUS_ENABLE_HOST_DOCKER", "true")
-
-            assert _host_docker_access_enabled(str(socket_path)) is True
+    def test_explicit_opt_in_with_unix_socket_is_enabled(self, monkeypatch, unix_path):
+        monkeypatch.setenv("ZEPHYRUS_ENABLE_HOST_DOCKER", "true")
+        assert _host_docker_access_enabled(unix_path) is True
 
 
 class TestPackageProbeStatus:
@@ -418,6 +408,7 @@ class TestPackageProbeStatus:
         user_base = tmp_path / "user-base"
         monkeypatch.setattr("site.USER_BASE", str(user_base))
         monkeypatch.setenv("HOME", str(tmp_path / "home"))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
         monkeypatch.setenv("PATH", "/usr/bin")
 
         _prepend_user_install_bins_to_path()

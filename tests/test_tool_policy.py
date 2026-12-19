@@ -240,9 +240,11 @@ def test_agent_loop_blocks_guide_only_fenced_tool_before_start(monkeypatch):
 def test_guide_only_hides_api_function_schemas(monkeypatch):
     _patch_loop_basics(monkeypatch)
     sent_tools = []
+    prompts = []
 
     async def _fake_stream(_candidates, messages, **kwargs):
         sent_tools.append(kwargs.get("tools"))
+        prompts.extend(m["content"] for m in messages if m["role"] == "system")
         yield _delta_chunk("ok")
         yield "data: [DONE]\n\n"
 
@@ -261,6 +263,8 @@ def test_guide_only_hides_api_function_schemas(monkeypatch):
     )
 
     assert sent_tools == [None]
+    assert any("preserve unrelated behavior" in prompt and "resolve the constraints" in prompt
+               for prompt in prompts)
 
 
 def test_guide_only_skips_tool_retrieval(monkeypatch):

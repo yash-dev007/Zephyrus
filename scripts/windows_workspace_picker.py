@@ -33,6 +33,29 @@ CONTROL = ROOT / "tmp" / "workspace-picker"
 ENV = ROOT / ".env"
 MOUNT = re.compile(r"(?m)^AGENT_WORKSPACE=([^\r\n]*)")
 
+_last_log = {}
+
+
+def _log_error(exc):
+    """Record helper failures (throttled) instead of dying/swallowing silently.
+
+    This process runs under pythonw with no console, so without a log file a
+    startup or dialog failure is completely invisible to the user.
+    """
+    import traceback
+
+    key = f"{type(exc).__name__}:{exc}"
+    now = time.monotonic()
+    if now - _last_log.get(key, 0) < 60:
+        return
+    _last_log[key] = now
+    try:
+        with open(CONTROL / "helper.log", "a", encoding="utf8") as fh:
+            fh.write(time.strftime("%Y-%m-%d %H:%M:%S") + "\n")
+            fh.write("".join(traceback.format_exception(exc)))
+    except OSError:
+        pass
+
 
 def _validate(path):
     if not path.is_dir() or path.parent == path or path == Path.home():
@@ -169,13 +192,15 @@ def main():
                 report("waiting")
                 report(_pick(report))
             except (ValueError, RuntimeError) as exc:
+                _log_error(exc)
                 report("error", str(exc))
-            except Exception:
+            except Exception as exc:
+                _log_error(exc)
                 report("error", "Could not open the Windows dialog or reach Docker Desktop.")
             finally:
                 request.unlink(missing_ok=True)
-        except (OSError, ValueError, KeyError, TypeError):
-            pass
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            _log_error(exc)
         finally:
             time.sleep(0.5)
 

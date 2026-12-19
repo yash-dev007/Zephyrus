@@ -483,6 +483,34 @@ def test_unknown_native_tool_is_reported(tmp_path, monkeypatch):
     assert any("rejected" in json.dumps(call["messages"]) for call in fake.calls[1:])
 
 
+def test_rejected_call_does_not_shift_native_results(tmp_path, monkeypatch):
+    (tmp_path / "note.txt").write_text("fixture-value", encoding="utf-8")
+    fake = _scripted([
+        ("", [
+            {"id": "bad", "name": "nonexistent_tool", "arguments": "{}"},
+            {"id": "good", "name": "read_file", "arguments": '{"path":"note.txt"}'},
+        ], {}),
+        (_json_result(), [], {}),
+    ])
+    monkeypatch.setattr(subagent_loop, "_collect_model", fake)
+
+    async def scenario():
+        manager = SubagentManager("sess-adv", persist=False)
+        record = await manager.spawn(
+            AgentSpec(name="reader", role="custom", tools=["read_file"], task="read note.txt"),
+            _parent(tmp_path),
+        )
+        await manager.wait([record.agent_id])
+        assert record.status == "completed"
+
+    asyncio.run(scenario())
+    messages = fake.calls[1]["messages"]
+    results = {m["tool_call_id"]: m["content"] for m in messages if m["role"] == "tool"}
+    assert set(results) == {"good"}
+    assert "fixture-value" in results["good"]
+    assert "rejected: nonexistent_tool" in messages[-1]["content"]
+
+
 def test_path_traversal_is_blocked(tmp_path, monkeypatch):
     outside = tmp_path.parent / "outside-secret.txt"
     outside.write_text("TOP SECRET", encoding="utf-8")

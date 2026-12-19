@@ -199,7 +199,7 @@ def test_docker_isolation_boundary(tmp_path, monkeypatch):
             entrypoint="sh",
             limits=SandboxLimits(
                 memory_mb=128, cpus=0.5, pids=64, disk_mb=64,
-                network="none", user=f"{os.getuid()}:{os.getgid()}",
+                network="none", user=sandbox_manager_mod._sandbox_user(),
             ),
         ))
         try:
@@ -218,7 +218,8 @@ def test_docker_isolation_boundary(tmp_path, monkeypatch):
             await provider.destroy(handle)
 
     uid, shadow, write_etc, write_ws, secret, network = asyncio.run(scenario())
-    assert uid.output.strip() == str(os.getuid())
+    assert uid.output.strip() == sandbox_manager_mod._sandbox_user().split(":")[0]
+    assert int(uid.output.strip()) > 0
     assert shadow.exit_code != 0 or "permission denied" in shadow.output.lower()
     assert write_etc.exit_code != 0
     assert write_ws.exit_code == 0

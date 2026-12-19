@@ -3,12 +3,18 @@ from fastapi import APIRouter, Request
 
 from core.database import McpServer, SessionLocal
 from core.middleware import require_admin
+from src import agent_runs
 from src.mcp_manager import McpManager
 from src.settings import get_setting
 
 
 def setup_harness_routes(mcp_manager: McpManager) -> APIRouter:
     router = APIRouter(prefix="/api/harness", tags=["harness"])
+
+    @router.get("/metrics")
+    async def metrics(request: Request):
+        require_admin(request)
+        return agent_runs.runtime_metrics()
 
     @router.get("/runtime")
     def runtime(request: Request):

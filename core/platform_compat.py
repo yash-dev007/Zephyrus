@@ -25,15 +25,11 @@ import platform
 IS_WINDOWS = os.name == "nt"
 IS_POSIX = not IS_WINDOWS
 # Allows APFEL support and ARM-native binary recommendations on Apple Silicon Macs.
-IS_APPLE_SILICON = (
-    IS_POSIX
-    and platform.system() == "Darwin"
-    and platform.machine().lower()
-    in {
-        "arm64",
-        "aarch64",
-    }
-)
+def _is_apple_silicon(posix: bool, system: str, machine: str) -> bool:
+    return posix and system == "Darwin" and machine.lower() in {"arm64", "aarch64"}
+
+
+IS_APPLE_SILICON = _is_apple_silicon(IS_POSIX, platform.system(), platform.machine())
 
 
 # ── File permissions ────────────────────────────────────────────────────────

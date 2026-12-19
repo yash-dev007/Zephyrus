@@ -3,23 +3,25 @@
 // sidebar controls. Kept separate from app.js so the shell layer stays easy to
 // review and remove.
 
-import { getWorkspace, openWorkspaceBrowser } from './workspace.js';
+import { getWorkspace, getWorkspaceLabel, openWorkspaceBrowser } from './workspace.js';
 
-function _setProject(path) {
+function _setProject(path, label) {
   const nameEl = document.getElementById('topbar-project-name');
   const btn = document.getElementById('topbar-project-btn');
   if (!nameEl || !btn) return;
 
   const raw = String(path || '').trim();
   if (!raw) {
-    nameEl.textContent = 'No project';
+    nameEl.textContent = 'Select workspace';
     btn.classList.add('is-empty');
-    btn.title = 'Choose a project folder';
+    btn.title = 'Select workspace';
     return;
   }
 
+  // workspace.js resolves the Docker '/workspace' alias to its real label;
+  // never fall back to showing the bare word 'workspace'.
   const parts = raw.split(/[\\/]+/).filter(Boolean);
-  nameEl.textContent = parts[parts.length - 1] || raw;
+  nameEl.textContent = label || (raw === '/workspace' ? 'Select workspace' : parts[parts.length - 1] || raw);
   btn.classList.remove('is-empty');
   btn.title = raw;
 }
@@ -94,7 +96,7 @@ function _bindWorkbench() {
 }
 
 export function initTopbar() {
-  _setProject(getWorkspace());
+  _setProject(getWorkspace(), getWorkspaceLabel());
   _checkReady();
 
   document.getElementById('topbar-project-btn')?.addEventListener('click', () => {

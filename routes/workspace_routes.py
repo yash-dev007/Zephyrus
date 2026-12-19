@@ -119,7 +119,10 @@ def _recent(path, age):
 
 def _request_windows_pick(folder):
     if not _recent(folder / "ready", 12):
-        return {"native": False}
+        # The host helper (scripts/windows_workspace_picker.py) is not running.
+        # Signal that distinctly so the UI can tell the user to start it,
+        # instead of silently degrading to the server-side browser.
+        return {"native": False, "picker_offline": True}
     with _picker_lock:
         request = folder / "request.json"
         if _recent(request, 600):

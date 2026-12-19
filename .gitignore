@@ -103,6 +103,10 @@ screenshots/
 
 # Reports and temp files
 reports/
+!/benchmark/reports/
+/benchmark/reports/*
+!/benchmark/reports/ARCHITECTURE_AUDIT.md
+!/benchmark/reports/BASELINE_REPORT.md
 tasks/
 tmp/
 scripts/compound/*.json

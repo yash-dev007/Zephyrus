@@ -1,0 +1,2020 @@
+{
+  "platform": "Windows-11-10.0.26300-SP0",
+  "python": "3.13.13 (tags/v3.13.13:01104ce, Apr  7 2026, 19:25:48) [MSC v.1944 64 bit (AMD64)]",
+  "logical": 12,
+  "peak_start_bytes": 88027136,
+  "rss_start_bytes": 88027136,
+  "peak_bytes": 104730624,
+  "rss_end_bytes": 104730624,
+  "wall": 3.7720452000000932,
+  "cpu": 0.671875,
+  "loop_errors": [],
+  "rows": [
+    {
+      "mode": "read",
+      "width": 1,
+      "trial": 0,
+      "ms": 354.45709999999053,
+      "spawn_ms": 0.17099999990932702,
+      "first_ms": 349.76659999983895,
+      "calls": 2,
+      "statuses": [
+        "completed"
+      ],
+      "initial": null,
+      "tools": [
+        [
+          "read_file",
+          0
+        ]
+      ],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "recover",
+      "width": 1,
+      "trial": 0,
+      "ms": 3.575499999897147,
+      "spawn_ms": 0.08989999992081721,
+      "first_ms": 0.32489999989593343,
+      "calls": 3,
+      "statuses": [
+        "completed"
+      ],
+      "initial": null,
+      "tools": [
+        [
+          "read_file",
+          1
+        ],
+        [
+          "read_file",
+          0
+        ]
+      ],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "retry",
+      "width": 1,
+      "trial": 0,
+      "ms": 0.7251000001815555,
+      "spawn_ms": 0.07620000019414874,
+      "first_ms": 0.287800000023708,
+      "calls": 2,
+      "statuses": [
+        "completed"
+      ],
+      "initial": "failed",
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "delay",
+      "width": 1,
+      "trial": 0,
+      "ms": 126.31780000015169,
+      "spawn_ms": 0.19250000013926183,
+      "first_ms": 0.3871999999773834,
+      "calls": 4,
+      "statuses": [
+        "completed",
+        "completed",
+        "completed",
+        "completed"
+      ],
+      "initial": null,
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "delay",
+      "width": 4,
+      "trial": 0,
+      "ms": 32.73459999991246,
+      "spawn_ms": 0.1938000000336615,
+      "first_ms": 0.4205000000183645,
+      "calls": 4,
+      "statuses": [
+        "completed",
+        "completed",
+        "completed",
+        "completed"
+      ],
+      "initial": null,
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "read",
+      "width": 1,
+      "trial": 1,
+      "ms": 2.625999999963824,
+      "spawn_ms": 0.14099999998506973,
+      "first_ms": 0.37390000011328084,
+      "calls": 2,
+      "statuses": [
+        "completed"
+      ],
+      "initial": null,
+      "tools": [
+        [
+          "read_file",
+          0
+        ]
+      ],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "recover",
+      "width": 1,
+      "trial": 1,
+      "ms": 3.611200000023018,
+      "spawn_ms": 0.07559999994555255,
+      "first_ms": 0.29489999997167615,
+      "calls": 3,
+      "statuses": [
+        "completed"
+      ],
+      "initial": null,
+      "tools": [
+        [
+          "read_file",
+          1
+        ],
+        [
+          "read_file",
+          0
+        ]
+      ],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "retry",
+      "width": 1,
+      "trial": 1,
+      "ms": 0.7309000000077504,
+      "spawn_ms": 0.07230000005620241,
+      "first_ms": 0.2848999999969237,
+      "calls": 2,
+      "statuses": [
+        "completed"
+      ],
+      "initial": "failed",
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "delay",
+      "width": 4,
+      "trial": 1,
+      "ms": 39.35019999994438,
+      "spawn_ms": 0.20240000003468595,
+      "first_ms": 0.41910000004463654,
+      "calls": 4,
+      "statuses": [
+        "completed",
+        "completed",
+        "completed",
+        "completed"
+      ],
+      "initial": null,
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "delay",
+      "width": 1,
+      "trial": 1,
+      "ms": 125.25089999985539,
+      "spawn_ms": 0.27929999987463816,
+      "first_ms": 0.6323000000065804,
+      "calls": 4,
+      "statuses": [
+        "completed",
+        "completed",
+        "completed",
+        "completed"
+      ],
+      "initial": null,
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "read",
+      "width": 1,
+      "trial": 2,
+      "ms": 2.96570000000429,
+      "spawn_ms": 0.14529999998558196,
+      "first_ms": 0.5227999999988242,
+      "calls": 2,
+      "statuses": [
+        "completed"
+      ],
+      "initial": null,
+      "tools": [
+        [
+          "read_file",
+          0
+        ]
+      ],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "recover",
+      "width": 1,
+      "trial": 2,
+      "ms": 3.479299999980867,
+      "spawn_ms": 0.07419999997182458,
+      "first_ms": 0.29070000005049224,
+      "calls": 3,
+      "statuses": [
+        "completed"
+      ],
+      "initial": null,
+      "tools": [
+        [
+          "read_file",
+          1
+        ],
+        [
+          "read_file",
+          0
+        ]
+      ],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "retry",
+      "width": 1,
+      "trial": 2,
+      "ms": 0.6992999999511085,
+      "spawn_ms": 0.07119999986571202,
+      "first_ms": 0.29180000001360895,
+      "calls": 2,
+      "statuses": [
+        "completed"
+      ],
+      "initial": "failed",
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "delay",
+      "width": 1,
+      "trial": 2,
+      "ms": 134.46329999987938,
+      "spawn_ms": 0.17699999989417847,
+      "first_ms": 0.356399999873247,
+      "calls": 4,
+      "statuses": [
+        "completed",
+        "completed",
+        "completed",
+        "completed"
+      ],
+      "initial": null,
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "delay",
+      "width": 4,
+      "trial": 2,
+      "ms": 31.223199999885765,
+      "spawn_ms": 0.1786999998785177,
+      "first_ms": 0.40510000007998315,
+      "calls": 4,
+      "statuses": [
+        "completed",
+        "completed",
+        "completed",
+        "completed"
+      ],
+      "initial": null,
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "read",
+      "width": 1,
+      "trial": 3,
+      "ms": 2.88460000001578,
+      "spawn_ms": 0.07599999980811845,
+      "first_ms": 0.2798999998958607,
+      "calls": 2,
+      "statuses": [
+        "completed"
+      ],
+      "initial": null,
+      "tools": [
+        [
+          "read_file",
+          0
+        ]
+      ],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "recover",
+      "width": 1,
+      "trial": 3,
+      "ms": 4.17450000009012,
+      "spawn_ms": 0.07270000014614197,
+      "first_ms": 0.2948000001197215,
+      "calls": 3,
+      "statuses": [
+        "completed"
+      ],
+      "initial": null,
+      "tools": [
+        [
+          "read_file",
+          1
+        ],
+        [
+          "read_file",
+          0
+        ]
+      ],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "retry",
+      "width": 1,
+      "trial": 3,
+      "ms": 0.8325999999669875,
+      "spawn_ms": 0.1366999999845575,
+      "first_ms": 0.42319999988649215,
+      "calls": 2,
+      "statuses": [
+        "completed"
+      ],
+      "initial": "failed",
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "delay",
+      "width": 4,
+      "trial": 3,
+      "ms": 40.062099999886414,
+      "spawn_ms": 0.15770000004522444,
+      "first_ms": 0.33290000010310905,
+      "calls": 4,
+      "statuses": [
+        "completed",
+        "completed",
+        "completed",
+        "completed"
+      ],
+      "initial": null,
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "delay",
+      "width": 1,
+      "trial": 3,
+      "ms": 121.84050000018942,
+      "spawn_ms": 0.2828000001500186,
+      "first_ms": 0.5402000001595297,
+      "calls": 4,
+      "statuses": [
+        "completed",
+        "completed",
+        "completed",
+        "completed"
+      ],
+      "initial": null,
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "read",
+      "width": 1,
+      "trial": 4,
+      "ms": 3.937400000040725,
+      "spawn_ms": 0.13439999997899577,
+      "first_ms": 0.5232999999407184,
+      "calls": 2,
+      "statuses": [
+        "completed"
+      ],
+      "initial": null,
+      "tools": [
+        [
+          "read_file",
+          0
+        ]
+      ],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "recover",
+      "width": 1,
+      "trial": 4,
+      "ms": 5.183799999940675,
+      "spawn_ms": 0.11879999988195777,
+      "first_ms": 0.5094000000553933,
+      "calls": 3,
+      "statuses": [
+        "completed"
+      ],
+      "initial": null,
+      "tools": [
+        [
+          "read_file",
+          1
+        ],
+        [
+          "read_file",
+          0
+        ]
+      ],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "retry",
+      "width": 1,
+      "trial": 4,
+      "ms": 0.9067000000868575,
+      "spawn_ms": 0.08710000020073494,
+      "first_ms": 0.33340000004500325,
+      "calls": 2,
+      "statuses": [
+        "completed"
+      ],
+      "initial": "failed",
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "delay",
+      "width": 1,
+      "trial": 4,
+      "ms": 126.76660000010997,
+      "spawn_ms": 0.18210000007456983,
+      "first_ms": 0.3970000000208529,
+      "calls": 4,
+      "statuses": [
+        "completed",
+        "completed",
+        "completed",
+        "completed"
+      ],
+      "initial": null,
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "delay",
+      "width": 4,
+      "trial": 4,
+      "ms": 31.187499999987267,
+      "spawn_ms": 0.19709999992301164,
+      "first_ms": 0.4358999999567459,
+      "calls": 4,
+      "statuses": [
+        "completed",
+        "completed",
+        "completed",
+        "completed"
+      ],
+      "initial": null,
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "read",
+      "width": 1,
+      "trial": 5,
+      "ms": 3.4038999999665975,
+      "spawn_ms": 0.11039999981221627,
+      "first_ms": 0.41019999980562716,
+      "calls": 2,
+      "statuses": [
+        "completed"
+      ],
+      "initial": null,
+      "tools": [
+        [
+          "read_file",
+          0
+        ]
+      ],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "recover",
+      "width": 1,
+      "trial": 5,
+      "ms": 4.2049999999562715,
+      "spawn_ms": 0.07320000008803618,
+      "first_ms": 0.28450000013435783,
+      "calls": 3,
+      "statuses": [
+        "completed"
+      ],
+      "initial": null,
+      "tools": [
+        [
+          "read_file",
+          1
+        ],
+        [
+          "read_file",
+          0
+        ]
+      ],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "retry",
+      "width": 1,
+      "trial": 5,
+      "ms": 0.8052000000589032,
+      "spawn_ms": 0.10739999993347737,
+      "first_ms": 0.3314999999020074,
+      "calls": 2,
+      "statuses": [
+        "completed"
+      ],
+      "initial": "failed",
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "delay",
+      "width": 4,
+      "trial": 5,
+      "ms": 37.64950000004319,
+      "spawn_ms": 0.17920000004778558,
+      "first_ms": 0.41980000014518737,
+      "calls": 4,
+      "statuses": [
+        "completed",
+        "completed",
+        "completed",
+        "completed"
+      ],
+      "initial": null,
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "delay",
+      "width": 1,
+      "trial": 5,
+      "ms": 123.08600000005754,
+      "spawn_ms": 0.181399999974019,
+      "first_ms": 0.3928999999516236,
+      "calls": 4,
+      "statuses": [
+        "completed",
+        "completed",
+        "completed",
+        "completed"
+      ],
+      "initial": null,
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "read",
+      "width": 1,
+      "trial": 6,
+      "ms": 2.4425999999948544,
+      "spawn_ms": 0.08039999988795898,
+      "first_ms": 0.29640000002473244,
+      "calls": 2,
+      "statuses": [
+        "completed"
+      ],
+      "initial": null,
+      "tools": [
+        [
+          "read_file",
+          0
+        ]
+      ],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "recover",
+      "width": 1,
+      "trial": 6,
+      "ms": 4.529999999931533,
+      "spawn_ms": 0.07349999987127376,
+      "first_ms": 0.2886999998281681,
+      "calls": 3,
+      "statuses": [
+        "completed"
+      ],
+      "initial": null,
+      "tools": [
+        [
+          "read_file",
+          1
+        ],
+        [
+          "read_file",
+          0
+        ]
+      ],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "retry",
+      "width": 1,
+      "trial": 6,
+      "ms": 0.6978999999773805,
+      "spawn_ms": 0.0717000000349799,
+      "first_ms": 0.283800000033807,
+      "calls": 2,
+      "statuses": [
+        "completed"
+      ],
+      "initial": "failed",
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "delay",
+      "width": 1,
+      "trial": 6,
+      "ms": 131.02790000016284,
+      "spawn_ms": 0.16160000018317078,
+      "first_ms": 0.3394000000298547,
+      "calls": 4,
+      "statuses": [
+        "completed",
+        "completed",
+        "completed",
+        "completed"
+      ],
+      "initial": null,
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "delay",
+      "width": 4,
+      "trial": 6,
+      "ms": 31.219899999996414,
+      "spawn_ms": 0.21140000012564997,
+      "first_ms": 0.5075999999917258,
+      "calls": 4,
+      "statuses": [
+        "completed",
+        "completed",
+        "completed",
+        "completed"
+      ],
+      "initial": null,
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "read",
+      "width": 1,
+      "trial": 7,
+      "ms": 2.650800000083109,
+      "spawn_ms": 0.09210000007442432,
+      "first_ms": 0.30839999999443535,
+      "calls": 2,
+      "statuses": [
+        "completed"
+      ],
+      "initial": null,
+      "tools": [
+        [
+          "read_file",
+          0
+        ]
+      ],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "recover",
+      "width": 1,
+      "trial": 7,
+      "ms": 4.5459000000391825,
+      "spawn_ms": 0.07909999999355932,
+      "first_ms": 0.3120000001217704,
+      "calls": 3,
+      "statuses": [
+        "completed"
+      ],
+      "initial": null,
+      "tools": [
+        [
+          "read_file",
+          1
+        ],
+        [
+          "read_file",
+          0
+        ]
+      ],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "retry",
+      "width": 1,
+      "trial": 7,
+      "ms": 0.8480999999846972,
+      "spawn_ms": 0.08419999994657701,
+      "first_ms": 0.34370000003036694,
+      "calls": 2,
+      "statuses": [
+        "completed"
+      ],
+      "initial": "failed",
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "delay",
+      "width": 4,
+      "trial": 7,
+      "ms": 38.095600000133345,
+      "spawn_ms": 0.17440000010537915,
+      "first_ms": 0.40620000004309986,
+      "calls": 4,
+      "statuses": [
+        "completed",
+        "completed",
+        "completed",
+        "completed"
+      ],
+      "initial": null,
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "delay",
+      "width": 1,
+      "trial": 7,
+      "ms": 123.48019999990356,
+      "spawn_ms": 0.1843999998527579,
+      "first_ms": 0.4057999999531603,
+      "calls": 4,
+      "statuses": [
+        "completed",
+        "completed",
+        "completed",
+        "completed"
+      ],
+      "initial": null,
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "read",
+      "width": 1,
+      "trial": 8,
+      "ms": 4.4460999999955675,
+      "spawn_ms": 0.15060000009725627,
+      "first_ms": 0.8046000000376807,
+      "calls": 2,
+      "statuses": [
+        "completed"
+      ],
+      "initial": null,
+      "tools": [
+        [
+          "read_file",
+          0
+        ]
+      ],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "recover",
+      "width": 1,
+      "trial": 8,
+      "ms": 4.1181999999935215,
+      "spawn_ms": 0.07129999994504033,
+      "first_ms": 0.28459999998631247,
+      "calls": 3,
+      "statuses": [
+        "completed"
+      ],
+      "initial": null,
+      "tools": [
+        [
+          "read_file",
+          1
+        ],
+        [
+          "read_file",
+          0
+        ]
+      ],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "retry",
+      "width": 1,
+      "trial": 8,
+      "ms": 0.930400000015652,
+      "spawn_ms": 0.0747999999930471,
+      "first_ms": 0.2899999999499414,
+      "calls": 2,
+      "statuses": [
+        "completed"
+      ],
+      "initial": "failed",
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "delay",
+      "width": 1,
+      "trial": 8,
+      "ms": 128.61369999995986,
+      "spawn_ms": 0.17749999983607267,
+      "first_ms": 0.408299999890005,
+      "calls": 4,
+      "statuses": [
+        "completed",
+        "completed",
+        "completed",
+        "completed"
+      ],
+      "initial": null,
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "delay",
+      "width": 4,
+      "trial": 8,
+      "ms": 31.913699999904566,
+      "spawn_ms": 0.19259999999121646,
+      "first_ms": 0.41020000003300083,
+      "calls": 4,
+      "statuses": [
+        "completed",
+        "completed",
+        "completed",
+        "completed"
+      ],
+      "initial": null,
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "read",
+      "width": 1,
+      "trial": 9,
+      "ms": 2.4743999999827793,
+      "spawn_ms": 0.07679999998799758,
+      "first_ms": 0.3019000000676897,
+      "calls": 2,
+      "statuses": [
+        "completed"
+      ],
+      "initial": null,
+      "tools": [
+        [
+          "read_file",
+          0
+        ]
+      ],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "recover",
+      "width": 1,
+      "trial": 9,
+      "ms": 4.302200000211087,
+      "spawn_ms": 0.07100000016180275,
+      "first_ms": 0.3118000001904875,
+      "calls": 3,
+      "statuses": [
+        "completed"
+      ],
+      "initial": null,
+      "tools": [
+        [
+          "read_file",
+          1
+        ],
+        [
+          "read_file",
+          0
+        ]
+      ],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "retry",
+      "width": 1,
+      "trial": 9,
+      "ms": 0.7051999998566316,
+      "spawn_ms": 0.07239999990815704,
+      "first_ms": 0.28150000002824527,
+      "calls": 2,
+      "statuses": [
+        "completed"
+      ],
+      "initial": "failed",
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "delay",
+      "width": 4,
+      "trial": 9,
+      "ms": 38.76119999995353,
+      "spawn_ms": 0.1554000000396627,
+      "first_ms": 0.3377999998974701,
+      "calls": 4,
+      "statuses": [
+        "completed",
+        "completed",
+        "completed",
+        "completed"
+      ],
+      "initial": null,
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "delay",
+      "width": 1,
+      "trial": 9,
+      "ms": 123.00540000001092,
+      "spawn_ms": 0.33439999992879166,
+      "first_ms": 0.6382999999914318,
+      "calls": 4,
+      "statuses": [
+        "completed",
+        "completed",
+        "completed",
+        "completed"
+      ],
+      "initial": null,
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "read",
+      "width": 1,
+      "trial": 10,
+      "ms": 3.701999999975669,
+      "spawn_ms": 0.10869999982787704,
+      "first_ms": 0.46269999984360766,
+      "calls": 2,
+      "statuses": [
+        "completed"
+      ],
+      "initial": null,
+      "tools": [
+        [
+          "read_file",
+          0
+        ]
+      ],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "recover",
+      "width": 1,
+      "trial": 10,
+      "ms": 4.106999999976324,
+      "spawn_ms": 0.12560000004668836,
+      "first_ms": 0.44449999995777034,
+      "calls": 3,
+      "statuses": [
+        "completed"
+      ],
+      "initial": null,
+      "tools": [
+        [
+          "read_file",
+          1
+        ],
+        [
+          "read_file",
+          0
+        ]
+      ],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "retry",
+      "width": 1,
+      "trial": 10,
+      "ms": 0.6845000000339496,
+      "spawn_ms": 0.07290000007742492,
+      "first_ms": 0.2807000000757398,
+      "calls": 2,
+      "statuses": [
+        "completed"
+      ],
+      "initial": "failed",
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "delay",
+      "width": 1,
+      "trial": 10,
+      "ms": 130.6442000000061,
+      "spawn_ms": 0.16789999995125982,
+      "first_ms": 0.40890000013860117,
+      "calls": 4,
+      "statuses": [
+        "completed",
+        "completed",
+        "completed",
+        "completed"
+      ],
+      "initial": null,
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "delay",
+      "width": 4,
+      "trial": 10,
+      "ms": 30.764300000100775,
+      "spawn_ms": 0.5254000000149972,
+      "first_ms": 0.7630000000062864,
+      "calls": 4,
+      "statuses": [
+        "completed",
+        "completed",
+        "completed",
+        "completed"
+      ],
+      "initial": null,
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "read",
+      "width": 1,
+      "trial": 11,
+      "ms": 2.2978000001785404,
+      "spawn_ms": 0.0747999999930471,
+      "first_ms": 0.2860000001874141,
+      "calls": 2,
+      "statuses": [
+        "completed"
+      ],
+      "initial": null,
+      "tools": [
+        [
+          "read_file",
+          0
+        ]
+      ],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "recover",
+      "width": 1,
+      "trial": 11,
+      "ms": 4.1286000000582135,
+      "spawn_ms": 0.071300000172414,
+      "first_ms": 0.36310000018602295,
+      "calls": 3,
+      "statuses": [
+        "completed"
+      ],
+      "initial": null,
+      "tools": [
+        [
+          "read_file",
+          1
+        ],
+        [
+          "read_file",
+          0
+        ]
+      ],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "retry",
+      "width": 1,
+      "trial": 11,
+      "ms": 0.8107000001018605,
+      "spawn_ms": 0.13340000009520736,
+      "first_ms": 0.3752000000076805,
+      "calls": 2,
+      "statuses": [
+        "completed"
+      ],
+      "initial": "failed",
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "delay",
+      "width": 4,
+      "trial": 11,
+      "ms": 39.45379999981924,
+      "spawn_ms": 0.16089999985524628,
+      "first_ms": 0.343399999792382,
+      "calls": 4,
+      "statuses": [
+        "completed",
+        "completed",
+        "completed",
+        "completed"
+      ],
+      "initial": null,
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "delay",
+      "width": 1,
+      "trial": 11,
+      "ms": 123.0531000001065,
+      "spawn_ms": 0.18169999998463027,
+      "first_ms": 0.3965999999309133,
+      "calls": 4,
+      "statuses": [
+        "completed",
+        "completed",
+        "completed",
+        "completed"
+      ],
+      "initial": null,
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "read",
+      "width": 1,
+      "trial": 12,
+      "ms": 3.0130000000099244,
+      "spawn_ms": 0.1563999999234511,
+      "first_ms": 0.5962000000181433,
+      "calls": 2,
+      "statuses": [
+        "completed"
+      ],
+      "initial": null,
+      "tools": [
+        [
+          "read_file",
+          0
+        ]
+      ],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "recover",
+      "width": 1,
+      "trial": 12,
+      "ms": 5.632099999957063,
+      "spawn_ms": 0.07630000004610338,
+      "first_ms": 0.2894000001560926,
+      "calls": 3,
+      "statuses": [
+        "completed"
+      ],
+      "initial": null,
+      "tools": [
+        [
+          "read_file",
+          1
+        ],
+        [
+          "read_file",
+          0
+        ]
+      ],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "retry",
+      "width": 1,
+      "trial": 12,
+      "ms": 1.4755000001969165,
+      "spawn_ms": 0.143900000011854,
+      "first_ms": 0.5816000000322674,
+      "calls": 2,
+      "statuses": [
+        "completed"
+      ],
+      "initial": "failed",
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "delay",
+      "width": 1,
+      "trial": 12,
+      "ms": 128.384399999959,
+      "spawn_ms": 0.3440000000409782,
+      "first_ms": 0.8339000000887609,
+      "calls": 4,
+      "statuses": [
+        "completed",
+        "completed",
+        "completed",
+        "completed"
+      ],
+      "initial": null,
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "delay",
+      "width": 4,
+      "trial": 12,
+      "ms": 31.494699999939257,
+      "spawn_ms": 0.18099999988407944,
+      "first_ms": 0.4007000000001426,
+      "calls": 4,
+      "statuses": [
+        "completed",
+        "completed",
+        "completed",
+        "completed"
+      ],
+      "initial": null,
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "read",
+      "width": 1,
+      "trial": 13,
+      "ms": 2.884799999947063,
+      "spawn_ms": 0.09369999997943523,
+      "first_ms": 0.32239999995908875,
+      "calls": 2,
+      "statuses": [
+        "completed"
+      ],
+      "initial": null,
+      "tools": [
+        [
+          "read_file",
+          0
+        ]
+      ],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "recover",
+      "width": 1,
+      "trial": 13,
+      "ms": 4.437399999915215,
+      "spawn_ms": 0.07249999998748535,
+      "first_ms": 0.35619999994196405,
+      "calls": 3,
+      "statuses": [
+        "completed"
+      ],
+      "initial": null,
+      "tools": [
+        [
+          "read_file",
+          1
+        ],
+        [
+          "read_file",
+          0
+        ]
+      ],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "retry",
+      "width": 1,
+      "trial": 13,
+      "ms": 0.7183999998687796,
+      "spawn_ms": 0.07279999999809661,
+      "first_ms": 0.2842999999757012,
+      "calls": 2,
+      "statuses": [
+        "completed"
+      ],
+      "initial": "failed",
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "delay",
+      "width": 4,
+      "trial": 13,
+      "ms": 36.72610000012355,
+      "spawn_ms": 0.15630000007149647,
+      "first_ms": 0.33340000004500325,
+      "calls": 4,
+      "statuses": [
+        "completed",
+        "completed",
+        "completed",
+        "completed"
+      ],
+      "initial": null,
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "delay",
+      "width": 1,
+      "trial": 13,
+      "ms": 122.19600000003084,
+      "spawn_ms": 0.18590000013318786,
+      "first_ms": 0.4155999999966298,
+      "calls": 4,
+      "statuses": [
+        "completed",
+        "completed",
+        "completed",
+        "completed"
+      ],
+      "initial": null,
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "read",
+      "width": 1,
+      "trial": 14,
+      "ms": 3.5811999998713873,
+      "spawn_ms": 0.1344999998309504,
+      "first_ms": 0.5050999998275074,
+      "calls": 2,
+      "statuses": [
+        "completed"
+      ],
+      "initial": null,
+      "tools": [
+        [
+          "read_file",
+          0
+        ]
+      ],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "recover",
+      "width": 1,
+      "trial": 14,
+      "ms": 4.179200000180572,
+      "spawn_ms": 0.07600000003549212,
+      "first_ms": 0.30600000013691897,
+      "calls": 3,
+      "statuses": [
+        "completed"
+      ],
+      "initial": null,
+      "tools": [
+        [
+          "read_file",
+          1
+        ],
+        [
+          "read_file",
+          0
+        ]
+      ],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "retry",
+      "width": 1,
+      "trial": 14,
+      "ms": 0.7964999999785505,
+      "spawn_ms": 0.07619999996677507,
+      "first_ms": 0.296800000114672,
+      "calls": 2,
+      "statuses": [
+        "completed"
+      ],
+      "initial": "failed",
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "delay",
+      "width": 1,
+      "trial": 14,
+      "ms": 132.52140000008694,
+      "spawn_ms": 0.25120000009337673,
+      "first_ms": 0.5376000001433567,
+      "calls": 4,
+      "statuses": [
+        "completed",
+        "completed",
+        "completed",
+        "completed"
+      ],
+      "initial": null,
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "delay",
+      "width": 4,
+      "trial": 14,
+      "ms": 32.223400000020774,
+      "spawn_ms": 0.25120000009337673,
+      "first_ms": 0.5926000001181819,
+      "calls": 4,
+      "statuses": [
+        "completed",
+        "completed",
+        "completed",
+        "completed"
+      ],
+      "initial": null,
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "read",
+      "width": 1,
+      "trial": 15,
+      "ms": 2.859600000192586,
+      "spawn_ms": 0.08400000001529406,
+      "first_ms": 0.3103000001374312,
+      "calls": 2,
+      "statuses": [
+        "completed"
+      ],
+      "initial": null,
+      "tools": [
+        [
+          "read_file",
+          0
+        ]
+      ],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "recover",
+      "width": 1,
+      "trial": 15,
+      "ms": 4.121500000110245,
+      "spawn_ms": 0.07350000009864743,
+      "first_ms": 0.3269000001182576,
+      "calls": 3,
+      "statuses": [
+        "completed"
+      ],
+      "initial": null,
+      "tools": [
+        [
+          "read_file",
+          1
+        ],
+        [
+          "read_file",
+          0
+        ]
+      ],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "retry",
+      "width": 1,
+      "trial": 15,
+      "ms": 0.7336000001032517,
+      "spawn_ms": 0.07649999997738632,
+      "first_ms": 0.28909999991810764,
+      "calls": 2,
+      "statuses": [
+        "completed"
+      ],
+      "initial": "failed",
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "delay",
+      "width": 4,
+      "trial": 15,
+      "ms": 39.63589999989381,
+      "spawn_ms": 0.1734999998461717,
+      "first_ms": 0.38359999985004833,
+      "calls": 4,
+      "statuses": [
+        "completed",
+        "completed",
+        "completed",
+        "completed"
+      ],
+      "initial": null,
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "delay",
+      "width": 1,
+      "trial": 15,
+      "ms": 124.08879999998135,
+      "spawn_ms": 0.25740000000951113,
+      "first_ms": 0.6386000000020431,
+      "calls": 4,
+      "statuses": [
+        "completed",
+        "completed",
+        "completed",
+        "completed"
+      ],
+      "initial": null,
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "read",
+      "width": 1,
+      "trial": 16,
+      "ms": 2.6069999998981075,
+      "spawn_ms": 0.07619999996677507,
+      "first_ms": 0.29469999981301953,
+      "calls": 2,
+      "statuses": [
+        "completed"
+      ],
+      "initial": null,
+      "tools": [
+        [
+          "read_file",
+          0
+        ]
+      ],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "recover",
+      "width": 1,
+      "trial": 16,
+      "ms": 3.7621999999828404,
+      "spawn_ms": 0.07830000004105386,
+      "first_ms": 0.29689999996662664,
+      "calls": 3,
+      "statuses": [
+        "completed"
+      ],
+      "initial": null,
+      "tools": [
+        [
+          "read_file",
+          1
+        ],
+        [
+          "read_file",
+          0
+        ]
+      ],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "retry",
+      "width": 1,
+      "trial": 16,
+      "ms": 0.7133000001431355,
+      "spawn_ms": 0.07340000001931912,
+      "first_ms": 0.28930000007676426,
+      "calls": 2,
+      "statuses": [
+        "completed"
+      ],
+      "initial": "failed",
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "delay",
+      "width": 1,
+      "trial": 16,
+      "ms": 135.31400000010763,
+      "spawn_ms": 0.15880000000834116,
+      "first_ms": 0.33870000015667756,
+      "calls": 4,
+      "statuses": [
+        "completed",
+        "completed",
+        "completed",
+        "completed"
+      ],
+      "initial": null,
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "delay",
+      "width": 4,
+      "trial": 16,
+      "ms": 32.74839999994583,
+      "spawn_ms": 0.281200000017634,
+      "first_ms": 0.6189999999151041,
+      "calls": 4,
+      "statuses": [
+        "completed",
+        "completed",
+        "completed",
+        "completed"
+      ],
+      "initial": null,
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "read",
+      "width": 1,
+      "trial": 17,
+      "ms": 3.1102000000373664,
+      "spawn_ms": 0.1396999998632964,
+      "first_ms": 0.5555000000185828,
+      "calls": 2,
+      "statuses": [
+        "completed"
+      ],
+      "initial": null,
+      "tools": [
+        [
+          "read_file",
+          0
+        ]
+      ],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "recover",
+      "width": 1,
+      "trial": 17,
+      "ms": 3.0715000000327564,
+      "spawn_ms": 0.07410000011986995,
+      "first_ms": 0.2979000000777887,
+      "calls": 3,
+      "statuses": [
+        "completed"
+      ],
+      "initial": null,
+      "tools": [
+        [
+          "read_file",
+          1
+        ],
+        [
+          "read_file",
+          0
+        ]
+      ],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "retry",
+      "width": 1,
+      "trial": 17,
+      "ms": 0.686899999891466,
+      "spawn_ms": 0.0705999998444895,
+      "first_ms": 0.2824999999120337,
+      "calls": 2,
+      "statuses": [
+        "completed"
+      ],
+      "initial": "failed",
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "delay",
+      "width": 4,
+      "trial": 17,
+      "ms": 33.37989999999991,
+      "spawn_ms": 0.16809999988254276,
+      "first_ms": 0.34369999980299326,
+      "calls": 4,
+      "statuses": [
+        "completed",
+        "completed",
+        "completed",
+        "completed"
+      ],
+      "initial": null,
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "delay",
+      "width": 1,
+      "trial": 17,
+      "ms": 126.53969999996661,
+      "spawn_ms": 0.2624000001105742,
+      "first_ms": 0.5940000000919099,
+      "calls": 4,
+      "statuses": [
+        "completed",
+        "completed",
+        "completed",
+        "completed"
+      ],
+      "initial": null,
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "read",
+      "width": 1,
+      "trial": 18,
+      "ms": 2.7005000001736335,
+      "spawn_ms": 0.08000000002539309,
+      "first_ms": 0.3217000000859116,
+      "calls": 2,
+      "statuses": [
+        "completed"
+      ],
+      "initial": null,
+      "tools": [
+        [
+          "read_file",
+          0
+        ]
+      ],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "recover",
+      "width": 1,
+      "trial": 18,
+      "ms": 3.256299999975454,
+      "spawn_ms": 0.07230000005620241,
+      "first_ms": 0.2833000000919128,
+      "calls": 3,
+      "statuses": [
+        "completed"
+      ],
+      "initial": null,
+      "tools": [
+        [
+          "read_file",
+          1
+        ],
+        [
+          "read_file",
+          0
+        ]
+      ],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "retry",
+      "width": 1,
+      "trial": 18,
+      "ms": 0.6898999999975786,
+      "spawn_ms": 0.0705999998444895,
+      "first_ms": 0.281200000017634,
+      "calls": 2,
+      "statuses": [
+        "completed"
+      ],
+      "initial": "failed",
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "delay",
+      "width": 1,
+      "trial": 18,
+      "ms": 137.1120000001156,
+      "spawn_ms": 0.16970000001492735,
+      "first_ms": 0.3457000000253174,
+      "calls": 4,
+      "statuses": [
+        "completed",
+        "completed",
+        "completed",
+        "completed"
+      ],
+      "initial": null,
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "delay",
+      "width": 4,
+      "trial": 18,
+      "ms": 33.12670000013895,
+      "spawn_ms": 0.3805000001193548,
+      "first_ms": 0.8434000001216191,
+      "calls": 4,
+      "statuses": [
+        "completed",
+        "completed",
+        "completed",
+        "completed"
+      ],
+      "initial": null,
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "read",
+      "width": 1,
+      "trial": 19,
+      "ms": 5.0708000001122855,
+      "spawn_ms": 0.18520000003263704,
+      "first_ms": 0.6935999999768683,
+      "calls": 2,
+      "statuses": [
+        "completed"
+      ],
+      "initial": null,
+      "tools": [
+        [
+          "read_file",
+          0
+        ]
+      ],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "recover",
+      "width": 1,
+      "trial": 19,
+      "ms": 7.791499999939333,
+      "spawn_ms": 0.17679999996289553,
+      "first_ms": 0.7258999999066873,
+      "calls": 3,
+      "statuses": [
+        "completed"
+      ],
+      "initial": null,
+      "tools": [
+        [
+          "read_file",
+          1
+        ],
+        [
+          "read_file",
+          0
+        ]
+      ],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "retry",
+      "width": 1,
+      "trial": 19,
+      "ms": 1.6937999998845044,
+      "spawn_ms": 0.17640000010032963,
+      "first_ms": 0.8433999998942454,
+      "calls": 2,
+      "statuses": [
+        "completed"
+      ],
+      "initial": "failed",
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "delay",
+      "width": 4,
+      "trial": 19,
+      "ms": 32.297100000050705,
+      "spawn_ms": 0.1803000000109023,
+      "first_ms": 0.37350000002334127,
+      "calls": 4,
+      "statuses": [
+        "completed",
+        "completed",
+        "completed",
+        "completed"
+      ],
+      "initial": null,
+      "tools": [],
+      "ok": true,
+      "errors": []
+    },
+    {
+      "mode": "delay",
+      "width": 1,
+      "trial": 19,
+      "ms": 127.63629999994919,
+      "spawn_ms": 0.40820000003805035,
+      "first_ms": 0.8566999999857217,
+      "calls": 4,
+      "statuses": [
+        "completed",
+        "completed",
+        "completed",
+        "completed"
+      ],
+      "initial": null,
+      "tools": [],
+      "ok": true,
+      "errors": []
+    }
+  ],
+  "race": {
+    "second_status": "stopped",
+    "second_cancelled": true,
+    "third_buffer": [],
+    "first_still_closing": true
+  }
+}

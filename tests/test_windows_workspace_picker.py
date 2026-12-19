@@ -11,6 +11,21 @@ from routes import workspace_routes as routes
 from scripts import windows_workspace_picker as helper
 
 
+@pytest.mark.parametrize("host,configured", [("remote.example", True), ("localhost", False)])
+def test_unsupported_docker_picker_falls_back_to_browser(tmp_path, monkeypatch, host, configured):
+    monkeypatch.setenv("ZEPHYRUS_AGENT_SOCKET", "/run/agent/exec.sock")
+    monkeypatch.delenv("ZEPHYRUS_PICKER_DIR", raising=False)
+    if configured:
+        monkeypatch.setenv("ZEPHYRUS_PICKER_DIR", str(tmp_path))
+        (tmp_path / "ready").touch()
+    monkeypatch.setattr(routes, "owner_is_admin_or_single_user", lambda _: True)
+    pick = next(r.endpoint for r in routes.setup_workspace_routes().routes if r.name == "pick")
+    request = Request({"type": "http", "scheme": "http", "path": "/api/workspace/pick",
+                       "headers": [(b"host", host.encode()), (b"origin", f"http://{host}".encode())]})
+    assert pick(request, {}) == {"native": False}
+    assert not (tmp_path / "request.json").exists()
+
+
 def test_picker_only_passes_ticket_to_host(tmp_path, monkeypatch):
     monkeypatch.setenv("ZEPHYRUS_AGENT_SOCKET", "/run/agent/exec.sock")
     monkeypatch.setenv("ZEPHYRUS_PICKER_DIR", str(tmp_path))
@@ -22,7 +37,7 @@ def test_picker_only_passes_ticket_to_host(tmp_path, monkeypatch):
                        "client": ("172.18.0.1", 1000), "headers": [
                            (b"host", b"localhost:7000"), (b"origin", b"http://localhost:7000")]})
     pick = endpoints["pick"]
-    assert pick(request, {}) == {"native": False}
+    assert pick(request, {}) == {"native": False, "picker_offline": True}
     (tmp_path / "ready").touch()
     ticket = pick(request, {"path": "D:/untrusted"})["ticket"]
     assert json.loads((tmp_path / "request.json").read_text()) == {"ticket": ticket}

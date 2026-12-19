@@ -8,7 +8,7 @@ import hashlib
 import threading
 import re
 import os
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
 from fastapi import HTTPException
 from typing import Optional, Dict, List, Tuple, Callable
 from src.model_context import get_context_length, is_local_endpoint
@@ -933,6 +933,19 @@ def _extract_usage(provider: str, data: dict) -> Dict[str, int]:
     }
 
 
+def _reserve_nonstream(messages, max_tokens):
+    from src.turn_budget import current_budget
+
+    budget = current_budget.get()
+    if budget is None:
+        return None
+    # Never cache a shortened result under the original request's cache key.
+    reservation = budget.reserve(messages, None, max_tokens, require_full=True)
+    if reservation is None:
+        raise HTTPException(429, "Shared turn token budget exhausted")
+    return reservation
+
+
 def llm_call(url: str, model: str, messages: List[Dict], temperature: float = LLMConfig.DEFAULT_TEMPERATURE,
              max_tokens: int = LLMConfig.DEFAULT_MAX_TOKENS, headers: Optional[Dict] = None, 
              timeout: int = LLMConfig.DEFAULT_TIMEOUT, prompt_type: Optional[str] = None) -> str:
@@ -948,20 +961,27 @@ def llm_call(url: str, model: str, messages: List[Dict], temperature: float = LL
     provider, target_url, h, payload = _build_nonstream_request(
         url, model, messages_copy, temperature, max_tokens, headers,
     )
+    reservation = _reserve_nonstream(messages_copy, max_tokens)
     try:
-        note_model_activity(target_url, model)
-        r = httpx_post_kimi_aware(target_url, h, json=payload, timeout=timeout)
-    except Exception as e:
-        raise HTTPException(502, f"POST {target_url} failed: {e}")
-    if not r.is_success:
-        raise HTTPException(502, f"Upstream {target_url} -> {r.status_code}: {r.text}")
-    data = r.json()
-    try:
-        response = _parse_provider_response(provider, data)
-        _set_cached_response(cache_key, response)
-        return response
-    except Exception:
-        raise HTTPException(502, f"Unexpected schema from {target_url}: {str(data)[:400]}")
+        try:
+            note_model_activity(target_url, model)
+            r = httpx_post_kimi_aware(target_url, h, json=payload, timeout=timeout)
+        except Exception as e:
+            raise HTTPException(502, f"POST {target_url} failed: {e}")
+        if not r.is_success:
+            raise HTTPException(502, f"Upstream {target_url} -> {r.status_code}: {r.text}")
+        data = r.json()
+        try:
+            response = _parse_provider_response(provider, data)
+            if reservation:
+                reservation.nonstream_result(_extract_usage(provider, data), response)
+            _set_cached_response(cache_key, response)
+            return response
+        except Exception:
+            raise HTTPException(502, f"Unexpected schema from {target_url}: {str(data)[:400]}")
+    finally:
+        if reservation:
+            reservation.settle()
 
 
 def _dedupe_candidates(candidates):
@@ -1124,9 +1144,11 @@ async def llm_call_async(
     attempt = 0
     while attempt < max_retries:
         attempt += 1
+        reservation = None
         start = time.time()
         try:
             async with _local_model_slot(target_url, model, workload):
+                reservation = _reserve_nonstream(messages_copy, max_tokens)
                 note_model_activity(target_url, model)
                 client = _get_http_client()
                 r = await httpx_post_kimi_aware_async(client, target_url, h, json=payload, timeout=call_timeout)
@@ -1147,6 +1169,8 @@ async def llm_call_async(
             try:
                 response = _parse_provider_response(provider, data)
                 _usage = _extract_usage(provider, data)
+                if reservation:
+                    reservation.nonstream_result(_usage, response)
                 if usage_callback and any(_usage.values()):
                     try:
                         usage_callback(_usage)
@@ -1170,6 +1194,10 @@ async def llm_call_async(
             if attempt >= max_retries:
                 raise HTTPException(502, f"POST {target_url} failed after {max_retries} attempts: {e}")
             await asyncio.sleep(LLMConfig.RETRY_DELAY)
+        finally:
+            if reservation:
+                reservation.settle()
+
 
 def _stream_target_url(url: str) -> str:
     provider = _detect_provider(url)
@@ -1188,23 +1216,37 @@ async def stream_llm(url: str, model: str, messages: List[Dict], temperature: fl
                      tools: Optional[List[Dict]] = None, session_id: Optional[str] = None,
                      tool_choice_none: bool = False, workload: str = "foreground",
                      disable_thinking: bool = False):
+    from src.turn_budget import current_budget
+
     target_url = _stream_target_url(url)
     async with _local_model_slot(target_url, model, workload):
-        async for chunk in _stream_llm_inner(
-            url,
-            model,
-            messages,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            headers=headers,
-            timeout=timeout,
-            prompt_type=prompt_type,
-            tools=tools,
-            session_id=session_id,
-            tool_choice_none=tool_choice_none,
-            disable_thinking=disable_thinking,
-        ):
-            yield chunk
+        budget = current_budget.get()
+        reservation = None
+        if budget is not None:
+            reservation = budget.reserve(messages, tools, max_tokens)
+            if reservation is None:
+                yield 'event: error\ndata: {"error":"Shared turn token budget exhausted","status":429,"code":"turn_budget"}\n\n'
+                return
+            # Reserving all available capacity for an uncapped request is
+            # internal accounting. Preserve the provider's default limit.
+            if max_tokens and max_tokens > 0:
+                max_tokens = reservation.output
+        try:
+            async with aclosing(_stream_llm_inner(
+                url, model, messages, temperature=temperature, max_tokens=max_tokens,
+                headers=headers, timeout=timeout, prompt_type=prompt_type, tools=tools,
+                session_id=session_id, tool_choice_none=tool_choice_none,
+                disable_thinking=disable_thinking,
+            )) as response:
+                async for chunk in response:
+                    if reservation is not None:
+                        reservation.observe(chunk)
+                        if chunk.startswith("data: [DONE]"):
+                            reservation.settle()
+                    yield chunk
+        finally:
+            if reservation is not None:
+                reservation.settle()
 
 
 async def _stream_chatgpt_subscription(
@@ -1859,48 +1901,54 @@ async def stream_llm_with_fallback(candidates, messages, **kwargs):
         is_last = (i == len(cands) - 1)
         emitted = False
         retried = False
-        async for chunk in stream_llm(url, model, messages, headers=headers, **kwargs):
-            if chunk.startswith("event: error"):
-                if not emitted and not is_last:
-                    # Pre-content failure with fallbacks left — swallow and
-                    # move to the next candidate.
-                    last_error = chunk
-                    retried = True
-                    if i == 0:
-                        logger.warning(f"[fallback] primary {model} failed before output; trying fallback")
-                    else:
-                        logger.warning(f"[fallback] candidate {model} failed; trying next")
-                    break
-                yield chunk
-                continue
-            # Any data chunk other than the terminal [DONE] means real output.
-            if chunk.startswith("data: ") and not chunk.startswith("data: [DONE]"):
-                try:
-                    event_data = json.loads(chunk[6:])
-                except Exception:
-                    event_data = {}
-                # Metadata does not commit a candidate. A gateway can send
-                # usage/model information before failing without any output.
-                # Keep fallback available until text or tool data is emitted.
-                if not (event_data.get("delta")
-                        or event_data.get("type") in ("tool_calls", "tool_call_delta")):
+        # A pre-content break must release the model slot and token reservation
+        # before the next candidate attempts admission.
+        async with aclosing(stream_llm(url, model, messages, headers=headers, **kwargs)) as stream:
+            async for chunk in stream:
+                if chunk.startswith("event: error"):
+                    if '"code":"turn_budget"' in chunk:
+                        yield chunk
+                        return
+                    if not emitted and not is_last:
+                        # Pre-content failure with fallbacks left — swallow and
+                        # move to the next candidate.
+                        last_error = chunk
+                        retried = True
+                        if i == 0:
+                            logger.warning(f"[fallback] primary {model} failed before output; trying fallback")
+                        else:
+                            logger.warning(f"[fallback] candidate {model} failed; trying next")
+                        break
                     yield chunk
                     continue
-                # First real output from a NON-primary candidate: tell the client
-                # the selected model failed and another answered. Without this the
-                # fallback is invisible — a misconfigured provider looks like it
-                # works because the reply is shown under the originally selected
-                # model's name (e.g. a Bedrock/Claude endpoint that 400s every
-                # request but appears fine because another model silently answered).
-                if not emitted and i > 0:
-                    yield ('data: ' + json.dumps({
-                        "type": "fallback",
-                        "selected_model": primary_model,
-                        "answered_by": model,
-                        "reason": _summarize_stream_error(last_error),
-                    }) + '\n\n')
-                emitted = True
-            yield chunk
+                # Any data chunk other than the terminal [DONE] means real output.
+                if chunk.startswith("data: ") and not chunk.startswith("data: [DONE]"):
+                    try:
+                        event_data = json.loads(chunk[6:])
+                    except Exception:
+                        event_data = {}
+                    # Metadata does not commit a candidate. A gateway can send
+                    # usage/model information before failing without any output.
+                    # Keep fallback available until text or tool data is emitted.
+                    if not (event_data.get("delta")
+                            or event_data.get("type") in ("tool_calls", "tool_call_delta")):
+                        yield chunk
+                        continue
+                    # First real output from a NON-primary candidate: tell the client
+                    # the selected model failed and another answered. Without this the
+                    # fallback is invisible — a misconfigured provider looks like it
+                    # works because the reply is shown under the originally selected
+                    # model's name (e.g. a Bedrock/Claude endpoint that 400s every
+                    # request but appears fine because another model silently answered).
+                    if not emitted and i > 0:
+                        yield ('data: ' + json.dumps({
+                            "type": "fallback",
+                            "selected_model": primary_model,
+                            "answered_by": model,
+                            "reason": _summarize_stream_error(last_error),
+                        }) + '\n\n')
+                    emitted = True
+                yield chunk
         if not retried:
             return  # candidate finished (success, or terminal error already sent)
     # Every candidate failed pre-content — surface the last error.

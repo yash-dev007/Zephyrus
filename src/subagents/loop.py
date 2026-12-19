@@ -14,6 +14,7 @@ import hashlib
 import json
 import logging
 import re
+import time
 from typing import Any, Awaitable, Callable, List, Optional, Tuple
 
 from src.agent.tool_runner import _append_tool_results, _resolve_tool_blocks
@@ -220,9 +221,12 @@ async def _collect_model(
             max_tokens=max_tokens,
             tools=tools or None,
             session_id=None,
-            # A reasoning model can burn the whole output budget on a planning
-            # loop and never answer. Subagents need the answer, not the monologue.
-            disable_thinking=True,
+            # Keep initial tool selection and small replies inexpensive. Once
+            # evidence arrives, allow provider-default reasoning for synthesis
+            # when the remaining output budget can accommodate it.
+            disable_thinking=not (
+                max_tokens >= 2048 and any(m.get("role") == "tool" for m in messages)
+            ),
         ):
             if chunk.startswith("event: error"):
                 # Surface the provider's reason instead of a bare "stream
@@ -398,6 +402,17 @@ async def run_subagent(
     policy = _policy_for(record, parent.tool_policy)
     schemas = _tool_schemas(record.allowed_tools, policy)
     messages = _build_messages(record, profile, workspace_alias)
+    if record.retries and record.read_only and record.tool_calls:
+        evidence = [
+            call for call in record.tool_calls[-4:]
+            if call.get("tool") == "read_file" and call.get("exit_code") == 0
+            and "read_file" in record.allowed_tools and not policy.blocks("read_file")
+        ]
+        if evidence:
+            messages.insert(-1, untrusted_context_message(
+                "Read observations from interrupted work. Verify stale facts before use",
+                json.dumps(evidence, ensure_ascii=False)[:6000],
+            ))
     budget = max(1, int(record.max_tokens))
     budget_exhausted = False
 
@@ -440,46 +455,56 @@ async def run_subagent(
                 budget_exhausted = True
                 break
             output_tokens = min(_MAX_OUTPUT_TOKENS, available)
-            # Charge the known input cost up front; charge the output only
-            # once the response arrives so small budgets are not exhausted by
-            # reserving the full 8k output window before the call.
+            output_tokens = manager.reserve_global_tokens(input_estimate, output_tokens)
             record.token_units += input_estimate
             record.rounds_used = round_num
-            if manager.global_budget_exhausted():
-                raise SubagentError("global token budget exhausted")
-            manager.charge_global_tokens(input_estimate)
 
-            text, native_calls, usage = await _collect_model(
-                parent,
-                messages,
-                tools=schemas,
-                max_tokens=max(1, int(output_tokens)),
-                timeout=record.remaining_seconds(),
-                model=record.model,
-            )
-            record.add_usage(usage)
-            record.cost_usd = round(record.cost_usd + _estimate_cost(usage), 6)
-            actual = 0
-            if usage:
-                actual = (
-                    int(usage.get("input_tokens", 0) or 0)
-                    + int(usage.get("output_tokens", 0) or 0)
+            record.model_calls += 1
+            model_start = time.perf_counter()
+            try:
+                text, native_calls, usage = await _collect_model(
+                    parent,
+                    messages,
+                    tools=schemas,
+                    max_tokens=max(1, int(output_tokens)),
+                    timeout=record.remaining_seconds(),
+                    model=record.model,
                 )
-            if actual > 0:
-                delta = actual - input_estimate
-                record.token_units = max(
-                    0, record.token_units - input_estimate,
-                ) + actual
-                if delta:
-                    manager.charge_global_tokens(delta)
-            else:
-                response_estimate = estimate_tokens([{
+            except (Exception, asyncio.CancelledError):
+                record.model_failures += 1
+                record.estimated_tokens += input_estimate
+                raise
+            finally:
+                manager.release_global_output(output_tokens)
+                record.model_wait_ms += (time.perf_counter() - model_start) * 1000
+
+            # Missing usage is common on tool streams. Account for each side
+            # independently so a partial provider report cannot erase the input.
+            usage = usage if isinstance(usage, dict) else {}
+            reported = {}
+            for key, alias in (("input_tokens", "prompt_tokens"), ("output_tokens", "completion_tokens")):
+                value = usage.get(key, usage.get(alias))
+                if type(value) is int and value >= 0:
+                    reported[key] = value
+            if usage.get("model"):
+                reported["model"] = usage["model"]
+            record.add_usage(reported)
+            record.cost_usd = round(record.cost_usd + _estimate_cost(reported), 6)
+            estimated = 0
+            if not reported.get("input_tokens"):
+                estimated += input_estimate
+            if not reported.get("output_tokens") and (text or native_calls):
+                estimated += estimate_tokens([{
                     "role": "assistant",
                     "content": text or "",
                     "tool_calls": native_calls or [],
                 }])
-                record.token_units += response_estimate
-                manager.charge_global_tokens(response_estimate)
+            record.estimated_tokens += estimated
+            charged = reported.get("input_tokens", 0) + reported.get("output_tokens", 0) + estimated
+            delta = charged - input_estimate
+            record.token_units += delta
+            if delta:
+                manager.charge_global_tokens(delta)
 
             blocks, used_native, converted_calls = _resolve_tool_blocks(
                 text,
@@ -490,9 +515,12 @@ async def run_subagent(
             )
             dropped = []
             if native_calls and len(converted_calls) < len(native_calls):
+                # Conversion preserves the original call objects, but a failed
+                # conversion can occur anywhere in the batch.
+                accepted = {id(tc) for tc in converted_calls}
                 dropped = [
                     str(tc.get("name") or "?")
-                    for tc in native_calls[len(converted_calls):]
+                    for tc in native_calls if id(tc) not in accepted
                 ]
             if not blocks:
                 if dropped:
@@ -536,6 +564,9 @@ async def run_subagent(
                     desc = f"{block.tool_type}: budget"
                 else:
                     record.tool_calls_used += 1
+                    if block.tool_type in MUTATING_TOOLS:
+                        record.pending_action = block.tool_type
+                        manager._persist(record)
                     if block.tool_type in MUTATING_TOOLS and not manager.allow_parallel_writes:
                         record.status = AgentStatus.BLOCKED.value
                         await emit(manager.event("subagent_updated", record))
@@ -563,6 +594,8 @@ async def run_subagent(
 
                 output = str(result.get("output") or result.get("error") or result.get("stdout") or "")
                 record.add_tool_call(block.tool_type, getattr(block, "content", ""), output, result.get("exit_code"))
+                record.pending_action = ""
+                manager._persist(record)
                 record.add_log("tool", f"{block.tool_type}: {output[:400]}")
                 await emit(manager.event("subagent_updated", record))
                 formatted = format_tool_result(desc, result)
@@ -572,7 +605,7 @@ async def run_subagent(
             _append_tool_results(
                 messages,
                 text,
-                native_calls,
+                converted_calls,
                 tool_results,
                 tool_result_texts,
                 used_native,

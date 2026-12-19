@@ -1,15 +1,21 @@
 // The workbench is a view of the current transcript, never a second run store.
-export function initWorkbench({ getWorkspace, openWorkspaceBrowser }) {
+export function initWorkbench({ getWorkspace, getWorkspaceLabel, openWorkspaceBrowser }) {
   const root = document.getElementById('chat-container');
   const history = document.getElementById('chat-history');
   if (!root || !history || document.getElementById('workbench-bar')) return;
   const bar = document.createElement('div');
   bar.id = 'workbench-bar';
   bar.className = 'workbench-bar';
-  bar.innerHTML = `<button type="button" class="workbench-workspace" aria-label="Choose workspace"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg><span>Choose workspace</span><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button><span class="workbench-state" role="status">Ready</span><button type="button" class="workbench-activity" aria-haspopup="dialog">Activity <span>0</span></button>`;
+  bar.innerHTML = `<button type="button" class="workbench-workspace" aria-label="Select workspace"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg><span>Select workspace</span><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button><span class="workbench-state" role="status">Ready</span><button type="button" class="workbench-activity" aria-haspopup="dialog">Activity <span>0</span></button>`;
   root.querySelector('.chat-top-bar').after(bar);
   const workspaceButton = bar.querySelector('.workbench-workspace');
-  workspaceButton.addEventListener('click', openWorkspaceBrowser);
+  workspaceButton.addEventListener('click', () => {
+    // Workspaces only apply in Agent mode — switch mode instead of dead-ending.
+    if (document.getElementById('mode-chat-btn')?.classList.contains('active')) {
+      document.getElementById('mode-agent-btn')?.click();
+    }
+    openWorkspaceBrowser();
+  });
   const state = bar.querySelector('.workbench-state');
   const activityButton = bar.querySelector('.workbench-activity');
   const drawer = document.createElement('dialog');
@@ -109,15 +115,19 @@ export function initWorkbench({ getWorkspace, openWorkspaceBrowser }) {
     const showLogoHero = !!path || !!chatMode || researchMode;
     root.classList.toggle('workspace-ready', showLogoHero);
     if (intro) intro.hidden = showLogoHero;
-    workspaceButton.querySelector('span').textContent = path
-      ? path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path : 'Choose workspace';
-    workspaceButton.title = path || 'Choose a project folder for file tools';
-    workspaceButton.disabled = !!chatMode;
+    // '/workspace' (Docker alias) resolves via getWorkspaceLabel to the real
+    // project name or the 'Select workspace' call-to-action — never the
+    // bare word 'workspace'.
+    workspaceButton.querySelector('span').textContent = getWorkspaceLabel
+      ? getWorkspaceLabel(path)
+      : (path ? path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path : 'Select workspace');
+    workspaceButton.title = path || 'Select workspace';
+    workspaceButton.disabled = false;
     const folderButton = document.getElementById('workbench-choose-folder');
     if (folderButton) folderButton.textContent = path ? 'Change project folder' : 'Choose project folder';
     const folderHint = document.querySelector('.workbench-start > span');
     if (folderHint) folderHint.textContent = path ? 'Project selected. Describe your task below.' : 'Give the agent a place to work';
-    if (chatMode) workspaceButton.title = 'Switch to Agent mode to use a workspace';
+    if (chatMode) workspaceButton.title = 'Choose a workspace (switches to Agent mode)';
     const all = nodes();
     const running = all.filter(node => node.dataset.state === 'running' || node.classList.contains('running')).length;
     const errors = all.filter(node => ['failed', 'timed-out'].includes(node.dataset.state) || node.classList.contains('error')).length;

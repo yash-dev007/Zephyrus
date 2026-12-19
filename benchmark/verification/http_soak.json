@@ -1,0 +1,99 @@
+{
+  "seconds": 60.10895279999977,
+  "sessions": 3096,
+  "resumed": 774,
+  "median_ms": 170.91834999996536,
+  "p95_ms": 243.43369999996867,
+  "samples": [
+    {
+      "retained_runs": 50,
+      "buffered_bytes": 8200,
+      "subscribers": 0
+    },
+    {
+      "retained_runs": 60,
+      "buffered_bytes": 9840,
+      "subscribers": 0
+    },
+    {
+      "retained_runs": 48,
+      "buffered_bytes": 7872,
+      "subscribers": 0
+    },
+    {
+      "retained_runs": 54,
+      "buffered_bytes": 8856,
+      "subscribers": 0
+    },
+    {
+      "retained_runs": 55,
+      "buffered_bytes": 9020,
+      "subscribers": 0
+    },
+    {
+      "retained_runs": 59,
+      "buffered_bytes": 9676,
+      "subscribers": 0
+    },
+    {
+      "retained_runs": 59,
+      "buffered_bytes": 9676,
+      "subscribers": 0
+    },
+    {
+      "retained_runs": 50,
+      "buffered_bytes": 8200,
+      "subscribers": 0
+    },
+    {
+      "retained_runs": 60,
+      "buffered_bytes": 9840,
+      "subscribers": 0
+    },
+    {
+      "retained_runs": 58,
+      "buffered_bytes": 9512,
+      "subscribers": 0
+    },
+    {
+      "retained_runs": 60,
+      "buffered_bytes": 9840,
+      "subscribers": 0
+    },
+    {
+      "retained_runs": 60,
+      "buffered_bytes": 9840,
+      "subscribers": 0
+    }
+  ],
+  "final": {
+    "counters": {
+      "started": 3096,
+      "done": 3096,
+      "stopped": 0,
+      "error": 0,
+      "timed_out": 0,
+      "events": 52632,
+      "evicted_events": 0,
+      "replay_gaps": 0
+    },
+    "active": 0,
+    "retained_runs": 0,
+    "subscribers": 0,
+    "buffered_bytes": 0,
+    "buffered_events": 0,
+    "retained_turn_budgets": {
+      "attempts": 0,
+      "denied": 0,
+      "reported": 0,
+      "estimated": 0,
+      "reserved": 0
+    },
+    "limits": {
+      "tokens_per_run": 2000000,
+      "bytes_per_run": 8388608,
+      "events_per_run": 32768,
+      "seconds_per_run": 3600
+    }
+  }
+}

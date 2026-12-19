@@ -284,7 +284,7 @@ def _prepend_user_install_bins_to_path() -> None:
         candidates = [os.path.join(site.USER_BASE, "bin")]
     except Exception:
         candidates = []
-    candidates.append(os.path.expanduser("~/.local/bin"))
+    candidates.append(os.path.join(os.path.expanduser("~"), ".local", "bin"))
 
     parts = (
         os.environ.get("PATH", "").split(os.pathsep) if os.environ.get("PATH") else []

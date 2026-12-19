@@ -1,0 +1,26 @@
+{
+  "elapsed_seconds": 0.5593804000000091,
+  "payload_bytes": 51200005,
+  "fast_readers": 4,
+  "stalled_readers": 16,
+  "counters": {
+    "started": 1,
+    "done": 1,
+    "stopped": 0,
+    "error": 0,
+    "timed_out": 0,
+    "events": 100001,
+    "evicted_events": 83617,
+    "replay_gaps": 16
+  },
+  "active": 0,
+  "retained_runs": 1,
+  "subscribers": 0,
+  "buffered_bytes": 8388608,
+  "buffered_events": 16384,
+  "limits": {
+    "bytes_per_run": 8388608,
+    "events_per_run": 32768,
+    "seconds_per_run": 3600
+  }
+}

@@ -17,6 +17,15 @@ def no_user_tool_overrides(monkeypatch):
 
 
 @pytest.mark.parametrize("compact", [False, True])
+def test_exact_outputs_and_known_paths_take_precedence(compact):
+    prompt = agent._assemble_prompt({"read_file", "ls"}, compact=compact)
+    assert "entire visible response" in prompt
+    assert "one valid JSON value" in prompt
+    assert "read those paths directly" in prompt
+    assert "authorized fallback" in prompt
+
+
+@pytest.mark.parametrize("compact", [False, True])
 def test_web_guidance_tracks_available_tools(compact):
     for tool in ("web_search", "mcp__builtin_browser__browser_navigate"):
         prompt = agent._assemble_prompt({tool}, compact=compact)
