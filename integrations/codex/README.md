@@ -12,7 +12,7 @@ This directory contains the Codex plugin/skill bundle for Zephyrus.
 
 ```bash
 export ZEPHYRUS_URL=http://your-zephyrus-host:7000
-export ZEPHYRUS_API_TOKEN=ody_generated_token
+export ZEPHYRUS_API_TOKEN=zep_generated_token
 mkdir -p ~/plugins
 curl -fsSL -H "Authorization: Bearer $ZEPHYRUS_API_TOKEN" "$ZEPHYRUS_URL/api/codex/plugin.zip" -o /tmp/zephyrus-codex-plugin.zip
 python3 -m zipfile -e /tmp/zephyrus-codex-plugin.zip ~/plugins

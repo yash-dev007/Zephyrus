@@ -366,8 +366,8 @@ def _user_shell_path_bootstrap() -> list[str]:
         # under WindowsApps. Git Bash sees that stub as present, but it exits
         # before running Python. A Windows venv usually has python.exe, not
         # python3.exe, so treat a missing or WindowsApps python3 as absent.
-        '_odys_py3="$(command -v python3 2>/dev/null || true)"',
-        'case "$_odys_py3" in ""|*[Ww]indows[Aa]pps*) python3() { python "$@"; } ;; esac',
+        '_zephyrus_py3="$(command -v python3 2>/dev/null || true)"',
+        'case "$_zephyrus_py3" in ""|*[Ww]indows[Aa]pps*) python3() { python "$@"; } ;; esac',
         'command -v python >/dev/null 2>&1 || python() { python3 "$@"; }',
     ]
 

@@ -6,8 +6,8 @@ from src.memory import MemoryManager
 
 def test_memory_search_returns_only_callers_memories(monkeypatch, tmp_path):
     manager = MemoryManager(str(tmp_path))
-    alice_memory = manager.add_entry("Project codename is Odyssey", owner="alice")
-    bob_memory = manager.add_entry("Project codename is Odyssey", owner="bob")
+    alice_memory = manager.add_entry("Project codename is Zephyrus", owner="alice")
+    bob_memory = manager.add_entry("Project codename is Zephyrus", owner="bob")
     manager.save([alice_memory, bob_memory])
 
     monkeypatch.setattr(memory_routes, "get_current_user", lambda request: "bob")
@@ -20,7 +20,7 @@ def test_memory_search_returns_only_callers_memories(monkeypatch, tmp_path):
 
     result = search(
         request=None,
-        query="Project codename is Odyssey",
+        query="Project codename is Zephyrus",
         session_id=None,
         category=None,
     )

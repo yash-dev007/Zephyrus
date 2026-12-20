@@ -25,7 +25,7 @@ requirements.docker-linux-*-py314.lock
 secrets.env.*
 !secrets.env.example
 
-# Data — all user data stays local
+# Data — exclude runtime files from version control
 data/
 !services/hwfit/data/
 !services/hwfit/data/hf_models.json

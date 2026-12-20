@@ -51,8 +51,8 @@ def test_ipv4_mapped_metadata_blocked():
     assert "link-local" in reason
 
 
-def test_loopback_and_lan_allowed_by_default_local_first():
-    # Local-first: a localhost / LAN embedding server is a legitimate target.
+def test_loopback_and_lan_allowed_by_default():
+    # A localhost / LAN embedding server is a legitimate target.
     assert check_outbound_url("http://localhost:8080/v1", resolver=LOOPBACK)[0] is True
     assert check_outbound_url("http://nas.local:1234/v1", resolver=LAN)[0] is True
 

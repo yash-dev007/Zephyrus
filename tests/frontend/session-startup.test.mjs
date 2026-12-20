@@ -9,7 +9,7 @@ const createSource = source.match(/export function createDirectChat\([^\n]+\{[\s
 
 function harness({ hash = '', current = null, pending = null, defaultModel = true } = {}) {
   const selected = [], created = [], errors = [];
-  const storage = new Map([['lastSessionId', 'old'], ['ody-session-active', '1']]);
+  const storage = new Map([['lastSessionId', 'old'], ['zephyrus-session-active', '1']]);
   const sessions = [{ id: 'old', model: 'model', message_count: 12 }];
   const element = { classList: { add() {}, remove() {} }, focus() {} };
   const context = vm.createContext({

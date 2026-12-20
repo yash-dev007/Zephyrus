@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from fastapi import HTTPException
 
+from core.platform_compat import find_bash, git_bash_path
 from routes.cookbook_helpers import (
     _cached_model_scan_script,
     _append_llama_cpp_linux_accel_build_lines,
@@ -284,7 +285,7 @@ def test_pip_install_fallback_chain_propagates_failure_in_venv():
         "&& echo user_attempt; }"
     )
     result = subprocess.run(
-        ["bash", "-c", script],
+        [find_bash() or "bash", "-c", script],
         capture_output=True, text=True, timeout=10,
     )
     assert "user_attempt" not in result.stdout
@@ -302,7 +303,7 @@ def test_pip_install_fallback_chain_tries_user_outside_venv():
         "'"
     )
     result = subprocess.run(
-        ["bash", "-c", script],
+        [find_bash() or "bash", "-c", script],
         capture_output=True, text=True, timeout=10,
     )
     assert "user_attempt" in result.stdout, "Chain should try --user when not in venv and base fails"
@@ -420,7 +421,7 @@ def test_pip_install_attempt_failure_propagates_real_exit_code():
     to confirm the subshell exits with pip's non-zero status."""
     snippet = _pip_install_attempt("python3 -m pip install __nonexistent_package_12345__")
     result = subprocess.run(
-        ["bash", "-c", snippet],
+        [find_bash() or "bash", "-c", snippet],
         capture_output=True,
         text=True,
         timeout=60,
@@ -432,7 +433,7 @@ def test_pip_install_attempt_success_exits_zero():
     """When pip succeeds, the subshell should exit 0."""
     snippet = _pip_install_attempt("python3 -c 'pass'")
     result = subprocess.run(
-        ["bash", "-c", snippet],
+        [find_bash() or "bash", "-c", snippet],
         capture_output=True,
         text=True,
         timeout=15,
@@ -444,7 +445,7 @@ def test_pip_install_attempt_surfaces_stderr_on_failure():
     """On failure, the last 5 lines of pip output should appear in stdout."""
     snippet = _pip_install_attempt("python3 -m pip install __nonexistent_package_12345__")
     result = subprocess.run(
-        ["bash", "-c", snippet],
+        [find_bash() or "bash", "-c", snippet],
         capture_output=True,
         text=True,
         timeout=60,
@@ -464,9 +465,9 @@ def test_user_shell_path_bootstrap_falls_back_to_python_on_windows_bash():
     script = "\n".join(_user_shell_path_bootstrap())
     # A missing python3 OR a Microsoft Store App Execution Alias stub under
     # WindowsApps must shim python3 -> python so the venv interpreter is used.
-    assert '_odys_py3="$(command -v python3 2>/dev/null || true)"' in script
+    assert '_zephyrus_py3="$(command -v python3 2>/dev/null || true)"' in script
     assert (
-        'case "$_odys_py3" in ""|*[Ww]indows[Aa]pps*) python3() { python "$@"; } ;; esac'
+        'case "$_zephyrus_py3" in ""|*[Ww]indows[Aa]pps*) python3() { python "$@"; } ;; esac'
         in script
     )
     assert 'command -v python >/dev/null 2>&1 || python() { python3 "$@"; }' in script
@@ -732,7 +733,6 @@ def test_local_windows_download_pid_tracks_inner_bash_and_stop_kills_tree():
 def test_llama_cpp_rebuild_cmd_runs_clean_on_a_fresh_home(tmp_path):
     """The command should succeed even when neither path exists yet."""
     import os
-    from core.platform_compat import find_bash, git_bash_path
 
     bash = find_bash() or "bash"
     env = dict(os.environ)

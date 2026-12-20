@@ -336,6 +336,19 @@ def test_spec_can_raise_round_cap_above_profile_default(tmp_path, monkeypatch):
     assert record.max_tool_calls == 50
 
 
+def test_collect_model_returns_provider_usage(monkeypatch):
+    async def fake_stream(*args, **kwargs):
+        yield 'data: {"type":"usage","data":{"input_tokens":17}}'
+
+    monkeypatch.setattr(subagent_loop, "stream_llm_with_fallback", fake_stream)
+    parent = ParentContext(session_id="s", owner="o", workspace="/tmp", model="m",
+                           endpoint_url="u", headers={})
+    _, _, usage = asyncio.run(subagent_loop._collect_model(
+        parent, [], tools=None, max_tokens=100, timeout=5,
+    ))
+    assert usage == {"input_tokens": 17}
+
+
 def test_collect_model_surfaces_stream_error_detail(monkeypatch):
     """A provider stream error must carry its reason, not a bare "failed"."""
     async def fake_stream(*args, **kwargs):

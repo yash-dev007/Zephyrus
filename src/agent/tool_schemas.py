@@ -24,7 +24,7 @@ def build_tool_schemas(
     relevant_tools: Optional[set],
     needs_admin: bool,
     mcp_schemas: list,
-    ody_qwen_finetune_model: bool,
+    zephyrus_qwen_finetune_model: bool,
     disabled_tools: set,
     mcp_keywords: frozenset,
     last_user: str,
@@ -97,7 +97,7 @@ def build_tool_schemas(
             ]
         all_tool_schemas = base_schemas + mcp_schemas
 
-    if ody_qwen_finetune_model:
+    if zephyrus_qwen_finetune_model:
         all_tool_schemas = []
 
     if disabled_tools:

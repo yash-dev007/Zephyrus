@@ -12,7 +12,7 @@ This directory contains the Claude Code skill bundle for Zephyrus.
 
 ```bash
 export ZEPHYRUS_URL=http://your-zephyrus-host:7000
-export ZEPHYRUS_API_TOKEN=ody_generated_token
+export ZEPHYRUS_API_TOKEN=zep_generated_token
 mkdir -p ~/.claude
 curl -fsSL -H "Authorization: Bearer $ZEPHYRUS_API_TOKEN" "$ZEPHYRUS_URL/api/claude/plugin.zip" -o /tmp/zephyrus-claude-skill.zip
 python3 -m zipfile -e /tmp/zephyrus-claude-skill.zip ~/.claude/

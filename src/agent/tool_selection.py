@@ -57,9 +57,9 @@ def is_workspace_coding_task(text: str) -> bool:
 class ToolSelection:
     relevant_tools: Optional[set]
     skill_selection: Optional[list]
-    ody_doc_finetune_mode: bool
-    ody_notes_finetune_mode: bool
-    ody_doc_stream_create_mode: bool
+    zephyrus_doc_finetune_mode: bool
+    zephyrus_notes_finetune_mode: bool
+    zephyrus_doc_stream_create_mode: bool
 
 
 async def select_tools(
@@ -77,7 +77,7 @@ async def select_tools(
     owner: Optional[str],
     active_document_relevant: bool,
     prompt_active_document,
-    ody_qwen_finetune_model: bool,
+    zephyrus_qwen_finetune_model: bool,
     last_user: str,
     relevant_tools: Optional[set],
 ) -> ToolSelection:
@@ -305,21 +305,21 @@ async def select_tools(
             logger.debug(f"[tool-rag] skill-aware tool include skipped: {_e}")
 
     intent_domains = set(intent.get("domains") or set())
-    ody_doc_finetune_mode = (
-        ody_qwen_finetune_model
+    zephyrus_doc_finetune_mode = (
+        zephyrus_qwen_finetune_model
         and ("documents" in intent_domains or active_document_relevant)
         and "files" not in intent_domains
         and not guide_only
     )
-    ody_notes_finetune_mode = (
-        ody_qwen_finetune_model
-        and not ody_doc_finetune_mode
+    zephyrus_notes_finetune_mode = (
+        zephyrus_qwen_finetune_model
+        and not zephyrus_doc_finetune_mode
         and _looks_like_notes_turn(last_user)
         and "files" not in intent_domains
         and not guide_only
     )
-    ody_doc_stream_create_mode = ody_doc_finetune_mode and prompt_active_document is None
-    if ody_doc_finetune_mode and relevant_tools is not None:
+    zephyrus_doc_stream_create_mode = zephyrus_doc_finetune_mode and prompt_active_document is None
+    if zephyrus_doc_finetune_mode and relevant_tools is not None:
         if prompt_active_document is not None:
             relevant_tools = {
                 "edit_document", "update_document", "suggest_document",
@@ -328,7 +328,7 @@ async def select_tools(
         else:
             relevant_tools = {"create_document", "ask_user", "update_plan"}
         logger.info("[agent-intent] zephyrus doc finetune tool clamp=%s", sorted(relevant_tools))
-    elif ody_notes_finetune_mode and relevant_tools is not None:
+    elif zephyrus_notes_finetune_mode and relevant_tools is not None:
         relevant_tools = {"manage_notes", "ask_user", "update_plan"}
         logger.info("[agent-intent] zephyrus notes finetune tool clamp=%s", sorted(relevant_tools))
 
@@ -365,7 +365,7 @@ async def select_tools(
     return ToolSelection(
         relevant_tools=relevant_tools,
         skill_selection=skill_selection,
-        ody_doc_finetune_mode=ody_doc_finetune_mode,
-        ody_notes_finetune_mode=ody_notes_finetune_mode,
-        ody_doc_stream_create_mode=ody_doc_stream_create_mode,
+        zephyrus_doc_finetune_mode=zephyrus_doc_finetune_mode,
+        zephyrus_notes_finetune_mode=zephyrus_notes_finetune_mode,
+        zephyrus_doc_stream_create_mode=zephyrus_doc_stream_create_mode,
     )

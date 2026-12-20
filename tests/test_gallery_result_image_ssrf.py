@@ -63,7 +63,7 @@ async def test_rejects_link_local_result_url():
 
 
 async def test_fetches_safe_result_url():
-    # A normal loopback/LAN diffusion server result URL is allowed (local-first)
+    # A normal loopback/LAN diffusion server result URL is allowed
     # and returned base64-encoded, matching the prior inline behavior.
     out = await gallery_routes._fetch_result_image_b64("http://127.0.0.1/img.png")
     assert out == base64.b64encode(b"PNGDATA").decode()

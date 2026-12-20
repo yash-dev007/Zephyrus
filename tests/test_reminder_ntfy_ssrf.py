@@ -92,7 +92,7 @@ def test_public_ntfy_base_url_still_sends():
 
 
 def test_private_ntfy_base_url_blocked_only_with_env_knob(monkeypatch):
-    # Default (local-first): a LAN ntfy server is a normal setup and must work.
+    # Default: a LAN ntfy server is a normal setup and must work.
     _SpyAsyncClient.calls = []
     monkeypatch.delenv("REMINDER_WEBHOOK_BLOCK_PRIVATE_IPS", raising=False)
     with (

@@ -27,7 +27,7 @@ async def stream_direct_reply(
     fallbacks: Optional[list],
     messages: list,
     last_user: str,
-    ody_qwen_finetune_model: bool,
+    zephyrus_qwen_finetune_model: bool,
     temperature: float,
     max_tokens: int,
     session_id: Optional[str],
@@ -39,7 +39,7 @@ async def stream_direct_reply(
             messages,
             include_memory=True,
         )
-        if ody_qwen_finetune_model
+        if zephyrus_qwen_finetune_model
         else [{"role": "user", "content": last_user}]
     )
     direct_response = ""

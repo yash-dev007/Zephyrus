@@ -856,7 +856,7 @@ async def _stream_agent_loop(
             fallbacks=prepared.fallbacks,
             messages=prepared.messages,
             last_user=prepared.last_user,
-            ody_qwen_finetune_model=prepared.ody_qwen_finetune_model,
+            zephyrus_qwen_finetune_model=prepared.zephyrus_qwen_finetune_model,
             temperature=prepared.temperature,
             max_tokens=prepared.max_tokens,
             session_id=prepared.session_id,
@@ -867,7 +867,7 @@ async def _stream_agent_loop(
 
     messages = prepared.messages
     _last_user = prepared.last_user
-    _ody_qwen_finetune_model = prepared.ody_qwen_finetune_model
+    _zephyrus_qwen_finetune_model = prepared.zephyrus_qwen_finetune_model
     prep_timings = prepared.prep_timings
     disabled_tools = prepared.disabled_tools
     guide_only = prepared.guide_only
@@ -875,9 +875,9 @@ async def _stream_agent_loop(
     _needs_admin = prepared.needs_admin
     _is_api_model = prepared.is_api_model
     mcp_schemas = prepared.mcp_schemas
-    _ody_doc_finetune_mode = prepared.ody_doc_finetune_mode
-    _ody_notes_finetune_mode = prepared.ody_notes_finetune_mode
-    _ody_doc_stream_create_mode = prepared.ody_doc_stream_create_mode
+    _zephyrus_doc_finetune_mode = prepared.zephyrus_doc_finetune_mode
+    _zephyrus_notes_finetune_mode = prepared.zephyrus_notes_finetune_mode
+    _zephyrus_doc_stream_create_mode = prepared.zephyrus_doc_stream_create_mode
     yield prepared.prep_event
     team_pending = prepared.team_requested
     if team_pending and "spawn_agent" in disabled_tools:
@@ -909,7 +909,7 @@ async def _stream_agent_loop(
     requested_model = model
     actual_model = model
     total_tool_calls = 0  # for budget enforcement
-    _ody_notes_tool_completed = False
+    _zephyrus_notes_tool_completed = False
 
     # Loop-breaker state. Small models (e.g. deepseek-v4-flash) can get
     # stuck firing the same tool call over and over with no text — burns
@@ -949,7 +949,7 @@ async def _stream_agent_loop(
     # Document completion flags (streaming state lives in RoundStreamState).
     _doc_opened = False
     _doc_stream_create_completed = False
-    _ody_doc_tool_completed = False
+    _zephyrus_doc_tool_completed = False
 
     # Set when the loop runs out of rounds while the agent was still actively
     # using tools — i.e. it was cut off, not finished. Drives a "Continue" event
@@ -983,7 +983,7 @@ async def _stream_agent_loop(
                 relevant_tools=_relevant_tools,
                 needs_admin=_needs_admin,
                 mcp_schemas=mcp_schemas,
-                ody_qwen_finetune_model=_ody_qwen_finetune_model,
+                zephyrus_qwen_finetune_model=_zephyrus_qwen_finetune_model,
                 disabled_tools=disabled_tools,
                 mcp_keywords=_MCP_KEYWORDS,
                 last_user=_last_user,
@@ -1068,9 +1068,9 @@ async def _stream_agent_loop(
             workload=workload,
             candidates=_candidates,
             tool_policy=tool_policy,
-            ody_qwen_finetune_model=_ody_qwen_finetune_model,
-            ody_doc_stream_create_mode=_ody_doc_stream_create_mode,
-            ody_doc_finetune_mode=_ody_doc_finetune_mode,
+            zephyrus_qwen_finetune_model=_zephyrus_qwen_finetune_model,
+            zephyrus_doc_stream_create_mode=_zephyrus_doc_stream_create_mode,
+            zephyrus_doc_finetune_mode=_zephyrus_doc_finetune_mode,
             requested_model=requested_model,
             total_start=total_start,
             stream_fn=stream_llm_with_fallback,
@@ -1103,9 +1103,9 @@ async def _stream_agent_loop(
         _normalized_doc_round = (
             _normalize_stream_document_fences(
                 round_response,
-                "create_document" if _ody_doc_stream_create_mode else "update_document",
+                "create_document" if _zephyrus_doc_stream_create_mode else "update_document",
             )
-            if _ody_doc_finetune_mode
+            if _zephyrus_doc_finetune_mode
             else round_response
         )
         tool_blocks, used_native, converted_calls = _resolve_tool_blocks(
@@ -1113,7 +1113,7 @@ async def _stream_agent_loop(
             native_tool_calls,
             round_num,
             is_api_model=(_is_api_model and not guide_only),
-            allow_fenced_for_api=_ody_doc_finetune_mode,
+            allow_fenced_for_api=_zephyrus_doc_finetune_mode,
         )
         if team_pending:
             # Fenced calls and some native providers can ignore the schema list.
@@ -1135,7 +1135,7 @@ async def _stream_agent_loop(
                 round_texts.append(notice.strip())
                 yield sse({"delta": notice})
                 break
-        if _ody_doc_stream_create_mode and tool_blocks:
+        if _zephyrus_doc_stream_create_mode and tool_blocks:
             create_idx = next(
                 (idx for idx, block in enumerate(tool_blocks) if block.tool_type == "create_document"),
                 None,
@@ -1160,7 +1160,7 @@ async def _stream_agent_loop(
                     else converted_calls[:1]
                 )
 
-        if _ody_qwen_finetune_model and tool_blocks:
+        if _zephyrus_qwen_finetune_model and tool_blocks:
             _explicit_memory_browse = bool(
                 _EXPLICIT_MEMORY_BROWSE_RE.search(_last_user.lower())
             )
@@ -1295,7 +1295,7 @@ async def _stream_agent_loop(
         # on reload (#3222 follow-up).
         cleaned_round = strip_tool_blocks(round_response, skip_fenced=(_is_api_model and not used_native and not guide_only)).strip()
         round_texts.append(cleaned_round)
-        if _ody_qwen_finetune_model and not tool_blocks and cleaned_round:
+        if _zephyrus_qwen_finetune_model and not tool_blocks and cleaned_round:
             yield sse({"delta": cleaned_round})
 
         if not tool_blocks:
@@ -1561,8 +1561,8 @@ async def _stream_agent_loop(
             tool_events=tool_events,
             relevant_tools=_relevant_tools,
             failure_freq=_failure_freq,
-            ody_doc_stream_create_mode=_ody_doc_stream_create_mode,
-            ody_doc_finetune_mode=_ody_doc_finetune_mode,
+            zephyrus_doc_stream_create_mode=_zephyrus_doc_stream_create_mode,
+            zephyrus_doc_finetune_mode=_zephyrus_doc_finetune_mode,
             execute_fn=execute_tool_block,
             model=model,
             endpoint_url=endpoint_url,
@@ -1589,8 +1589,8 @@ async def _stream_agent_loop(
         _awaiting_user = _tool_state.awaiting_user
         _effectful_used |= _tool_state.effectful_used
         _doc_stream_create_completed = _tool_state.doc_stream_create_completed
-        _ody_doc_tool_completed = _tool_state.ody_doc_tool_completed
-        _ody_notes_tool_completed = _tool_state.ody_notes_tool_completed
+        _zephyrus_doc_tool_completed = _tool_state.zephyrus_doc_tool_completed
+        _zephyrus_notes_tool_completed = _tool_state.zephyrus_notes_tool_completed
         full_response = _tool_ctx.full_response
         _relevant_tools = _tool_ctx.relevant_tools
         web_events = [e for e in tool_events if e["tool"] in {"web_fetch", "web_search"}]
@@ -1688,14 +1688,14 @@ async def _stream_agent_loop(
             logger.info("[agent] zephyrus doc stream-create completed after one create_document")
             break
 
-        if _ody_doc_tool_completed:
+        if _zephyrus_doc_tool_completed:
             if not full_response.strip() or full_response.strip().startswith("```"):
                 full_response = "Done."
                 yield sse({"delta": "Done."})
             logger.info("[agent] zephyrus doc tool completed after one textual tool block")
             break
 
-        if _ody_notes_finetune_mode and _ody_notes_tool_completed:
+        if _zephyrus_notes_finetune_mode and _zephyrus_notes_tool_completed:
             logger.info("[agent] zephyrus notes completed from deterministic tool output")
             break
 
@@ -1825,7 +1825,7 @@ async def _stream_agent_loop(
     # prose. Local finetunes may emit those before the parser catches and
     # executes them; saved history should contain only the user-facing answer.
     full_response = strip_tool_blocks(full_response).strip()
-    if _ody_notes_finetune_mode and tool_events:
+    if _zephyrus_notes_finetune_mode and tool_events:
         for _ev in reversed(tool_events):
             if _ev.get("tool") != "manage_notes":
                 continue

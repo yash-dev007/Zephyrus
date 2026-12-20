@@ -62,9 +62,9 @@ class RoundStreamContext:
     workload: str
     candidates: list
     tool_policy: object
-    ody_qwen_finetune_model: bool
-    ody_doc_stream_create_mode: bool
-    ody_doc_finetune_mode: bool
+    zephyrus_qwen_finetune_model: bool
+    zephyrus_doc_stream_create_mode: bool
+    zephyrus_doc_finetune_mode: bool
     requested_model: str
     total_start: float
     stream_fn: object
@@ -91,7 +91,7 @@ async def stream_round(ctx: RoundStreamContext, state: RoundStreamState):
         max_tokens=ctx.max_tokens,
         prompt_type=ctx.prompt_type if ctx.round_num == 1 else None,
         tools=ctx.all_tool_schemas if ctx.all_tool_schemas else None,
-        tool_choice_none=ctx.ody_doc_finetune_mode,
+        tool_choice_none=ctx.zephyrus_doc_finetune_mode,
         timeout=ctx.agent_stream_timeout,
         session_id=ctx.session_id,
         workload=ctx.workload,
@@ -220,26 +220,26 @@ async def stream_round(ctx: RoundStreamContext, state: RoundStreamState):
                     else:
                         _delta_text = (
                             _strip_doc_model_artifacts(data["delta"])
-                            if ctx.ody_qwen_finetune_model
+                            if ctx.zephyrus_qwen_finetune_model
                             else data["delta"]
                         )
                         state.round_response += _delta_text
                         state.full_response += _delta_text
                         data["delta"] = _delta_text
-                    if not ctx.ody_qwen_finetune_model or data.get("thinking"):
+                    if not ctx.zephyrus_qwen_finetune_model or data.get("thinking"):
                         yield sse(data)
                     # Detect text-fence doc streaming. Normal agent prompts
                     # use ```create_document; the doc LoRA streaming path
                     # uses neutral ```document to avoid triggering learned
                     # hidden native tool-call output.
                     if (
-                        (ctx.round_num > 1 or ctx.ody_doc_stream_create_mode)
+                        (ctx.round_num > 1 or ctx.zephyrus_doc_stream_create_mode)
                         and not state.doc_acc
                         and not (ctx.tool_policy and ctx.tool_policy.blocks("create_document"))
                     ):
                         _fence_markers = (
                             ('```document\n', '```documen\n')
-                            if ctx.ody_doc_stream_create_mode
+                            if ctx.zephyrus_doc_stream_create_mode
                             else ('```create_document\n',)
                         )
                         _fence_marker = None

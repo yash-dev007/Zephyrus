@@ -78,6 +78,13 @@ def test_build_ical_all_day_uses_date_values():
     assert "DTSTART;VALUE=DATE:20260610" in ical
 
 
+def test_build_ical_includes_recurrence_exceptions():
+    ical = build_event_ical(_ev(recurrence_exdates=["2026-06-17T14:00"]))
+    assert "EXDATE:20260617T140000Z" in ical
+    all_day = build_event_ical(_ev(all_day=True, recurrence_exdates=["2026-06-17"]))
+    assert "EXDATE;VALUE=DATE:20260617" in all_day
+
+
 def test_build_ical_includes_rrule():
     ical = build_event_ical(_ev(rrule="FREQ=WEEKLY;BYDAY=MO"))
     assert "RRULE:FREQ=WEEKLY" in ical

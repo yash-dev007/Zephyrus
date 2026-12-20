@@ -417,9 +417,9 @@ if AUTH_ENABLED:
 
             # --- Bearer token auth (API tokens for external integrations) ---
             auth_header = request.headers.get("authorization", "")
-            if auth_header.startswith("Bearer ody_"):
+            # Accept previously issued tokens until their owners revoke them.
+            if auth_header.startswith(("Bearer zep_", "Bearer ody_")):
                 raw_token = auth_header[7:]
-                # Sanity check: tokens are "ody_" + 43 chars of base64
                 if len(raw_token) < 12 or len(raw_token) > 100:
                     return JSONResponse(status_code=401, content={"error": "Invalid API token"})
                 prefix = raw_token[:8]
@@ -967,7 +967,7 @@ async def client_perf(request: Request):
 
 @app.get("/api/ready")
 async def readiness_check() -> JSONResponse:
-    """Readiness / integrity self-check — DB, data dir, local-first storage.
+    """Readiness / integrity self-check — DB, data dir, database location.
 
     Unlike /api/health (liveness), this returns 503 unless every critical
     subsystem is whole, so an orchestrator can gate traffic on real readiness.

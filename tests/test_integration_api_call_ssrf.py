@@ -85,7 +85,7 @@ async def test_public_ip_base_url_still_requests():
 
 @pytest.mark.asyncio
 async def test_private_base_url_allowed_by_default_blocked_with_knob(monkeypatch):
-    # Local-first default: LAN integrations (Home Assistant etc.) must work.
+    # LAN integrations (Home Assistant etc.) must work.
     monkeypatch.delenv("INTEGRATION_API_BLOCK_PRIVATE_IPS", raising=False)
     result, client = await _call("http://192.168.1.50")
     assert result.get("exit_code") == 0

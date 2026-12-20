@@ -38,7 +38,7 @@ def test_search_evidence_survives_multiple_calls_and_failure(monkeypatch):
     ctx = ToolExecutionContext(
         round_num=1, max_tool_calls=5, tool_policy=None, session_id=None, disabled_tools=set(),
         owner=None, workspace=None, full_response="", tool_events=[], relevant_tools=None,
-        failure_freq=Counter(), ody_doc_stream_create_mode=False, ody_doc_finetune_mode=False,
+        failure_freq=Counter(), zephyrus_doc_stream_create_mode=False, zephyrus_doc_finetune_mode=False,
         execute_fn=execute_tool_block,
     )
     state = ToolExecutionState()

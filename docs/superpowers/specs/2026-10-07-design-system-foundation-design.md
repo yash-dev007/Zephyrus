@@ -7,7 +7,7 @@
 
 Give the single Ice / Arctic UI a foundation it can be extended from.
 
-[The palette spec](2026-10-06-ice-arctic-redesign-design.md) fixed *colour*: which
+The original palette specification fixed *colour*: which
 hues exist, what they mean, and whether the contrast clears AA. It deliberately
 did not touch the values that were already hardcoded in component rules — 1,392
 `font-size` declarations, ~719 hairline borders, and eleven competing radii were

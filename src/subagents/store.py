@@ -11,7 +11,7 @@ import json
 import logging
 import os
 import threading
-from typing import Dict, List
+from typing import List
 
 from core.atomic_io import atomic_write_json
 from src.constants import SUBAGENTS_PLANS_FILE, SUBAGENTS_STATE_FILE

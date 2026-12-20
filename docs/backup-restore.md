@@ -1,9 +1,10 @@
 ﻿# Backup & Restore
 
-Zephyrus keeps all of your state in the `data/` directory — the SQLite database
+With the default SQLite configuration, Zephyrus stores application state in the `data/` directory — the SQLite database
 (`app.db`), the Fernet encryption key (`data/.app_key`), the vault, memory, RAG
 indexes, personal documents, and uploads. The `scripts/zephyrus-backup` tool
 snapshots that directory into a single gzip tarball and restores it later.
+Back up external databases, mounted workspaces, and remote services separately.
 
 Snapshots are safe to take while the app is running: SQLite databases are copied
 through SQLite's own `.backup` API rather than a raw file copy, so an in-flight

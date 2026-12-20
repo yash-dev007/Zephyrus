@@ -1179,7 +1179,7 @@
       const _rem = document.getElementById('remember').checked;
       if (_rem) localStorage.setItem('zephyrus-last-user', username);
       else localStorage.removeItem('zephyrus-last-user');
-      sessionStorage.removeItem('ody-session-active');
+      sessionStorage.removeItem('zephyrus-session-active');
       submitBtn.innerHTML = '<span class="login-spinner" aria-hidden="true"></span>';
       submitBtn.disabled = true;
       Promise.all([
@@ -1187,9 +1187,9 @@
         fetch('/api/auth/features', { credentials: 'same-origin' }).then(r => r.json()),
         fetch('/api/auth/settings', { credentials: 'same-origin' }).then(r => r.json()),
       ]).then(([sess, feat, sett]) => {
-        sessionStorage.setItem('ody-prefetch-sessions', JSON.stringify(sess));
-        sessionStorage.setItem('ody-prefetch-features', JSON.stringify(feat));
-        sessionStorage.setItem('ody-prefetch-settings', JSON.stringify(sett));
+        sessionStorage.setItem('zephyrus-prefetch-sessions', JSON.stringify(sess));
+        sessionStorage.setItem('zephyrus-prefetch-features', JSON.stringify(feat));
+        sessionStorage.setItem('zephyrus-prefetch-settings', JSON.stringify(sett));
       }).catch(() => {}).finally(() => { window.location.replace('/'); });
     }
 

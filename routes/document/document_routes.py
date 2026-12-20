@@ -805,7 +805,6 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
 
             # Same junk-detection logic as the scheduled tidy_documents
             # action (src/document_actions.py). Keep these two in sync.
-            import re as _re
             from src.document_actions import _JUNK_TITLES
 
             to_delete = []
@@ -829,12 +828,6 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
                 )
                 if is_fresh_empty:
                     continue
-
-                # Strip markdown noise to get a "real" character count
-                stripped = _re.sub(r"^#{1,6}\s+", "", content, flags=_re.MULTILINE)
-                stripped = _re.sub(r"[*_`>\-=]+", "", stripped)
-                stripped = _re.sub(r"\s+", " ", stripped).strip()
-                real_len = len(stripped)
 
                 # Hard-delete obviously empty / junk documents
                 if not content or content in ("", "# Untitled"):

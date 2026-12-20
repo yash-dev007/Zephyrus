@@ -285,10 +285,7 @@ def searxng_search_api(query: str, count: Optional[int] = None, categories: str 
     # freshness (time_filter) or the query reads like a news lookup, switch to
     # the 'news' category, constrain recency, and pin language to English so a
     # search like "Canada latest news" returns actual news instead of Wikipedia.
-    # Pin English for ALL searches — without it, SearXNG geolocates / mixes
-    # languages and brand-ambiguous terms bleed in foreign SEO pages (e.g.
-    # "Odyssey" → Honda Japan, "Trojan" → Japanese malware blogs, "Polyphemus"
-    # → Chinese math forums). The news path already did this; general didn't.
+    # Pin English to avoid unrelated results from automatic geolocation.
     params = {
         "q": query,
         "format": "json",

@@ -111,7 +111,6 @@ def _join_checked_gallery_endpoint(base: str, path: str) -> str:
 
 
 def _visible_image_endpoint_query(db, owner: str | None):
-    from src.auth_helpers import owner_filter
     q = db.query(ModelEndpoint).filter(
         ModelEndpoint.model_type == "image",
         ModelEndpoint.is_enabled == True,  # noqa: E712
@@ -327,7 +326,6 @@ def setup_gallery_routes() -> APIRouter:
     async def gallery_rotate(request: Request, image_id: str):
         """Rotate an image by ±90° or 180°. Updates the file on disk and the
         width/height in the DB. Body: {angle: 90 | -90 | 180}."""
-        from pathlib import Path
         from PIL import Image
         from io import BytesIO
 
@@ -1283,7 +1281,7 @@ def setup_gallery_routes() -> APIRouter:
         requested_base = (body.get("_endpoint") or "").rstrip("/")
         # SSRF hardening: a client-supplied endpoint is fetched server-side
         # below, so validate it first (mirrors routes/embedding_routes.py).
-        # Local-first means loopback/LAN is allowed by default; the cloud
+        # Loopback/LAN is allowed by default; the cloud
         # metadata range and non-HTTP(S) schemes are always rejected.
         if requested_base:
             from src.url_safety import check_outbound_url
@@ -1410,7 +1408,6 @@ def setup_gallery_routes() -> APIRouter:
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
 
-        last_err = None
         # Cold-start SDXL inpaint can take 60-90s on first request (loading
         # weights to GPU). 240s gives headroom for both that and a full
         # 1024×1024 inference pass on slower setups.
@@ -1421,11 +1418,9 @@ def setup_gallery_routes() -> APIRouter:
                 try:
                     r = await client.post(target, json=payload, headers=headers)
                     if r.status_code == 404:
-                        last_err = f"{path}: 404"
                         continue  # try next variant
                     if r.status_code != 200:
                         logger.warning("harmonize: %s returned %s", path, r.status_code)
-                        last_err = f"{path}: {r.status_code}"
                         continue
                     data = r.json()
                     # Normalise return shape.
@@ -1454,7 +1449,6 @@ def setup_gallery_routes() -> APIRouter:
                                 img_b64 = await _fetch_result_image_b64(item["url"])
                                 if img_b64:
                                     return {"image": img_b64}
-                    last_err = f"{path}: server returned no image"
                 except httpx.ConnectError:
                     logger.warning("harmonize: can't reach diffusion server at %s", base)
                     raise HTTPException(502, "Can't reach diffusion server")
@@ -1859,7 +1853,6 @@ def setup_gallery_routes() -> APIRouter:
     async def ai_tag_image(request: Request, image_id: str):
         """Send image to vision model for auto-tagging."""
         import base64, httpx
-        from pathlib import Path
 
         user = get_current_user(request)
         db = SessionLocal()

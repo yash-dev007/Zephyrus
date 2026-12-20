@@ -109,12 +109,12 @@ def test_browser_selection_without_vector_search(monkeypatch, api, query, blocke
         guide_only=False, uploaded_files=[], forced_tools=None, disabled_tools=disabled,
         mcp_mgr=manager, mcp_disabled_map=disabled_map, owner=None,
         active_document_relevant=False, prompt_active_document=None,
-        ody_qwen_finetune_model=False, last_user=query, relevant_tools=None,
+        zephyrus_qwen_finetune_model=False, last_user=query, relevant_tools=None,
     ))
     schemas = build_tool_schemas(
         force_answer=False, is_api_model=api, relevant_tools=selection.relevant_tools,
         needs_admin=False, mcp_schemas=manager.get_all_openai_schemas(disabled_map),
-        ody_qwen_finetune_model=False, disabled_tools=disabled, mcp_keywords=frozenset(),
+        zephyrus_qwen_finetune_model=False, disabled_tools=disabled, mcp_keywords=frozenset(),
         last_user=query, owner=None,
     )
     prefix = "mcp__builtin_browser__"
@@ -146,7 +146,7 @@ def test_site_retry_uses_browser_first_and_preserves_fallback():
         schemas = build_tool_schemas(
             force_answer=False, is_api_model=True, relevant_tools=browser | web,
             needs_admin=False, mcp_schemas=[{"function": {"name": name}} for name in browser],
-            ody_qwen_finetune_model=False, disabled_tools=disabled, mcp_keywords=frozenset(),
+            zephyrus_qwen_finetune_model=False, disabled_tools=disabled, mcp_keywords=frozenset(),
             last_user=query, owner=None, first_round=first_round,
         )
         return {s["function"]["name"] for s in schemas}

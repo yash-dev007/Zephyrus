@@ -51,7 +51,7 @@ def test_build_tool_schemas_force_answer_is_empty():
         relevant_tools={"read_file"},
         needs_admin=False,
         mcp_schemas=[],
-        ody_qwen_finetune_model=False,
+        zephyrus_qwen_finetune_model=False,
         disabled_tools=set(),
         mcp_keywords=frozenset(),
         last_user="",
@@ -66,7 +66,7 @@ def test_build_tool_schemas_filters_disabled_tools():
         relevant_tools={"read_file", "write_file"},
         needs_admin=False,
         mcp_schemas=[],
-        ody_qwen_finetune_model=False,
+        zephyrus_qwen_finetune_model=False,
         disabled_tools={"read_file"},
         mcp_keywords=frozenset(),
         last_user="",
@@ -81,9 +81,9 @@ def test_tool_selection_dataclass_round_trips():
     selection = ToolSelection(
         relevant_tools={"read_file"},
         skill_selection=None,
-        ody_doc_finetune_mode=False,
-        ody_notes_finetune_mode=False,
-        ody_doc_stream_create_mode=False,
+        zephyrus_doc_finetune_mode=False,
+        zephyrus_notes_finetune_mode=False,
+        zephyrus_doc_stream_create_mode=False,
     )
     assert selection.relevant_tools == {"read_file"}
     assert selection.skill_selection is None

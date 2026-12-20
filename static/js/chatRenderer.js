@@ -878,7 +878,14 @@ export function getImageCost(model, quality, size) {
 }
 
 /* ── Session cost helpers ─────────────────────────────────────────── */
-const _COST_KEY = 'ody-session-cost';
+const _COST_KEY = 'zephyrus-session-cost';
+try {
+  const previous = localStorage.getItem('ody-session-cost');
+  if (previous !== null && localStorage.getItem(_COST_KEY) === null) {
+    localStorage.setItem(_COST_KEY, previous);
+    localStorage.removeItem('ody-session-cost');
+  }
+} catch { /* Storage may be unavailable. */ }
 
 /** Return the accumulated cost for the current (or given) session. */
 export function getSessionCost(sessionId) {
@@ -2819,7 +2826,7 @@ export function addMessage(role, content, modelName, metadata) {
       r.textContent = _roleText;
     } else {
       const _nameText = metadata?.character_name || 'Zephyrus';
-      const _metaText = (_roleText && _roleText !== _nameText) ? _roleText : 'Local-first';
+      const _metaText = (_roleText && _roleText !== _nameText) ? _roleText : 'Assistant';
       const _name = document.createElement('span');
       _name.className = 'msg-ai-name';
       _name.textContent = _nameText;

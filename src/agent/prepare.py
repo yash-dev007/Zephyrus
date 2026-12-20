@@ -37,7 +37,7 @@ class PreparedRun:
     workspace_coding: bool = False
     messages: list = field(default_factory=list)
     last_user: str = ""
-    ody_qwen_finetune_model: bool = False
+    zephyrus_qwen_finetune_model: bool = False
     mcp_mgr: object = None
     prep_timings: Dict[str, float] = field(default_factory=dict)
     disabled_tools: set = field(default_factory=set)
@@ -46,9 +46,9 @@ class PreparedRun:
     needs_admin: bool = False
     is_api_model: bool = False
     mcp_schemas: list = field(default_factory=list)
-    ody_doc_finetune_mode: bool = False
-    ody_notes_finetune_mode: bool = False
-    ody_doc_stream_create_mode: bool = False
+    zephyrus_doc_finetune_mode: bool = False
+    zephyrus_notes_finetune_mode: bool = False
+    zephyrus_doc_stream_create_mode: bool = False
     prep_event: str = ""
     plan_mode: bool = False
     approved_plan: Optional[str] = None
@@ -157,7 +157,7 @@ async def prepare_run(config: AgentRunConfig, deps: PrepareDeps) -> PreparedRun:
     _t0 = time.time()
     _needs_admin = _detect_admin_intent(messages)
     _last_user = _extract_last_user_message(messages)
-    _ody_qwen_finetune_model = (model or "").lower().startswith("zephyrus-qwen3")
+    _zephyrus_qwen_finetune_model = (model or "").lower().startswith("zephyrus-qwen3")
     team_requested = (
         not plan_mode and not guide_only and not approved_plan and not is_teacher_run
         and requests_agent_team(_last_user)
@@ -218,7 +218,7 @@ async def prepare_run(config: AgentRunConfig, deps: PrepareDeps) -> PreparedRun:
             direct_low_signal=True,
             messages=messages,
             last_user=_last_user,
-            ody_qwen_finetune_model=_ody_qwen_finetune_model,
+            zephyrus_qwen_finetune_model=_zephyrus_qwen_finetune_model,
             endpoint_url=endpoint_url,
             model=model,
             headers=headers,
@@ -267,7 +267,7 @@ async def prepare_run(config: AgentRunConfig, deps: PrepareDeps) -> PreparedRun:
         owner=owner,
         active_document_relevant=_active_document_relevant,
         prompt_active_document=_prompt_active_document,
-        ody_qwen_finetune_model=_ody_qwen_finetune_model,
+        zephyrus_qwen_finetune_model=_zephyrus_qwen_finetune_model,
         last_user=_last_user,
         relevant_tools=relevant_tools,
     )
@@ -275,9 +275,9 @@ async def prepare_run(config: AgentRunConfig, deps: PrepareDeps) -> PreparedRun:
     if team_requested and _relevant_tools is not None:
         _relevant_tools.update({"spawn_agent", "manage_agents"} - disabled_tools)
     _skill_selection = _selection.skill_selection
-    _ody_doc_finetune_mode = _selection.ody_doc_finetune_mode
-    _ody_notes_finetune_mode = _selection.ody_notes_finetune_mode
-    _ody_doc_stream_create_mode = _selection.ody_doc_stream_create_mode
+    _zephyrus_doc_finetune_mode = _selection.zephyrus_doc_finetune_mode
+    _zephyrus_notes_finetune_mode = _selection.zephyrus_notes_finetune_mode
+    _zephyrus_doc_stream_create_mode = _selection.zephyrus_doc_stream_create_mode
     prep_timings["tool_selection"] = time.time() - _t1
 
     _t2 = time.time()
@@ -368,27 +368,27 @@ async def prepare_run(config: AgentRunConfig, deps: PrepareDeps) -> PreparedRun:
         workspace=workspace,
         skill_suggestions=_skill_selection,
     )
-    if _ody_doc_finetune_mode and not plan_mode and not approved_plan and not guide_only:
+    if _zephyrus_doc_finetune_mode and not plan_mode and not approved_plan and not guide_only:
         messages = _minimal_zephyrus_doc_messages(
             messages,
             _prompt_active_document,
-            stream_create=_ody_doc_stream_create_mode,
+            stream_create=_zephyrus_doc_stream_create_mode,
         )
         mcp_schemas = []
         logger.info(
             "[agent-intent] zephyrus doc minimal prompt active active_doc=%s stream_create=%s messages=%s",
             bool(_prompt_active_document),
-            _ody_doc_stream_create_mode,
+            _zephyrus_doc_stream_create_mode,
             len(messages),
         )
-    elif _ody_notes_finetune_mode and not plan_mode and not approved_plan and not guide_only:
+    elif _zephyrus_notes_finetune_mode and not plan_mode and not approved_plan and not guide_only:
         messages = _minimal_zephyrus_notes_messages(messages)
         mcp_schemas = []
         logger.info(
             "[agent-intent] zephyrus notes minimal prompt active messages=%s",
             len(messages),
         )
-    elif _ody_qwen_finetune_model and not plan_mode and not approved_plan and not guide_only:
+    elif _zephyrus_qwen_finetune_model and not plan_mode and not approved_plan and not guide_only:
         messages = _minimal_zephyrus_general_messages(
             messages,
             include_memory=True,
@@ -501,7 +501,7 @@ async def prepare_run(config: AgentRunConfig, deps: PrepareDeps) -> PreparedRun:
         workspace_coding=workspace_coding,
         messages=messages,
         last_user=_last_user,
-        ody_qwen_finetune_model=_ody_qwen_finetune_model,
+        zephyrus_qwen_finetune_model=_zephyrus_qwen_finetune_model,
         mcp_mgr=mcp_mgr,
         prep_timings=prep_timings,
         disabled_tools=disabled_tools,
@@ -510,9 +510,9 @@ async def prepare_run(config: AgentRunConfig, deps: PrepareDeps) -> PreparedRun:
         needs_admin=_needs_admin,
         is_api_model=_is_api_model,
         mcp_schemas=mcp_schemas,
-        ody_doc_finetune_mode=_ody_doc_finetune_mode,
-        ody_notes_finetune_mode=_ody_notes_finetune_mode,
-        ody_doc_stream_create_mode=_ody_doc_stream_create_mode,
+        zephyrus_doc_finetune_mode=_zephyrus_doc_finetune_mode,
+        zephyrus_notes_finetune_mode=_zephyrus_notes_finetune_mode,
+        zephyrus_doc_stream_create_mode=_zephyrus_doc_stream_create_mode,
         prep_event=prep_event,
         plan_mode=plan_mode,
         approved_plan=approved_plan,

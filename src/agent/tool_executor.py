@@ -35,8 +35,8 @@ class ToolExecutionState:
     awaiting_user: bool = False
     effectful_used: bool = False
     doc_stream_create_completed: bool = False
-    ody_doc_tool_completed: bool = False
-    ody_notes_tool_completed: bool = False
+    zephyrus_doc_tool_completed: bool = False
+    zephyrus_notes_tool_completed: bool = False
     web_sources: list = field(default_factory=list)
     web_evidence: dict = field(default_factory=dict)
 
@@ -72,8 +72,8 @@ class ToolExecutionContext:
     tool_events: list
     relevant_tools: Optional[set]
     failure_freq: Counter
-    ody_doc_stream_create_mode: bool
-    ody_doc_finetune_mode: bool
+    zephyrus_doc_stream_create_mode: bool
+    zephyrus_doc_finetune_mode: bool
     execute_fn: object
     model: Optional[str] = None
     endpoint_url: Optional[str] = None
@@ -444,7 +444,7 @@ async def execute_tool_blocks(
                     _prefix = "\n\n" if _clean_current else ""
                     ctx.full_response = (_clean_current + _prefix + _notes_text).strip()
                     yield sse({"delta": _prefix + _notes_text})
-                state.ody_notes_tool_completed = True
+                state.zephyrus_notes_tool_completed = True
 
         # This must be the final UI event for ask_user: the frontend appends
         # the card below the now-settled tool node and cancels any between-
@@ -533,14 +533,14 @@ async def execute_tool_blocks(
         state.tool_results.append(formatted)
         state.tool_result_texts.append(formatted)
         if (
-            ctx.ody_doc_stream_create_mode
+            ctx.zephyrus_doc_stream_create_mode
             and block.tool_type == "create_document"
             and result.get("action") == "create"
         ):
             state.doc_stream_create_completed = True
         if (
-            ctx.ody_doc_finetune_mode
+            ctx.zephyrus_doc_finetune_mode
             and block.tool_type in ("create_document", "update_document", "edit_document", "suggest_document")
             and not result.get("error")
         ):
-            state.ody_doc_tool_completed = True
+            state.zephyrus_doc_tool_completed = True

@@ -1,10 +1,4 @@
-"""Ithaca anchor — local-instance readiness / integrity self-check.
-
-Beyond ``/api/health``'s liveness ping, this confirms the self-hosted instance is
-whole and at home: the database is reachable, the data directory is present and
-writable, and storage is local-first. Served by ``GET /api/ready`` and suitable
-for an orchestrator readiness probe (200 only when every critical check passes).
-"""
+"""Check database connectivity and data directory access for GET /api/ready."""
 
 import os
 import uuid
@@ -16,8 +10,8 @@ def check_readiness() -> Dict[str, object]:
     """Run the readiness checks and return a JSON-serialisable report.
 
     ``ready`` is True only when every critical check (database, data_dir) passes.
-    ``local_first`` is informational — a remote database is a valid deployment, so
-    it never fails readiness, it only reports whether storage stays on this host.
+    ``database_location`` is informational — a remote database is a valid deployment, so
+    it never fails readiness, it only reports whether the database URL looks local.
     """
     from core.constants import APP_VERSION, DATA_DIR
     from core.database import DATABASE_URL, engine
@@ -44,13 +38,12 @@ def check_readiness() -> Dict[str, object]:
     except Exception as e:
         checks["data_dir"] = {"ok": False, "error": str(e)}
 
-    # Local-first: storage stays on the home machine (informational, never fatal).
-    local_first = (
+    is_local = (
         DATABASE_URL.startswith("sqlite")
         or "localhost" in DATABASE_URL
         or "127.0.0.1" in DATABASE_URL
     )
-    checks["local_first"] = {"ok": True, "local": local_first}
+    checks["database_location"] = {"ok": True, "local": is_local}
 
     ready = all(bool(c.get("ok")) for c in checks.values())
     return {

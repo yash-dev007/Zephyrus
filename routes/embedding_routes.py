@@ -267,7 +267,7 @@ def setup_embedding_routes():
             raise HTTPException(400, "URL is required")
 
         # SSRF hardening: validate the user-supplied URL before any outbound
-        # request. Local-first means loopback/LAN endpoints are allowed by
+        # request. Loopback/LAN endpoints are allowed by
         # default; non-HTTP(S) schemes and the cloud metadata range are always
         # rejected. Set EMBEDDING_BLOCK_PRIVATE_IPS=true for full lockdown.
         from src.url_safety import check_outbound_url

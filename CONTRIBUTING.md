@@ -6,14 +6,7 @@ Thanks for helping. The project is moving quickly, so the best contributions are
 
 ## Branch model
 
-Zephyrus has two branches:
-
-- **`dev`** — where all PRs land. Things can be in flux here; the merge button gets used freely.
-- **`main`** — what users run. Curated and tested by the maintainer. Fast-forwarded to a stable `dev` commit at each release.
-
-**Open your PR against `dev`, not `main`.** The GitHub "base" dropdown defaults to `dev`. If you opened a PR against `main` by accident, click "Edit" on the PR and change the base — no rebase needed.
-
-End-users cloning the repo will land on `dev` by default. To run the curated/stable version: `git checkout main` after clone.
+Create a feature branch and open your pull request against the repository's default branch.
 
 ## Before You Start
 

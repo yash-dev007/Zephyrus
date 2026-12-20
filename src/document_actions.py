@@ -41,13 +41,15 @@ def _content_fingerprint(content: str) -> str:
     return c
 
 
-def _real_len(content: str) -> int:
-    """Length of content with markdown noise stripped — a 'completeness' proxy."""
+def _strip_markdown(content: str) -> str:
     content = content if isinstance(content, str) else ""
     stripped = re.sub(r"^#{1,6}\s+", "", content, flags=re.MULTILINE)
     stripped = re.sub(r"[*_`>\-=]+", "", stripped)
-    stripped = re.sub(r"\s+", " ", stripped).strip()
-    return len(stripped)
+    return re.sub(r"\s+", " ", stripped).strip()
+
+
+def _real_len(content: str) -> int:
+    return len(_strip_markdown(content))
 
 
 async def run_document_tidy(owner: str) -> str:
@@ -100,12 +102,6 @@ async def run_document_tidy(owner: str) -> str:
                 survivors.append(doc)
                 continue
 
-            # Strip markdown noise to get "real" character count
-            stripped = re.sub(r"^#{1,6}\s+", "", content, flags=re.MULTILINE)  # headers
-            stripped = re.sub(r"[*_`>\-=]+", "", stripped)  # markdown chars
-            stripped = re.sub(r"\s+", " ", stripped).strip()
-            real_len = len(stripped)
-
             # Detect emails-saved-as-documents (quote chains with no original content)
             lines = [ln for ln in content.split("\n") if ln.strip()]
             quoted_lines = [ln for ln in lines if ln.lstrip().startswith(">")]
@@ -127,7 +123,7 @@ async def run_document_tidy(owner: str) -> str:
                 # If you named it "test" or "asdf" etc, you don't care about it
                 should_delete = True
                 reason = f"junk title '{title}'"
-            elif stripped.lower() in _JUNK_TITLES:
+            elif _strip_markdown(content).lower() in _JUNK_TITLES:
                 should_delete = True
                 reason = "throwaway content"
             # No length-based deletion: short notes are legitimate content.

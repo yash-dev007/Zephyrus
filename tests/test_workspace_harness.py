@@ -69,7 +69,7 @@ async def test_reads_overlap_but_writes_and_budget_are_barriers(tmp_path):
     ctx = ToolExecutionContext(
         round_num=1, max_tool_calls=4, tool_policy=None, session_id=None, disabled_tools=set(),
         owner=None, workspace=str(tmp_path), full_response="", tool_events=[], relevant_tools=set(),
-        failure_freq=Counter(), ody_doc_stream_create_mode=False, ody_doc_finetune_mode=False,
+        failure_freq=Counter(), zephyrus_doc_stream_create_mode=False, zephyrus_doc_finetune_mode=False,
         execute_fn=invoke,
     )
     state = ToolExecutionState()

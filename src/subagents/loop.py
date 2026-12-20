@@ -214,6 +214,7 @@ async def _collect_model(
     candidates.extend(list(parent.fallbacks or ()))
 
     async def _consume():
+        nonlocal usage
         async for chunk in stream_llm_with_fallback(
             candidates,
             messages,
