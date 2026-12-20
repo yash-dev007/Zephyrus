@@ -1,13 +1,15 @@
 import subprocess
 from pathlib import Path
 
+from core.platform_compat import find_bash
+
 
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "check-docker-amd-gpu.sh"
 
 
 def test_amd_gpu_check_rejects_unknown_extra_arg_before_diagnostics():
     proc = subprocess.run(
-        ["bash", str(SCRIPT), "--bad-option"],
+        [find_bash() or "bash", str(SCRIPT), "--bad-option"],
         capture_output=True,
         text=True,
         check=False,
@@ -18,4 +20,4 @@ def test_amd_gpu_check_rejects_unknown_extra_arg_before_diagnostics():
 
 
 def test_amd_gpu_check_shell_syntax():
-    subprocess.run(["bash", "-n", str(SCRIPT)], check=True)
+    subprocess.run([find_bash() or "bash", "-n", str(SCRIPT)], check=True)

@@ -246,10 +246,12 @@ function _render(data) {
   }
   if (!data.dirs.length && !data.parent) rows = '<div class="workspace-empty">No subfolders</div>';
   _modal.querySelector('.workspace-note').hidden = Boolean(data.docker_workspace);
+  const switchBtn = _modal.querySelector('#workspace-switch');
+  if (switchBtn) switchBtn.hidden = !data.docker_workspace;
   if (data.docker_workspace) {
     _dockerLabel = data.label || '';
     const message = data.selectable
-      ? 'You can use the current Docker mount. To change projects, update the workspace mount on the host.'
+      ? 'Use the mounted project or choose another folder on the host.'
       : 'Docker workspace unavailable. Check the project mount and its write permissions.';
     rows = '<div class="workspace-empty">' + message + '</div>';
   }
@@ -314,11 +316,16 @@ function _getModal() {
       <div class="modal-body workspace-body" id="workspace-body"></div>
       <div class="modal-footer workspace-footer">
         <button type="button" class="confirm-btn confirm-btn-secondary workspace-clear" id="workspace-clear" hidden>Clear workspace</button>
+        <button type="button" class="confirm-btn confirm-btn-secondary" id="workspace-switch" hidden>Choose another folder</button>
         <button type="button" class="confirm-btn confirm-btn-secondary" id="workspace-cancel">Cancel</button>
         <button type="button" class="confirm-btn confirm-btn-primary" id="workspace-use">Use this folder</button>
       </div>
     </div>`;
   document.body.appendChild(_modal);
+  _modal.querySelector('#workspace-switch').addEventListener('click', () => {
+    closeWorkspaceBrowser();
+    _pickFolder(true);
+  });
   _modal.querySelector('#workspace-close').addEventListener('click', closeWorkspaceBrowser);
   _modal.querySelector('#workspace-cancel').addEventListener('click', closeWorkspaceBrowser);
   // Editable path bar: Enter selects a typed/pasted folder; if it cannot be
@@ -393,10 +400,23 @@ async function _waitForWindowsFolder(ticket) {
 }
 
 export async function openWorkspaceBrowser() {
+  return _pickFolder(false);
+}
+
+async function _pickFolder(changeMount) {
   if (_picking) return;
   _picking = true;
   const initial = getWorkspace();
   try {
+    if (!changeMount) {
+      const mounted = await _load('').catch(() => null);
+      if (initial !== getWorkspace()) return;
+      if (mounted?.docker_workspace && mounted.selectable) {
+        _getModal().style.display = 'flex';
+        _render(mounted);
+        return;
+      }
+    }
     const res = await fetch(`${API_BASE}/api/workspace/pick`, {
       method: 'POST', credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },

@@ -382,19 +382,24 @@
     var top = topDialog();
     if (!top) return;
     var list = tabbables(top);
+    var toast = document.querySelector('#toast.show:not([inert])');
+    if (toast && !top.contains(toast)) list = list.concat(tabbables(toast));
     if (!list.length) {
       e.preventDefault();
       focusPanel(panelOf(top));
       return;
     }
     var ae = document.activeElement;
-    if (!ae || !top.contains(ae) || list.indexOf(ae) === -1) {
+    if (list.indexOf(ae) === -1) {
       e.preventDefault();
       list[0].focus();
       return;
     }
     var idx = list.indexOf(ae);
-    if (e.shiftKey && idx === 0) {
+    if (toast) {
+      e.preventDefault();
+      list[(idx + (e.shiftKey ? -1 : 1) + list.length) % list.length].focus();
+    } else if (e.shiftKey && idx === 0) {
       e.preventDefault();
       list[list.length - 1].focus();
     } else if (!e.shiftKey && idx === list.length - 1) {
@@ -410,6 +415,7 @@
   // window has to hand focus back to.
   document.addEventListener('focusin', function (e) {
     var t = e.target;
+    if (t.closest?.('#toast.show:not([inert])')) return;
     if (!openDialogAncestor(t)) lastOutsideFocus = t;
     var top = topDialog();
     if (!top) return;

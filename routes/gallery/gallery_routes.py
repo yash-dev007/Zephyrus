@@ -186,6 +186,23 @@ def setup_gallery_routes() -> APIRouter:
         album_id = form.get("album_id") or None
         content = await read_upload_limited(file, GALLERY_UPLOAD_MAX_BYTES, "Gallery upload")
 
+        ext = file.filename.rsplit(".", 1)[-1].lower() if "." in file.filename else "png"
+        VIDEO_EXTS = {"mp4", "mov", "webm", "mkv", "m4v"}
+        IMAGE_EXTS = {"png", "jpg", "jpeg", "webp", "gif"}
+        if ext not in VIDEO_EXTS and ext not in IMAGE_EXTS:
+            raise HTTPException(400, f"Unsupported file type: .{ext}")
+        is_video = ext in VIDEO_EXTS
+        if not is_video:
+            from io import BytesIO
+            from PIL import Image
+            try:
+                with Image.open(BytesIO(content)) as image:
+                    image.verify()
+                with Image.open(BytesIO(content)) as image:
+                    image.load()
+            except (OSError, SyntaxError, ValueError, Image.DecompressionBombError) as exc:
+                raise HTTPException(400, "Invalid image file") from exc
+
         # Duplicate detection via SHA-256
         file_hash = hashlib.sha256(content).hexdigest()
         db = SessionLocal()
@@ -210,12 +227,6 @@ def setup_gallery_routes() -> APIRouter:
             img_dir = Path(GENERATED_IMAGES_DIR)
             img_dir.mkdir(parents=True, exist_ok=True)
 
-            ext = file.filename.rsplit(".", 1)[-1].lower() if "." in file.filename else "png"
-            VIDEO_EXTS = {"mp4", "mov", "webm", "mkv", "m4v"}
-            IMAGE_EXTS = {"png", "jpg", "jpeg", "webp", "gif"}
-            if ext not in VIDEO_EXTS and ext not in IMAGE_EXTS:
-                raise HTTPException(400, f"Unsupported file type: .{ext}")
-            is_video = ext in VIDEO_EXTS
             filename = f"{uuid.uuid4().hex[:12]}.{ext}"
             img_path = img_dir / filename
             img_path.write_bytes(content)

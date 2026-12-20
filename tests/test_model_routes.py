@@ -32,7 +32,6 @@ with preserve_import_state("core.database", "src.database", "core.session_manage
         sys.modules["core.database"] = _core_db
 
     import routes.model_routes as model_routes
-    import src.database as src_database
     import src.endpoint_resolver as endpoint_resolver
     import src.llm_core as llm_core
     from routes.model_routes import (
@@ -1548,8 +1547,9 @@ def test_llm_core_list_model_ids_uses_cached_configured_proxy(monkeypatch):
     ep.hidden_models = json.dumps(["hidden-model"])
     db = _RouteDb([ep])
 
-    monkeypatch.setattr(src_database, "ModelEndpoint", _RouteModelEndpoint)
-    monkeypatch.setattr(src_database, "SessionLocal", lambda: db)
+    monkeypatch.setitem(sys.modules, "src.database", SimpleNamespace(
+        ModelEndpoint=_RouteModelEndpoint, SessionLocal=lambda: db,
+    ))
     monkeypatch.setattr(llm_core.httpx, "get", lambda *a, **k: (_ for _ in ()).throw(AssertionError("/models should not be fetched")))
 
     assert llm_core.list_model_ids("http://100.117.136.97:34521/v1/chat/completions", timeout=1) == ["cached-model"]

@@ -169,3 +169,109 @@ def verify_citations(report_md: str, allowed_urls) -> tuple[str, dict]:
         "citations_verified": verified,
         "citations_stripped": stripped,
     }
+
+
+def extract_sources(findings: list) -> list:
+    """Extract deduplicated [{url, title}] from findings, filtering low-quality ones."""
+    seen = set()
+    sources = []
+    for f in findings:
+        if not isinstance(f, dict):
+            continue
+        url = f.get("url", "")
+        title = f.get("title", "") or url
+        summary = f.get("summary", "") or f.get("evidence", "")
+        if url and url not in seen and not is_low_quality(summary):
+            seen.add(url)
+            entry = {"url": url, "title": title}
+            if "source_id" in f:
+                entry["source_id"] = f["source_id"]
+            og_img = f.get("og_image", "")
+            if og_img:
+                entry["image"] = og_img
+            sources.append(entry)
+    return sources
+
+
+def word_limit(question: str):
+    """Return the inclusive maximum for an explicit word cap."""
+    match = re.search(
+        r"(\b(?:under|fewer than|less than|below|at most|no more than|up to|maximum of|"
+        r"max(?:imum)?|within|limit(?:ed)? to)\s+|<=?\s*)(\d[\d,]{0,11})\s+words?\b",
+        question, re.I,
+    )
+    if match:
+        strict = match[1].strip().lower() in {"under", "fewer than", "less than", "below", "<"}
+        return int(match[2].replace(",", "")) - strict
+    match = re.search(r"\b(\d[\d,]{0,11})[ -]words?\s+(?:max(?:imum)?|limit|or (?:less|fewer))\b", question, re.I)
+    return int(match[1].replace(",", "")) if match else None
+
+
+# Match a whole link before considering any backticks inside its label.
+_LINK_OR_CODE_RE = re.compile(
+    _MARKDOWN_LINK_RE.pattern + r"|(?P<code>(?P<ticks>`+)(?!`).*?(?<!`)(?P=ticks)(?!`))",
+    re.DOTALL,
+)
+
+
+def _requires_citations(question: str) -> bool:
+    """Look for requests for evidence, not discussion of citation formats."""
+    directive = r"(?:^|[.!?;,:]|\b(?:and|then|please|must|can you|could you|should))\s*"
+    evidence = (
+        r"(?:(?:me|your|the|verified|numbered)\s+)*"
+        r"(?:(?:clickable|inline|markdown|source)\s+)*(?:citations?|links? to (?:your |the )?sources)"
+        r"|(?:clickable|inline|source)\s+(?:markdown\s+)?links?"
+    )
+    return bool(re.search(
+        rf"{directive}(?:cite\b|(?:inline )?citations? (?:are )?required\b)"
+        rf"|(?:\bwith|{directive}(?:include|provide|give|add|use|show))\s+(?:{evidence})\b",
+        question, re.I,
+    ))
+
+
+
+def validate_report(question, report, sources, *, stats=None, ledger_sources=None):
+    """Resolve only identifiers assigned in the prompt and retained after filtering."""
+    if ledger_sources is None:
+        ledger_sources = sources
+    urls = {str(s["source_id"]): s["url"] for s in ledger_sources if "source_id" in s}
+    errors = []
+    missing = set()
+
+    def resolve(number):
+        url = urls.get(number, "")
+        if re.fullmatch(r"https?://[^\s<>]+", url):
+            return f"[{number}]({url})"
+        missing.add(number)
+        return f"[{number}] (unresolved source)"
+
+    # Code samples may contain array indices and example Markdown links.
+    parts = []
+    start = 0
+    for match in _LINK_OR_CODE_RE.finditer(report):
+        if match["code"]:
+            parts.extend((report[start:match.start()], match["code"]))
+            start = match.end()
+    parts.append(report[start:])
+    allowed = [s["url"] for s in sources]
+    counts = {"citations_total": 0, "citations_verified": 0, "citations_stripped": 0}
+    for i in range(0, len(parts), 2):
+        linked = re.sub(
+            r"(?<![\w!\\])\[(\d+(?:,\s*\d+)*)\](?!\()",
+            lambda m: ", ".join(resolve(n.strip()) for n in m[1].split(",")),
+            parts[i],
+        )
+        parts[i], verified = verify_citations(linked, allowed)
+        for key, value in verified.items():
+            counts[key] += value
+    report = "".join(parts)
+    if stats is not None:
+        stats.update(counts)
+    if missing or counts["citations_stripped"]:
+        errors.append("Some citations could not be traced to saved sources.")
+    if not counts["citations_verified"] and _requires_citations(question):
+        errors.append("No verified inline citations.")
+    limit = word_limit(question)
+    if limit is not None and len(report.split()) > limit:
+        errors.append(f"Report exceeds the {limit} word maximum.")
+    return report, errors

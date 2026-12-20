@@ -60,6 +60,9 @@ def test_vectorrag_remove_is_path_bounded():
         ("d", {"source": "/a/docs_personal/f4.md"}),  # sibling prefix -> must survive
         ("e", {"filename": "no-source.md"}),       # sourceless dict -> must not crash/survive
     ]
+    for _, metadata in rows:
+        if "source" in metadata:
+            metadata["source"] = os.path.abspath(metadata["source"])
     rag = _make_vectorrag(rows)
     res = rag.remove_directory("/a/docs")
     assert res["success"] is True

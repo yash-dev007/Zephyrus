@@ -1371,9 +1371,9 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
         async def run():
             try:
                 result = await _install_skill(url, user, report)
-                await queue.put({**result, "percent": 100, "stage": "Imported"})
+                loop.call_soon(queue.put_nowait, {**result, "percent": 100, "stage": "Imported"})
             except HTTPException as exc:
-                await queue.put({"error": exc.detail})
+                loop.call_soon(queue.put_nowait, {"error": exc.detail})
 
         task = asyncio.create_task(run())
         last = -1

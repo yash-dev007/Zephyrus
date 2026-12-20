@@ -516,6 +516,8 @@ def setup_memory_routes(memory_manager: MemoryManager, session_manager: SessionM
         for i, memory in enumerate(all_mem):
             if memory["id"] == memory_id:
                 _verify_memory_owner(memory, user)
+                if not text.strip():
+                    raise HTTPException(400, "Memory text cannot be blank")
                 all_mem[i]["text"] = text.strip()
                 if category:
                     all_mem[i]["category"] = category

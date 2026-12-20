@@ -36029,6 +36029,7 @@ body.research-panel-view #research-divider { display:none; }
 .research-job-card.queued  { border-left:3px solid var(--fg-dim, #888); }
 /* No colored left-accent bar on done/past research — it read as a generic
    "AI default" card. The category/standard badge carries the meaning instead. */
+.research-job-card.incomplete { border-left: 1px solid var(--warn); cursor: pointer; }
 .research-job-card.done    { border-left:1px solid var(--border); cursor:pointer; }
 /* Past (library) research used to be dimmed to 0.65 which read as "greyed out".
    They now look the same as the rest — folding them under "Past research"
@@ -37547,6 +37548,7 @@ input.cp-swatch-input::selection { background: transparent; }
 .workspace-empty { padding: 14px 18px; opacity: 0.5; font-size: var(--text-base); }
 .workspace-footer {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
   padding: 10px 18px;
@@ -39305,7 +39307,7 @@ select option {
 .agent-task summary { cursor: pointer; }
 .agent-task-meta:empty, .agent-task-summary:empty { display: none; }
 .agent-task-meta:not(:empty) { margin-top: 6px; }
-.agent-task[data-status="running"] { border-inline-start: 3px solid var(--accent); }
+.agent-task[data-status="running"] { border-inline-start: 1px solid var(--accent); }
 .agent-task[data-status="failed"] { border-color: var(--color-error); }
 .agent-task[data-status="cancelled"] { opacity: .75; }
 .agent-task-head {
@@ -39745,7 +39747,7 @@ select option {
   gap: 10px;
   padding-block: 24px;
 }
-.agents-intro h3 { margin: 0; color: var(--fg-strong); font-size: 20px; }
+.agents-intro h3 { margin: 0; color: var(--fg-strong); font-size: var(--text-xl); }
 .agents-intro p { margin: 0 0 8px; color: var(--fg-muted); font-size: var(--text-sm); line-height: 1.6; }
 .agents-example {
   text-align: left;
@@ -40027,7 +40029,7 @@ select option {
 .msg .thinking-content:not(.expanded) { visibility: hidden; }
 .msg .thinking-content-inner { white-space: pre-wrap; overflow-wrap: anywhere; }
 .msg .thinking-header { color: var(--fg-muted); min-height: 28px; }
-.msg .thinking-header .live-think-timer { opacity: 1 !important; }
+.msg .thinking-header .live-think-timer { opacity: 1; }
 .msg .chat-no-answer { color: var(--fg-muted); font-style: italic; }
 #chat-history .msg-ai .msg-footer {
   border-top: 0;
@@ -40050,7 +40052,7 @@ select option {
 #chat-history .msg-footer button:hover { color: var(--fg-strong); background: var(--surface-2); }
 #chat-history .msg-footer button:focus-visible { outline: 2px solid var(--accent-ink); }
 @media (max-width: 600px) {
-  #chat-history .msg-ai .body { font-size: max(15px, var(--text-md)); line-height: 1.6; }
+  #chat-history .msg-ai .body { font-size: var(--text-lg); line-height: 1.6; }
   #chat-history .msg-ai .msg-footer { gap: 4px; }
   #chat-history .msg-footer button { min-height: 34px; min-width: 34px; }
   #chat-history .msg-footer .memory-used-pill-text { display: none; }
@@ -40065,7 +40067,7 @@ select option {
 #export-dropdown-menu .export-dropdown-item { min-height: 34px; font-size: var(--text-sm); }
 #export-dropdown-menu .export-dropdown-item:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: -2px; }
 @media print {
-  #chat-history :is(.thinking-section, .agent-tool-output, .agent-thread-cmd) { display: none !important; }
+  #chat-history :is(.thinking-section, .agent-tool-output, .agent-thread-cmd) { display: none; }
 }
 
 /* Skills library and authoring */
@@ -40086,7 +40088,7 @@ select option {
   border-top: 1px solid var(--border-subtle);
   font-size: var(--text-sm);
 }
-.skill-import > :is(summary, p, div) { padding: 0; font-size: inherit; }
+.skill-import > :is(summary, p, div) { padding: 0; }
 .skill-import summary::before { content: none; }
 .skill-import summary {
   border: 0;
@@ -40100,7 +40102,7 @@ select option {
   list-style: none;
 }
 .skill-import summary::-webkit-details-marker { display: none; }
-.skill-import summary::after { content: "+"; font-size: 18px; color: var(--fg-muted); }
+.skill-import summary::after { content: "+"; font-size: var(--text-lg); color: var(--fg-muted); }
 .skill-import[open] summary::after { content: "−"; }
 .skill-import summary:focus-visible { outline: 1px solid var(--fg); outline-offset: -1px; }
 .skill-import p { margin: 0 0 10px; line-height: 1.5; color: var(--fg-muted); }
@@ -40121,7 +40123,7 @@ select option {
 #skill-import-url-btn:disabled { color: var(--fg-muted); cursor: wait; }
 #skill-import-url:focus, #skill-import-url-btn:is(:hover, :focus-visible) { border-color: var(--fg-strong); }
 #skill-import-status:not(:empty) { margin-top: 8px; }
-#skill-import-status span { font-size: 12px; font-variant-numeric: tabular-nums; }
+#skill-import-status span { font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
 #skill-import-status progress {
   display: block;
   appearance: none;
@@ -40191,7 +40193,7 @@ select option {
 #memory-modal .memory-tab {
   width: auto;
   min-width: 0;
-  font-size: 13px;
+  font-size: var(--text-base);
   padding: 9px 2px;
   border-radius: 0;
   background: transparent;
@@ -40211,7 +40213,7 @@ select option {
   padding-top: 16px;
   border-top: 1px solid var(--border-subtle);
 }
-#memory-modal .brain-recall { font-size: 13px; cursor: pointer; }
+#memory-modal .brain-recall { font-size: var(--text-base); cursor: pointer; }
 #memory-modal .memory-toolbar { max-height: none; gap: 10px; margin-top: 10px; }
 #memory-modal .memory-search-input {
   height: 36px;
@@ -40235,7 +40237,7 @@ select option {
   font: 13px/1.4 var(--font-ui);
   opacity: 1;
 }
-#memory-modal .memory-empty strong { color: var(--fg-strong); font-size: 15px; }
+#memory-modal .memory-empty strong { color: var(--fg-strong); font-size: var(--text-lg); }
 #memory-modal .memory-empty button { margin-top: 6px; color: var(--fg); }
 #memory-modal .memory-toolbar-btn, #memory-modal .memory-sort-btn {
   min-height: 32px;
@@ -40253,7 +40255,7 @@ select option {
 }
 @media (max-width: 480px) {
   #memory-modal .memory-tabs { justify-content: space-between; gap: 4px; }
-  #memory-modal .memory-tab { font-size: 12px; min-height: 40px; }
+  #memory-modal .memory-tab { font-size: var(--text-sm); min-height: 40px; }
   #memory-modal .memory-tab .memory-count { display: none; }
 }
 
@@ -40263,7 +40265,7 @@ select option {
   color: var(--fg);
   background-color: var(--bg);
   border: 1px solid var(--border-subtle);
-  box-shadow: 0 10px 32px rgba(0, 0, 0, .18);
+  box-shadow: var(--shadow-md);
 }
 .modal-content .modal-header h4 {
   color: var(--fg-strong);

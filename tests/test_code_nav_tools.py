@@ -2,7 +2,6 @@
 import os
 import shutil
 import asyncio
-import tempfile
 import pytest
 
 os.environ.setdefault("DATABASE_URL", "sqlite:////tmp/test_code_nav.db")
@@ -15,28 +14,24 @@ def _run(tool, content):
 
 
 @pytest.fixture
-def repo():
-    # Built under /tmp, which is on the default tool-path allowlist.
-    root = tempfile.mkdtemp(dir="/tmp", prefix="codenav_")
-    try:
-        with open(os.path.join(root, "a.py"), "w") as f:
-            f.write("import os\n# needle here\nprint('x')\n")
-        os.mkdir(os.path.join(root, "sub"))
-        with open(os.path.join(root, "sub", "b.txt"), "w") as f:
-            f.write("nothing\nNEEDLE upper\n")
-        os.mkdir(os.path.join(root, "sub", "deep"))
-        with open(os.path.join(root, "sub", "deep", "c.py"), "w") as f:
-            f.write("# deep python\n")
-        os.mkdir(os.path.join(root, "node_modules"))
-        with open(os.path.join(root, "node_modules", "dep.py"), "w") as f:
-            f.write("needle in dep\n")
-        g = os.path.join(root, ".git")
-        os.mkdir(g)
-        with open(os.path.join(g, "config"), "w") as f:
-            f.write("needle in git\n")
-        yield root
-    finally:
-        shutil.rmtree(root, ignore_errors=True)
+def repo(tmp_path):
+    root = tmp_path.as_posix()
+    with open(os.path.join(root, "a.py"), "w") as f:
+        f.write("import os\n# needle here\nprint('x')\n")
+    os.mkdir(os.path.join(root, "sub"))
+    with open(os.path.join(root, "sub", "b.txt"), "w") as f:
+        f.write("nothing\nNEEDLE upper\n")
+    os.mkdir(os.path.join(root, "sub", "deep"))
+    with open(os.path.join(root, "sub", "deep", "c.py"), "w") as f:
+        f.write("# deep python\n")
+    os.mkdir(os.path.join(root, "node_modules"))
+    with open(os.path.join(root, "node_modules", "dep.py"), "w") as f:
+        f.write("needle in dep\n")
+    g = os.path.join(root, ".git")
+    os.mkdir(g)
+    with open(os.path.join(g, "config"), "w") as f:
+        f.write("needle in git\n")
+    return root
 
 
 # ── grep ──────────────────────────────────────────────────────────────────
@@ -184,7 +179,7 @@ def test_ls_path_outside_rejected(repo):
 # ── read_file line range ───────────────────────────────────────────────────
 
 def test_read_file_offset_limit(repo):
-    p = os.path.join(repo, "lines.txt")
+    p = f"{repo}/lines.txt"
     with open(p, "w") as f:
         f.write("\n".join(f"line{i}" for i in range(1, 11)) + "\n")
     r = _run("read_file", f'{{"path": "{p}", "offset": 3, "limit": 2}}')

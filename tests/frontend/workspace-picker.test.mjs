@@ -35,7 +35,7 @@ function picker(states) {
 
 test('Windows selection survives connection loss during Compose restart', async () => {
   const {context, name, messages} = picker([
-    {ticket: 'abc'}, {state: 'switching'}, null,
+    {}, {ticket: 'abc'}, {state: 'switching'}, null,
     {state: 'selected', path: '/workspace', label: 'My project'},
   ]);
   await context.openWorkspaceBrowser();
@@ -45,7 +45,7 @@ test('Windows selection survives connection loss during Compose restart', async 
 });
 
 test('Windows cancellation leaves the original project active', async () => {
-  const {context} = picker([{ticket: 'abc'}, {state: 'cancelled'}]);
+  const {context} = picker([{}, {ticket: 'abc'}, {state: 'cancelled'}]);
   await context.openWorkspaceBrowser();
   assert.equal(context.getWorkspace(), 'previous');
 });

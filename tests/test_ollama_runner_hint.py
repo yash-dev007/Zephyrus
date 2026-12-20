@@ -11,11 +11,11 @@ now lives in OLLAMA_MISSING_HINT, contains no substitution tokens, and is
 emitted single-quoted.
 """
 import os
-import shutil
 import subprocess
 
 import pytest
 
+from core.platform_compat import find_bash
 from routes.cookbook_helpers import OLLAMA_MISSING_HINT, _bash_squote
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -44,7 +44,7 @@ def test_no_runner_echo_line_uses_backticks_in_double_quotes():
 
 
 def test_single_quoted_echo_prints_hint_literally():
-    bash = shutil.which("bash")
+    bash = find_bash()
     if not bash:
         pytest.skip("bash not available")
     out = subprocess.run(

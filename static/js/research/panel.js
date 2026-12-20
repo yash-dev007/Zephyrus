@@ -638,6 +638,10 @@ function _continueResearch(job) {
   };
   delete settings._endpointName;
   delete settings._modelName;
+  if (job.status === 'incomplete') {
+    delete settings.continue_from_session_id;
+    settings.max_rounds = 1;
+  }
   if (!settings.max_rounds && job.maxRounds) settings.max_rounds = job.maxRounds;
   if (!settings.max_time && job.maxTime) settings.max_time = job.maxTime;
   // Library cards only know the round count; keep the current time budget.
@@ -824,8 +828,8 @@ function _renderJobs() {
   container.innerHTML = '';
 
   const active = allJobs.filter(j => j.status === 'queued' || j.status === 'running' || j.status === 'error' || j.status === 'cancelled');
-  const past = allJobs.filter(j => j.status === 'done' && j._fromLibrary);
-  const recentDone = allJobs.filter(j => j.status === 'done' && !j._fromLibrary).reverse();
+  const past = allJobs.filter(j => jobs.hasReport(j) && j._fromLibrary);
+  const recentDone = allJobs.filter(j => jobs.hasReport(j) && !j._fromLibrary).reverse();
 
   // Keep the header "(N research)" chip in sync with the Past-section count.
   // _updateResearchCount fetches the library total only, which under-counts
@@ -1115,14 +1119,16 @@ function _buildJobCard(job) {
       if (typeof job.progress.total_sources === 'number') entry.synapse.setSourceCount(job.progress.total_sources);
     }
 
-  } else if (job.status === 'done') {
+  } else if (jobs.hasReport(job)) {
     // Library-loaded jobs have sources=null but pre-set sourceCount; fresh jobs
     // populate sources directly. Prefer the pre-set count if present.
     const srcCount = job.sources?.length ?? job.sourceCount ?? 0;
     // 0 sources = the research couldn't gather/extract anything — flag it.
     const failed = srcCount === 0;
     if (failed) card.classList.add('research-job-failed');
-    const doneBadge = failed
+    const doneBadge = job.status === 'incomplete'
+      ? `<span class="research-cat-badge research-cat-failed">Incomplete</span>`
+      : failed
       ? `<span class="research-cat-badge research-cat-failed">${_cancelIcon} no results</span>`
       : (job.category ? `<span class="research-cat-badge">${_esc(job.category)}</span>` : `<span class="research-cat-badge research-cat-standard">standard</span>`);
     const failNote = failed
@@ -1136,9 +1142,9 @@ function _buildJobCard(job) {
     const thumbnail = thumbUrl
       ? `<img class="research-job-thumb" src="${_esc(thumbUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer">`
       : '<span class="research-job-thumb research-job-thumb-empty" aria-hidden="true"></span>';
-    const continueBtn = failed
+    const continueBtn = failed && job.status !== 'incomplete'
       ? ''
-      : `<button class="research-job-action" data-action="continue" title="Run another round with this report as context">${_retryIcon} Continue</button>`;
+      : `<button class="research-job-action" data-action="continue" title="${job.status === 'incomplete' ? 'Retry the original question for one round' : 'Run another round with this report as context'}">${_retryIcon} ${job.status === 'incomplete' ? 'Retry (1 round)' : 'Continue'}</button>`;
     card.innerHTML = `
       <div class="research-job-header">
         <span class="research-job-query">${_esc(job.query)}</span>${doneBadge}

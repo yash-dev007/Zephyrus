@@ -108,7 +108,7 @@ async function _syncLibrary(options = {}) {
       const libData = await libRes.json();
       const dismissed = _loadDismissed();
       for (const item of (libData.research || [])) {
-        if (item.status !== 'done') continue;
+        if (!hasReport(item)) continue;
         if (dismissed.has(item.id)) continue;
         const elapsed = item.duration ? _parseDuration(item.duration) : 0;
         const existing = _jobs.find(j => j.id === item.id);
@@ -116,7 +116,7 @@ async function _syncLibrary(options = {}) {
           let changed = false;
           const updates = {
             query: item.query || existing.query,
-            status: 'done',
+            status: item.status,
             elapsed: elapsed || existing.elapsed || 0,
             sourceCount: item.source_count || existing.sourceCount || 0,
             thumbnail: item.thumbnail || existing.thumbnail || '',
@@ -133,7 +133,7 @@ async function _syncLibrary(options = {}) {
           continue;
         }
         _jobs.push({
-          id: item.id, query: item.query, status: 'done',
+          id: item.id, query: item.query, status: item.status,
           progress: {}, startedAt: (item.started_at || 0) * 1000,
           elapsed, result: null, sources: null, findings: null,
           sourceCount: item.source_count || 0,
@@ -231,7 +231,7 @@ export function removeJob(id) {
   if (idx >= 0) {
     const job = _jobs[idx];
     // Persist dismissal so it doesn't reappear from the library on reload.
-    if (job.status === 'done') _markDismissed([id]);
+    if (hasReport(job)) _markDismissed([id]);
     _jobs.splice(idx, 1);
   }
   _notify();
@@ -239,7 +239,7 @@ export function removeJob(id) {
 
 export function clearAll() {
   // Mark all completed jobs as dismissed so they don't reappear on reload.
-  const doneIds = _jobs.filter(j => j.status === 'done').map(j => j.id);
+  const doneIds = _jobs.filter(j => hasReport(j)).map(j => j.id);
   if (doneIds.length) _markDismissed(doneIds);
   for (const job of _jobs) {
     if (job._es) { job._es.close(); job._es = null; }
@@ -343,8 +343,8 @@ function _connectStream(job) {
       if (d.model && !job.modelName) job.modelName = d.model;
       if (d.final) {
         if (d.error) job.errorMsg = d.error;
-        _finishJob(job, d.status === 'done' ? 'done' : d.status === 'cancelled' ? 'cancelled' : 'error');
-        if (d.status === 'done') _fetchResult(job);
+        _finishJob(job, d.status);
+        if (hasReport(d)) _fetchResult(job);
         return;
       }
       _notify();
@@ -366,16 +366,20 @@ async function _pollFallback(job) {
     job.progress = d.progress || {};
     if (d.avg_duration) job.avgDuration = d.avg_duration;
     if (d.status !== 'running') {
-      _finishJob(job, d.status === 'done' ? 'done' : 'error');
-      if (d.status === 'done') _fetchResult(job);
+      _finishJob(job, d.status);
+      if (hasReport(d)) _fetchResult(job);
       return;
     }
     setTimeout(() => _pollFallback(job), 2000);
   } catch { _finishJob(job, 'error'); }
 }
 
+export function hasReport(job) {
+  return job.status === 'done' || job.status === 'incomplete';
+}
+
 function _finishJob(job, status) {
-  job.status = status;
+  job.status = ['done', 'incomplete', 'cancelled'].includes(status) ? status : 'error';
   if (job._es) { job._es.close(); job._es = null; }
   if (job._timerInterval) { clearInterval(job._timerInterval); job._timerInterval = null; }
   job.elapsed = Date.now() - (job.startedAt || Date.now());

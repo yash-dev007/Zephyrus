@@ -15,7 +15,7 @@ import time
 from datetime import datetime
 from typing import Callable, Dict, List, Optional, Set
 
-from src.research_utils import strip_thinking, is_low_quality, normalize_url, verify_citations
+from src.research_utils import strip_thinking, is_low_quality, normalize_url, extract_sources, validate_report, word_limit
 
 from src.goal_based_extractor import EXTRACTOR_SYSTEM
 from src.prompt_security import untrusted_context_message
@@ -126,7 +126,7 @@ report is already exhaustive.
 """
 
 FINAL_REPORT_PROMPT = """\
-Write a **long, detailed, comprehensive** research report answering this question:
+Write a well-sourced research report answering this question:
 
 **Question:** {question}
 
@@ -134,7 +134,7 @@ Write a **long, detailed, comprehensive** research report answering this questio
 {report}
 
 Requirements:
-- Write at MINIMUM 1500 words — this should be a thorough, magazine-quality article
+- {length_requirement}
 - Use clear ## headings and ### subheadings to organize into logical sections
 - Each section should have multiple detailed paragraphs, not just bullet points
 - Synthesize and analyze the information — explain WHY things matter, draw comparisons, provide context
@@ -283,7 +283,10 @@ class DeepResearcher:
             prior_urls: URLs already visited (won't be re-fetched).
         """
         self._start_time = time.time()
-        findings: List[Dict] = list(prior_findings) if prior_findings else []
+        findings = [dict(f) for f in prior_findings or [] if isinstance(f, dict)]
+        for number, finding in enumerate(findings, 1):
+            finding.setdefault("source_id", number)
+        next_id = max((f["source_id"] for f in findings), default=0) + 1
         report = prior_report or ""
 
         # PLAN: Analyze the question and create a research strategy
@@ -335,6 +338,9 @@ class DeepResearcher:
             # SEARCH + EXTRACT
             round_findings = await self._search_and_extract(queries, question)
             if round_findings:
+                for finding in round_findings:
+                    finding["source_id"] = next_id
+                    next_id += 1
                 findings.extend(round_findings)
                 consecutive_empty_rounds = 0
                 logger.info(f"Round {round_num}: extracted {len(round_findings)} findings")
@@ -393,7 +399,7 @@ class DeepResearcher:
                     "Synthesis produced no report; returning %d gathered "
                     "finding(s) as a fallback", len(findings)
                 )
-                return self._fallback_report(question, findings)
+                return self._verify_final_citations(question, self._fallback_report(question, findings), extract_sources(findings))
             return "No information could be gathered for this question."
 
         self.evolving_report = report  # preserve pre-synthesis report
@@ -928,8 +934,13 @@ class DeepResearcher:
     # ------------------------------------------------------------------
     async def _final_report(self, question: str, report: str) -> str:
         """LLM writes a polished final report, retrying if too short."""
-        ledger = self._source_ledger()
+        limit = word_limit(question)
+        sources = extract_sources(self.findings)
+        ledger_sources = sources[:60]
+        ledger = "\n".join(f"[{s['source_id']}] {s['title']} — {s['url']}" for s in ledger_sources)
         prompt = FINAL_REPORT_PROMPT.format(
+            length_requirement=(f"Use at most {limit} words including headings and citations." if limit is not None
+                                else "Write at MINIMUM 1500 words."),
             question=question,
             report=report,
         )
@@ -954,7 +965,7 @@ class DeepResearcher:
             )
 
             # If report is too short, ask the LLM to expand it
-            if len(result.split()) < 400:
+            if limit is None and len(result.split()) < 400:
                 logger.info(f"Final report too short ({len(result.split())} words), requesting expansion")
                 self._emit(phase="writing", message="Expanding report...")
                 expanded = await self._llm(
@@ -979,33 +990,20 @@ class DeepResearcher:
                 if len(expanded.split()) > len(result.split()):
                     result = expanded
 
-            return self._verify_final_citations(result)
         except Exception as e:
             logger.error(f"Final report generation failed: {e}")
-            return self._verify_final_citations(report)  # return evolving report
+            result = report
+        return self._verify_final_citations(question, result, sources, ledger_sources)
 
-    def _source_ledger(self, limit: int = 60) -> str:
-        """Build a deterministic numbered ledger from fetched sources."""
-        seen = set()
-        lines = []
-        for index, item in enumerate(self.analyzed_urls, 1):
-            url = (item or {}).get("url", "")
-            key = normalize_url(url)
-            if not key or key in seen:
-                continue
-            seen.add(key)
-            title = (item or {}).get("title", "") or url
-            lines.append(f"[{len(lines) + 1}] {title} — {url}")
-            if len(lines) >= limit:
-                break
-        return "\n".join(lines)
-
-    def _verify_final_citations(self, report_md: str) -> str:
-        """Strip markdown links that were never fetched during this run."""
-        allowed = set(self.urls_fetched)
-        allowed.update(item.get("url", "") for item in self.analyzed_urls if item)
-        cleaned, stats = verify_citations(report_md or "", allowed)
+    def _verify_final_citations(self, question, report_md, sources, ledger_sources=None):
+        stats = {}
+        cleaned, self.validation_errors = validate_report(
+            question, strip_thinking(report_md or ""), sources, stats=stats, ledger_sources=ledger_sources,
+        )
         self._final_citation_stats = stats
+        if self.validation_errors:
+            reason = " ".join(self.validation_errors)
+            cleaned = f"**Incomplete report.** {reason} Retry with one research round.\n\n{cleaned}"
         if stats.get("citations_stripped"):
             logger.warning(
                 "Stripped %d unverified citation(s); %d verified",
@@ -1163,7 +1161,7 @@ class DeepResearcher:
             evidence = f.get("evidence", "")
             # Use summary if available, fall back to truncated evidence
             content = summary if summary else (evidence[:1000] if evidence else "(no content)")
-            parts.append(f"**Finding {i}** — [{title}]({url})\n{content}")
+            parts.append(f"**Finding {f.get('source_id', i)}** — [{title}]({url})\n{content}")
         return "\n\n".join(parts)
 
     def _fallback_report(self, question: str, findings: List[Dict]) -> str:
@@ -1207,6 +1205,8 @@ class DeepResearcher:
                 "llm_calls": llm_calls,
                 "by_stage": {k: dict(v) for k, v in self.usage.items()},
             }
+        if getattr(self, "validation_errors", None):
+            stats["validation_errors"] = self.validation_errors
         if self._final_citation_stats:
             stats["citations"] = dict(self._final_citation_stats)
         return stats

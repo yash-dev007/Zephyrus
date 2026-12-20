@@ -6,34 +6,46 @@ from services.memory import skill_importer as si
 
 
 # ── _BundleResolver strategies ────────────────────────────────────────────
-def test_bundle_resolver_skill_file(monkeypatch):
+@pytest.fixture(params=[False, True], ids=["without-progress", "with-progress"])
+def progress(request):
+    events = []
+    yield events.append if request.param else None
+    if request.param:
+        assert events[0] == 0
+
+
+def test_bundle_resolver_skill_file(monkeypatch, progress):
     monkeypatch.setattr(si, "_fetch_text", lambda url: "# skill")
     monkeypatch.setattr(
         si,
         "_list_github_dir",
         lambda src, rel, out, **kw: out.update({"skills/x/notes.md": "n"}),
     )
-    src = si.ResolvedSource(
-        owner="o", repo="r", ref="main", path="skills/x/SKILL.md"
-    )
-
-    files = si._BundleResolver(src).resolve()
+    files, _ = si.fetch_skill_bundle("https://github.com/o/r/blob/main/skills/x/SKILL.md", progress=progress)
 
     assert files["skills/x/SKILL.md"] == "# skill"
     assert files["skills/x/notes.md"] == "n"
 
 
-def test_bundle_resolver_path_falls_back_to_single_markdown(monkeypatch):
-    monkeypatch.setattr(si, "_try_fetch_skill_dir", lambda src, path, files: False)
-    monkeypatch.setattr(si, "_try_fetch_text", lambda url: "# single")
-    src = si.ResolvedSource(owner="o", repo="r", ref="main", path="docs/guide.md")
+def test_bundle_resolver_folder(monkeypatch, progress):
+    def list_folder(src, path, files, **kwargs):
+        assert kwargs["progress"] is progress
+        files[f"{path}/SKILL.md"] = "# Folder"
 
-    files = si._BundleResolver(src).resolve()
+    monkeypatch.setattr(si, "_list_github_dir", list_folder)
+    files, _ = si.fetch_skill_bundle("https://github.com/o/r/tree/main/skills/x", progress=progress)
+    assert files == {"skills/x/SKILL.md": "# Folder"}
+
+
+def test_bundle_resolver_path_falls_back_to_single_markdown(monkeypatch, progress):
+    monkeypatch.setattr(si, "_try_fetch_skill_dir", lambda src, path, files, progress: False)
+    monkeypatch.setattr(si, "_try_fetch_text", lambda url: "# single")
+    files, _ = si.fetch_skill_bundle("https://github.com/o/r/blob/main/docs/guide.md", progress=progress)
 
     assert files == {"docs/guide.md": "# single"}
 
 
-def test_bundle_resolver_root_requires_skill_md(monkeypatch):
+def test_bundle_resolver_root_requires_skill_md(monkeypatch, progress):
     monkeypatch.setattr(
         si,
         "_list_github_dir",
@@ -44,10 +56,8 @@ def test_bundle_resolver_root_requires_skill_md(monkeypatch):
         raise si.SkillImportError("404")
 
     monkeypatch.setattr(si, "_fetch_text", _missing)
-    src = si.ResolvedSource(owner="o", repo="r", ref="main", path="")
-
     with pytest.raises(si.SkillImportError, match="No SKILL.md"):
-        si._BundleResolver(src).resolve()
+        si.fetch_skill_bundle("https://github.com/o/r", progress=progress)
 
 
 # ── _github_get retry / terminal behaviour ────────────────────────────────

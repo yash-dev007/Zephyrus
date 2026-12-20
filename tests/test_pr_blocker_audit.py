@@ -726,6 +726,7 @@ def test_color_auto_requires_terminal_and_support(monkeypatch):
 
     monkeypatch.setattr(audit.sys.stdout, "isatty", lambda: True)
     monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.setattr(audit, "enable_windows_vt_mode", lambda: True)
     monkeypatch.setitem(audit.os.environ, "TERM", "xterm-256color")
     assert audit.should_use_color(args)
 

@@ -40,8 +40,9 @@ services:
       - HF_TOKEN=${HF_TOKEN:-}
       - HUGGING_FACE_HUB_TOKEN=${HUGGING_FACE_HUB_TOKEN:-}
       - SEARXNG_INSTANCE=http://searxng:8080
-      - SEARXNG_GENERAL_ENGINES=${SEARXNG_GENERAL_ENGINES:-bing}
-      - SEARXNG_NEWS_ENGINES=${SEARXNG_NEWS_ENGINES:-bing news}
+      - ZEPHYRUS_BROWSER_MCP_URL=http://browser:8931/mcp
+      - SEARXNG_GENERAL_ENGINES=${SEARXNG_GENERAL_ENGINES:-yandex,mwmbl}
+      - SEARXNG_NEWS_ENGINES=${SEARXNG_NEWS_ENGINES:-bing news,yandex,mwmbl}
       - SEARXNG_FALLBACK_ENGINES=${SEARXNG_FALLBACK_ENGINES:-bing,google}
       - CHROMADB_HOST=chromadb
       - CHROMADB_PORT=8000
@@ -86,10 +87,13 @@ services:
       - NVIDIA_VISIBLE_DEVICES=all
       - NVIDIA_DRIVER_CAPABILITIES=compute,utility
     depends_on:
+      browser:
+        condition: service_started
       searxng:
         condition: service_healthy
       chromadb:
         condition: service_started
+    networks: [default, browser_net]
     restart: unless-stopped
     # NVIDIA overlay (from docker/gpu.nvidia.yml).
     deploy:
@@ -108,6 +112,22 @@ services:
       - chromadb-data:/chroma/chroma
     environment:
       - ANONYMIZED_TELEMETRY=FALSE
+    restart: unless-stopped
+
+  # No published port, app mounts or credentials. Only the app joins this
+  # network. Keep Chromium sandboxed using Playwright's user namespace rules.
+  browser:
+    build: ./docker/browser
+    init: true
+    networks: [browser_net]
+    cap_drop: [ALL]
+    cap_add: [SYS_CHROOT]
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=./docker/browser/seccomp_profile.json
+    read_only: true
+    tmpfs:
+      - /tmp:size=512m,mode=1777
     restart: unless-stopped
 
   searxng:
@@ -172,6 +192,9 @@ services:
     environment:
       - NTFY_BASE_URL=${NTFY_BASE_URL:-http://localhost:8091}
     restart: unless-stopped
+
+networks:
+  browser_net:
 
 volumes:
   searxng-data:

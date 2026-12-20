@@ -1118,10 +1118,12 @@ function _showForm(existing, initTaskType, initTriggerType) {
         </select>
         <div id="task-form-action-extra"></div>
       `;
+      const sel = typeOpts.querySelector('#task-form-action');
       _fetchActions().then(actions => {
-        const sel = document.getElementById('task-form-action');
-        if (!sel) return;
-        sel.innerHTML = '';
+        sel.replaceChildren(new Option('Select an action', ''));
+        if (existing?.action && !actions.some(a => a.name === existing.action)) {
+          sel.add(new Option(existing.action, existing.action, true, true));
+        }
         for (const a of actions) {
           const opt = document.createElement('option');
           opt.value = a.name;
@@ -1886,6 +1888,9 @@ async function _renderActivityView() {
     }
     _activityEntries = runs.map(r => {
       let resultText = r.result || r.error || '';
+      if (r.status === 'aborted' && r.error && r.error !== resultText) {
+        resultText = r.error + '\n\n' + resultText;
+      }
       if (!resultText) {
         if (r.status === 'queued')  resultText = '_Queued — waiting for a free slot…_';
         if (r.status === 'running') resultText = '_Running…_';

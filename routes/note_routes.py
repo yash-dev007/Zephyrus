@@ -23,6 +23,15 @@ logger = logging.getLogger(__name__)
 # Request models
 # ---------------------------------------------------------------------------
 
+def _validate_items(items):
+    if not isinstance(items, list) or any(
+        not isinstance(item, dict) or not isinstance(item.get("text"), str)
+        or not isinstance(item.get("done", False), bool)
+        for item in items
+    ):
+        raise HTTPException(400, "Invalid checklist items")
+
+
 class NoteCreate(BaseModel):
     title: str = ""
     content: Optional[str] = None
@@ -551,6 +560,8 @@ def setup_note_routes(task_scheduler=None, upload_handler=None):
     @router.post("")
     def create_note(request: Request, body: NoteCreate):
         user = _owner(request)
+        if body.items is not None:
+            _validate_items(body.items)
         _reserve_note_uploads(
             user,
             body.image_url,
@@ -615,6 +626,8 @@ def setup_note_routes(task_scheduler=None, upload_handler=None):
             if user is not None and note.owner != user:
                 raise HTTPException(404, "Note not found")
 
+            if body.items is not None:
+                _validate_items(body.items)
             _reserve_note_uploads(
                 user,
                 body.image_url,
@@ -728,7 +741,11 @@ def setup_note_routes(task_scheduler=None, upload_handler=None):
                 raise HTTPException(404, "Note not found")
             if not note.items:
                 raise HTTPException(400, "Note has no checklist items")
-            items = json.loads(note.items)
+            try:
+                items = json.loads(note.items)
+            except (ValueError, TypeError):
+                raise HTTPException(400, "Invalid checklist items")
+            _validate_items(items)
             if index < 0 or index >= len(items):
                 raise HTTPException(400, f"Item index {index} out of range")
             items[index]["done"] = not items[index].get("done", False)

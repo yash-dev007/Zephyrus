@@ -309,7 +309,8 @@ def test_cancel_deletes_checkpoint(tmp_path, monkeypatch):
     assert handler._active_tasks["sess-1"]["status"] == "cancelled"
 
 
-def test_release_finished_deletes_checkpoint(tmp_path, monkeypatch):
+@pytest.mark.parametrize("status", ["done", "incomplete"])
+def test_release_finished_deletes_checkpoint(tmp_path, monkeypatch, status):
     from src.research_handler import ResearchHandler
     import src.research_handler as rh
     handler = ResearchHandler()
@@ -318,7 +319,7 @@ def test_release_finished_deletes_checkpoint(tmp_path, monkeypatch):
     entry = {
         "query": "q",
         "owner": "u",
-        "status": "done",
+        "status": status,
         "ephemeral": False,
         "task": None,
         "progress_event": None,
@@ -340,7 +341,7 @@ async def test_final_report_verifies_citations_end_to_end():
     researcher.max_report_tokens = 500
     researcher.urls_fetched = ["https://allowed.test/source"]
     researcher.analyzed_urls = []
-    researcher.findings = []
+    researcher.findings = [{"source_id": 1, "url": researcher.urls_fetched[0], "summary": "Verified source content"}]
     researcher._final_citation_stats = {}
     researcher._emit = lambda **kwargs: None
 
@@ -359,7 +360,8 @@ async def test_final_report_verifies_citations_end_to_end():
     assert researcher._final_citation_stats["citations_verified"] == 1
     assert researcher._final_citation_stats["citations_stripped"] == 1
 
-def test_purge_expired_ephemeral_deletes_checkpoint(tmp_path, monkeypatch):
+@pytest.mark.parametrize("status", ["done", "incomplete"])
+def test_purge_expired_ephemeral_deletes_checkpoint(tmp_path, monkeypatch, status):
     from src.research_handler import ResearchHandler
     import src.research_handler as rh
     handler = ResearchHandler()
@@ -368,7 +370,7 @@ def test_purge_expired_ephemeral_deletes_checkpoint(tmp_path, monkeypatch):
     entry = {
         "query": "q",
         "owner": "u",
-        "status": "done",
+        "status": status,
         "ephemeral": True,
         "task": None,
         "progress_event": None,

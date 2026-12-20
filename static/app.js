@@ -3879,7 +3879,9 @@ function startZephyrusApp() {
 
   // Auto-focus input on load
   if (messageInput) {
-    setTimeout(() => messageInput.focus(), 100);
+    setTimeout(() => {
+      if (document.activeElement === document.body) messageInput.focus();
+    }, 100);
   }
 
   // Add drag and drop handlers for the chat container
@@ -4098,7 +4100,7 @@ function startZephyrusApp() {
 
   // Auto-focus message input on load
   const msgEl = document.getElementById('message');
-  if (msgEl) msgEl.focus();
+  if (msgEl && document.activeElement === document.body) msgEl.focus();
   
   // Initialize mouse-based drag for sidebar sections
   const sidebar = document.getElementById('sidebar');

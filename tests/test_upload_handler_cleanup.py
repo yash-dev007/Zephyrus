@@ -689,8 +689,14 @@ def test_remaining_durable_writers_reserve_before_commit(monkeypatch):
             ),
         )
 
+        blank = asyncio.run(EditDocumentTool().execute(
+            "<<<FIND>>>\n\n<<<REPLACE>>>\nNew body\n<<<END>>>",
+            {"doc_id": "email-document", "owner": "alice"},
+        ))
+        assert "FIND text cannot be blank" in blank["error"]
+
         document_result = asyncio.run(EditDocumentTool().execute(
-            "<<<FIND>>>\n\n<<<REPLACE>>>\n"
+            "<<<FIND>>>\nOld body\n<<<REPLACE>>>\n"
             f"See /api/upload/{upload_id}\n<<<END>>>",
             {"doc_id": "email-document", "owner": "alice"},
         ))

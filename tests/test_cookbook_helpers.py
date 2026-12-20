@@ -431,7 +431,7 @@ def test_pip_install_attempt_failure_propagates_real_exit_code():
 
 def test_pip_install_attempt_success_exits_zero():
     """When pip succeeds, the subshell should exit 0."""
-    snippet = _pip_install_attempt("python3 -c 'pass'")
+    snippet = _pip_install_attempt(f'"{Path(sys.executable).as_posix()}" -c "pass"')
     result = subprocess.run(
         [find_bash() or "bash", "-c", snippet],
         capture_output=True,

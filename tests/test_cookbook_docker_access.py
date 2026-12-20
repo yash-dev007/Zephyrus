@@ -56,6 +56,7 @@ async def test_container_cli_only_is_rejected(monkeypatch, tmp_path):
     assert "docker/host-docker.yml" in message
 
 
+@pytest.mark.skipif(not hasattr(socket, "AF_UNIX"), reason="Requires Unix domain sockets")
 @pytest.mark.asyncio
 async def test_container_opt_in_with_unix_socket_is_allowed(monkeypatch, tmp_path):
     monkeypatch.setattr(cookbook_routes.shutil, "which", lambda binary: "/usr/bin/docker")
@@ -175,6 +176,7 @@ async def test_local_container_serve_allows_generated_docker_exec_when_enabled(
     monkeypatch,
     tmp_path,
 ):
+    monkeypatch.setattr(cookbook_routes, "IS_WINDOWS", False)
     checked_binaries = []
     launched_commands = []
 

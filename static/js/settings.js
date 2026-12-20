@@ -3647,9 +3647,7 @@ async function initUnifiedIntegrations() {
       // Need at least a name or email; address-only entries without a
       // name aren't useful as a contact.
       if (!name && !email) { (name ? el('cm-add-email') : el('cm-add-name')).focus(); return; }
-      try {
-        await fetch('/api/contacts/add', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, email, phone, address }) });
-      } catch (_) {}
+      if (!await saveContactChange('/api/contacts/add', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, email, phone, address }) })) return;
       el('cm-add-name').value = '';
       el('cm-add-email').value = '';
       if (el('cm-add-phone')) el('cm-add-phone').value = '';
@@ -3728,6 +3726,23 @@ async function initUnifiedIntegrations() {
       }
     });
     await _renderContactsManager();
+  }
+
+  async function saveContactChange(url, options) {
+    try {
+      const response = await fetch(url, options);
+      const data = await response.json();
+      if (data.message === 'Already exists') {
+        uiModule.showError('A contact with this email or phone already exists.');
+      } else if (response.ok && data.success) {
+        return true;
+      } else {
+        uiModule.showError(data.error || data.detail || 'Contact change failed.');
+      }
+    } catch {
+      uiModule.showError('Could not confirm the contact change. Check your connection.');
+    }
+    return false;
   }
 
   // Render the contacts list inside the manager card with inline edit +
@@ -3832,9 +3847,7 @@ async function initUnifiedIntegrations() {
           phones: row.querySelector('.contact-edit-phones').value.split(',').map(s => s.trim()).filter(Boolean),
           address: row.querySelector('.contact-edit-address')?.value.trim() || '',
         };
-        try {
-          await fetch('/api/contacts/' + encodeURIComponent(uid), { method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-        } catch (_) {}
+        if (!await saveContactChange('/api/contacts/' + encodeURIComponent(uid), { method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })) return;
         await _renderContactsManager();
       });
       row.querySelector('.contact-del')?.addEventListener('click', async () => {
@@ -3842,9 +3855,7 @@ async function initUnifiedIntegrations() {
           ? await uiModule.styledConfirm('Delete this contact?', { confirmText: 'Delete', danger: true })
           : window.confirm('Delete this contact?');
         if (!ok) return;
-        try {
-          await fetch('/api/contacts/' + encodeURIComponent(uid), { method: 'DELETE', credentials: 'same-origin' });
-        } catch (_) {}
+        if (!await saveContactChange('/api/contacts/' + encodeURIComponent(uid), { method: 'DELETE', credentials: 'same-origin' })) return;
         await _renderContactsManager();
       });
     });

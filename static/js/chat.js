@@ -4457,9 +4457,9 @@ import agentsModule from './agentsPanel.js';
       }
       const data = await res.json();
 
-      if (data.status === 'done') {
+      if (['done', 'incomplete'].includes(data.status)) {
         // Fetch and render the completed result
-        _notifyResearchComplete(sessionId, data.query || '');
+        if (data.status === 'done') _notifyResearchComplete(sessionId, data.query || '');
         if (sessionModule && sessionModule.clearResearching) sessionModule.clearResearching(sessionId);
         const resultRes = await fetch(`${API_BASE}/api/research/result/${sessionId}`, { method: 'POST' });
         if (resultRes.ok) {
@@ -4633,8 +4633,8 @@ import agentsModule from './agentsPanel.js';
             _researchingStreamIds.delete(sessionId);
             if (sessionModule && sessionModule.clearResearching) sessionModule.clearResearching(sessionId);
 
-            if (pollData.status === 'done') {
-              _notifyResearchComplete(sessionId, data.query || '');
+            if (['done', 'incomplete'].includes(pollData.status)) {
+              if (pollData.status === 'done') _notifyResearchComplete(sessionId, data.query || '');
               const rRes = await fetch(`${API_BASE}/api/research/result/${sessionId}`, { method: 'POST' });
               if (rRes.ok) {
                 const rData = await rRes.json();

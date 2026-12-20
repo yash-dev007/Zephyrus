@@ -145,23 +145,39 @@ def test_svg_icon_exports_are_valid_svg(node_available):
     assert out["bad"] == [], f"non-svg icon export(s): {out['bad']}"
 
 
-def test_wave_frames_is_valid_animation_strip(node_available):
-    """`WAVE_FRAMES` powers the streaming-pane "thinking" animation.
-    Pin: array of equal-length non-empty strings — frames of different
-    lengths would visibly jitter the layout."""
-    script = textwrap.dedent("""
-        const { WAVE_FRAMES } = await import('./static/js/compare/icons.js');
-        const lengths = new Set(WAVE_FRAMES.map(f => [...f].length));
-        console.log(JSON.stringify({
-          count: WAVE_FRAMES.length,
-          unique_lengths: lengths.size,
-          all_strings: WAVE_FRAMES.every(f => typeof f === 'string' && f.length > 0),
-        }));
-    """)
-    out = _run_node(script)
-    assert out["count"] > 0
-    assert out["unique_lengths"] == 1, "WAVE_FRAMES must be equal-length frames"
-    assert out["all_strings"] is True
+def test_compare_interrupted_indicators(tmp_path):
+    from tests.test_slash_composer_browser import ComposerFixture, run_browser_checks
+
+    class CompareFixture(ComposerFixture):
+        custom_checks = r"""<output id="test-result"></output>
+<script type="module">
+const result = document.querySelector('#test-result');
+try {
+  await import('/static/app.js');
+  const {streamToPane} = await import('/static/js/compare/stream.js');
+  const original = window.fetch;
+  window.fetch = async (url, options) => {
+    if (!String(url).endsWith('/api/chat_stream')) return original(url, options);
+    return new Response('data: {"type":"tool_start","tool":"read_file"}\n');
+  };
+  await Promise.all([0, 1].map(async index => {
+    const pane = document.createElement('div');
+    pane.innerHTML = '<div class="body"></div>';
+    document.body.append(pane);
+    let indicator;
+    new MutationObserver(() => {
+      indicator ||= pane.querySelector('.running .agent-thread-wave > *');
+    }).observe(pane, {childList: true, subtree: true});
+    await streamToPane(index, 'session-' + index, 'test', pane, {mode:'agent'});
+    if (!indicator || pane.querySelector('.agent-thread-wave, .running') ||
+        pane.querySelector('.agent-thread-status')?.textContent !== 'Interrupted')
+      throw Error('Pane ' + index + ' did not stop its indicator: ' + pane.textContent);
+  }));
+  result.textContent = 'passed';
+} catch (error) { result.textContent = String(error.stack || error); }
+</script>"""
+
+    run_browser_checks(tmp_path, fixture=CompareFixture)
 
 
 def test_storage_keys_are_namespaced(node_available):

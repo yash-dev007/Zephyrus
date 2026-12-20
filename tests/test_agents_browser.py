@@ -84,13 +84,16 @@ try {
     throw Error(message);
   };
   const check = (value, message) => { if (!value) throw Error(message); };
-  sessions.createDirectChat('http://fixture.test', 'fixture-model', 'fixture');
+  sessions.setCurrentSessionId('fixture-session');
   await until(() => document.querySelector('#rail-agents'), 'agents rail missing');
   document.querySelector('#rail-agents').click();
-  await until(() => document.querySelector('#agents-pane'), 'agents panel did not open');
+  await until(() => document.querySelector('#agents-modal'), 'agents panel did not open');
   await until(() => document.querySelector('.agents-exec-row'), 'no agent row');
-  check(document.querySelector('#agents-graph'), 'task graph missing');
-  check(document.querySelector('.agents-plan-card'), 'plan card missing');
+  document.querySelector('.agents-exec-row').click();
+  await until(() => document.querySelector('.agents-inspector-content'), 'empty inspector');
+  [...document.querySelectorAll('.agents-nav-btn')].find(b => b.textContent.includes('Plan & tasks')).click();
+  await until(() => document.querySelector('#agents-graph g'), 'task graph missing');
+  await until(() => document.querySelector('.agents-plan-card'), 'plan card missing');
   check(document.querySelector('.agents-nav'), 'navigation missing');
   check(document.querySelector('.agents-inspector'), 'inspector missing');
   document.querySelector('#agents-spawn-btn').click();
@@ -133,6 +136,10 @@ class AgentsFixture(SimpleHTTPRequestHandler):
             return self._json({"plan": PLAN})
         if re.match(r"^/api/chat/[^/]+/agents/[^/]+$", self.path):
             return self._json(AGENT)
+        if self.path.startswith("/static/"):
+            self.path = self.path[len("/static"):]
+        elif self.path.startswith("/api/"):
+            return self._json({})
         return super().do_GET()
 
     def _json(self, payload):

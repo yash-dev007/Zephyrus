@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Optional, Dict
 
 from core.atomic_io import atomic_write_json
-from src.research_utils import strip_thinking, is_low_quality
+from src.research_utils import strip_thinking, is_low_quality, extract_sources, validate_report, word_limit
 from src.constants import DEEP_RESEARCH_DIR
 
 logger = logging.getLogger(__name__)
@@ -27,7 +27,7 @@ _RESEARCH_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9-]{1,128}$")
 
 # Statuses after which a task entry is finished and its bulky payload is dead
 # weight. "running" is the only live status.
-_TERMINAL_STATUSES = ("done", "error", "cancelled")
+_TERMINAL_STATUSES = ("done", "incomplete", "error", "cancelled")
 
 # How long a finished entry keeps its full payload before being trimmed. Long
 # enough that an in-flight SSE stream or a result-peek right after completion
@@ -492,6 +492,8 @@ class ResearchHandler:
                 event_obj.set()
 
         def _mark_complete(status: str):
+            if status == "done" and (entry.get("stats") or {}).get("validation_errors"):
+                status = "incomplete"
             entry["status"] = status
             entry["completed_at"] = time.time()
             event_obj = entry.get("progress_event")
@@ -689,6 +691,10 @@ class ResearchHandler:
             return False
 
         entry["sources"] = self._extract_sources(findings)
+        report, errors = validate_report(query, strip_thinking(report), entry["sources"], stats=stats.setdefault("citations", {}))
+        if errors:
+            stats["validation_errors"] = errors
+            report = "**Incomplete report.** " + " ".join(errors) + " Retry with one research round.\n\n" + report
         entry["raw_findings"] = self._extract_raw_findings(findings)
         entry["stats"] = stats
         entry["raw_report"] = strip_thinking(report)
@@ -881,7 +887,7 @@ class ResearchHandler:
         """Get the completed research result."""
         if session_id in self._active_tasks:
             entry = self._active_tasks[session_id]
-            if entry["status"] in ("done", "error", "cancelled"):
+            if entry["status"] in _TERMINAL_STATUSES:
                 return entry.get("result")
         # Check disk (skip consumed results)
         path = _research_json_path(session_id)
@@ -938,25 +944,7 @@ class ResearchHandler:
                 logger.warning(f"Failed to read raw findings for {session_id}: {e}")
         return None
 
-    @staticmethod
-    def _extract_sources(findings: list) -> list:
-        """Extract deduplicated [{url, title}] from findings, filtering low-quality ones."""
-        seen = set()
-        sources = []
-        for f in findings:
-            if not isinstance(f, dict):
-                continue
-            url = f.get("url", "")
-            title = f.get("title", "") or url
-            summary = f.get("summary", "") or f.get("evidence", "")
-            if url and url not in seen and not is_low_quality(summary):
-                seen.add(url)
-                entry = {"url": url, "title": title}
-                og_img = f.get("og_image", "")
-                if og_img:
-                    entry["image"] = og_img
-                sources.append(entry)
-        return sources
+    _extract_sources = staticmethod(extract_sources)
 
     @staticmethod
     def _extract_raw_findings(findings: list) -> list:
@@ -972,7 +960,10 @@ class ResearchHandler:
                 evidence = f.get("evidence", "")
                 content = summary if summary else (evidence[:2000] if evidence else "")
                 if url and content and not is_low_quality(content):
-                    items.append({"url": url, "title": title, "summary": content})
+                    item = {"url": url, "title": title, "summary": content}
+                    if "source_id" in f:
+                        item["source_id"] = f["source_id"]
+                    items.append(item)
             return items
         except Exception as e:
             logger.warning(f"Failed to extract raw findings: {e}")
@@ -1420,6 +1411,8 @@ class ResearchHandler:
     ) -> str:
         """Format research report with sources and expandable raw findings."""
         full_report = strip_thinking(full_report)
+        if word_limit(query) is not None:
+            return full_report
         summary_lines = [
             f"**Duration:** {elapsed:.1f}s",
             f"**Rounds:** {stats.get('Rounds', stats.get('Findings', '?'))}",
@@ -1441,19 +1434,9 @@ class ResearchHandler:
         analyzed_urls_section = ""
         url_items = analyzed_urls if analyzed_urls is not None else findings
         if findings or url_items:
-            seen_urls = set()
-            source_lines = []
+            source_lines = [f"- [{source['title']}]({source['url']})" for source in extract_sources(findings or [])]
             analyzed_seen = set()
             analyzed_lines = []
-            for finding in findings or []:
-                if not isinstance(finding, dict):
-                    continue
-                url = finding.get("url", "")
-                title = finding.get("title", "") or url
-                summary = finding.get("summary", "") or finding.get("evidence", "")
-                if url and url not in seen_urls and not is_low_quality(summary):
-                    seen_urls.add(url)
-                    source_lines.append(f"- [{title}]({url})")
             for item in url_items or []:
                 if not isinstance(item, dict):
                     continue

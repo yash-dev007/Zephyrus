@@ -94,7 +94,7 @@ def test_ice_arctic_palette_is_the_only_root_definition():
     # selects it feeds stay dark with no light override to opt out of.
     assert "--bg: #000000;" in root_block
     assert f"--fg: {FG};" in root_block
-    assert "--panel: #141c23;" in root_block
+    assert "--panel: var(--bg);" in root_block
     assert "--select-bg: var(--bg);" in root_block
     assert "--select-fg: var(--fg);" in root_block
     assert ":root.light" not in css
@@ -151,7 +151,7 @@ def test_login_palette_matches_app_root():
 
     for token in (
         "--bg: #000000",
-        "--panel: #141c23",
+        "--panel: var(--bg)",
         f"--border: {BORDER}",
         f"--fg: {FG}",
         f"--fg-muted: {FG_MUTED}",

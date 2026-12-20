@@ -45,7 +45,9 @@ try {
   showToast('Archived', {...action, duration: 200});
   const button = el.querySelector('.toast-action');
   button.focus();
+  check(document.activeElement === button, 'Undo did not receive focus');
   await wait(300);
+  check(document.activeElement === button, 'Focus moved to ' + document.activeElement.id);
   check(el.classList.contains('show'), 'expired during keyboard navigation');
   button.blur();
   await wait(300);

@@ -293,10 +293,8 @@ class PersonalDocsManager:
                 except Exception as e:
                     logger.error(f"Failed to index directory {directory}: {e}")
             
-            # Refresh the local index to include the new directory
-            self.refresh_index()
-        else:
-            logger.info(f"Directory already indexed: {directory}")
+        # A repeat upload can add files to an already tracked directory.
+        self.refresh_index()
 
     def remove_directory(self, directory: str):
         """Remove a directory from the tracking list."""

@@ -831,10 +831,10 @@ class TaskScheduler:
                     release_executing=release_executing,
                     gate_foreground=True,
                 )
-        except asyncio.CancelledError:
+        except asyncio.CancelledError as exc:
             # If cancellation happens while queued behind the semaphore,
             # _execute_task_locked never runs and cannot update the Activity row.
-            self._mark_run_aborted(task_id, run_id)
+            self._mark_run_aborted(task_id, run_id, "Paused because Zephyrus became active" if exc.args == ("foreground",) else "Stopped by user")
             self._defer_immediately_due_task(task_id, delay=timedelta(minutes=15))
             raise
         finally:
@@ -951,7 +951,6 @@ class TaskScheduler:
             # previous llm/research run's model. The executors set it once the
             # model is resolved.
             self._last_run_model = None
-            foreground_cancel = {"hit": False}
             foreground_monitor = None
             if gate_foreground:
                 current_task = asyncio.current_task()
@@ -965,10 +964,9 @@ class TaskScheduler:
                     while True:
                         await asyncio.sleep(0.25)
                         if has_foreground_activity():
-                            foreground_cancel["hit"] = True
                             logger.info("Task '%s' interrupted because Zephyrus became active", task.name)
                             if current_task:
-                                current_task.cancel()
+                                current_task.cancel("foreground")
                             return
 
                 foreground_monitor = asyncio.create_task(_cancel_if_foreground_active())
@@ -1010,10 +1008,11 @@ class TaskScheduler:
                 task.next_run = when
                 db.commit()
                 return
-            except asyncio.CancelledError:
+            except asyncio.CancelledError as exc:
+                foreground_cancel = exc.args == ("foreground",)
                 msg = (
                     "Paused because Zephyrus became active"
-                    if foreground_cancel.get("hit")
+                    if foreground_cancel
                     else "Stopped by user"
                 )
                 logger.info("Task '%s' %s", task.name, msg)
@@ -1024,7 +1023,7 @@ class TaskScheduler:
                     run_obj.result = run_obj.result or msg
                     run_obj.finished_at = _utcnow()
                 task.last_run = _utcnow()
-                if foreground_cancel.get("hit"):
+                if foreground_cancel:
                     task.next_run = _utcnow() + timedelta(minutes=15)
                 elif (task.trigger_type or "schedule") == "schedule":
                     task.next_run = compute_next_run(
@@ -1097,11 +1096,7 @@ class TaskScheduler:
             # defaults to True at column level), but skip when the user has
             # explicitly turned them off for this task — quiets chatty
             # housekeeping cron tasks without disabling them entirely.
-            should_notify = (
-                (task.task_type or "llm") in {"llm", "research"}
-                and getattr(task, "notifications_enabled", True)
-            )
-            if should_notify:
+            if getattr(task, "notifications_enabled", True):
                 self.add_notification(
                     task.name,
                     run.status,
@@ -1155,7 +1150,6 @@ class TaskScheduler:
                 _t_for_notify = db.query(ScheduledTask).filter(ScheduledTask.id == task_id).first()
                 _should_notify_error = (
                     bool(_t_for_notify)
-                    and (_t_for_notify.task_type or "llm") in {"llm", "research"}
                     and getattr(_t_for_notify, "notifications_enabled", True)
                 )
             except Exception:
@@ -2187,9 +2181,9 @@ class TaskScheduler:
         for task_id in task_ids:
             handle = self._task_handles.get(task_id)
             if handle and not handle.done():
-                handle.cancel()
+                handle.cancel("foreground")
                 stopped += 1
-            if self._mark_run_aborted(task_id):
+            elif self._mark_run_aborted(task_id, message="Paused because Zephyrus became active"):
                 stopped += 1
         if stopped:
             logger.info("Stopped %d background scheduler task(s): %s", stopped, reason)
