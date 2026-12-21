@@ -26,6 +26,19 @@ def test_unsupported_docker_picker_falls_back_to_browser(tmp_path, monkeypatch, 
     assert not (tmp_path / "request.json").exists()
 
 
+def test_picker_reports_unwritable_control_directory(tmp_path, monkeypatch):
+    (tmp_path / "ready").touch()
+
+    def denied(path, data):
+        raise PermissionError(path)
+
+    monkeypatch.setattr(routes, "atomic_write_json", denied)
+    with pytest.raises(HTTPException) as error:
+        routes._request_windows_pick(tmp_path)
+    assert error.value.status_code == 503
+    assert "permissions" in error.value.detail
+
+
 def test_picker_only_passes_ticket_to_host(tmp_path, monkeypatch):
     monkeypatch.setenv("ZEPHYRUS_AGENT_SOCKET", "/run/agent/exec.sock")
     monkeypatch.setenv("ZEPHYRUS_PICKER_DIR", str(tmp_path))

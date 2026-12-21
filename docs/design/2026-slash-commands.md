@@ -42,7 +42,7 @@ so the surface was not discoverable from the composer.
 | `/diff` | `POST /api/shell/exec` with `cwd` | Working-tree or staged diff inside the active workspace. |
 | `/status` (`/state`) | Session + model + toggle state | Replaced the old `/status` → `/toggle` alias. |
 | `/logout` (`/signout`) | `POST /api/auth/logout` | Reloads after sign-out. |
-| `/exit` (`/quit`, `/q`) | Desktop/Tauri bridge if present | In a browser it explains that a tab cannot stop the local server. |
+| `/exit` (`/quit`, `/q`) | `POST /api/auth/shutdown` | Stops the Zephyrus server for everyone before closing the window. Requires an admin session or direct loopback access with authentication disabled. |
 | `!<command>` | Command resolver or shell with workspace `cwd` | Existing chat aliases and skills take precedence. Use `/sh` for shell commands with colliding names. |
 | `/plan` | `plan_mode` + `approved_plan` request fields | Real plan mode; see below. |
 | `/help` | Registry | Un-hidden so the surface is discoverable. |

@@ -1102,7 +1102,7 @@ function initEndpointForm() {
         if (d.id) _recentlyAddedEpId = String(d.id);
         await loadEndpoints();
         await _selectAddedModelInChat(d);
-        const goLink = ' <a href="#" data-go-added-models style="margin-left:6px;text-decoration:underline;color:inherit;font-weight:600;">Added Models →</a>';
+        const goLink = ' <a href="#" data-go-added-models style="margin-left:6px;text-decoration:underline;color:inherit;font-weight:600;">Manage Models →</a>';
         if (!d.online) {
           msg.innerHTML = 'Added (endpoint offline — will retry on next load)' + goLink;
           msg.className = 'admin-error';
@@ -1251,7 +1251,7 @@ function initEndpointForm() {
   _wireKeyToggle('adm-epLocalKeyBtn', 'adm-epLocalApiKey-row');
 
   // Delegated link handler for jumping between settings tabs.
-  //   [data-go-added-models]              → quick shortcut for the Added Models tab
+  //   [data-go-added-models]              → quick shortcut for the Manage Models tab
   //   [data-go-settings-tab="X"]          → any tab whose nav button has data-settings-tab="X"
   //   [data-go-scroll-to="#elementId"]    → after switching, scroll the element into view
   document.addEventListener('click', (e) => {
@@ -1369,7 +1369,7 @@ function initEndpointForm() {
   // open/close + outside-click + Esc.
   _wireKebab('adm-epLocalMoreBtn', 'adm-epLocalMoreMenu');
 
-  // ── Added Models toolbar: Probe + Clear offline ────────────────────
+  // ── Manage Models toolbar: Probe + Clear offline ────────────────────
   // Both buttons act over the currently-rendered endpoint list. The
   // online/offline marker is stamped on each row's [data-adm-ep-online]
   // attribute by loadEndpoints(), so both buttons just iterate the DOM
@@ -1610,7 +1610,7 @@ function initEndpointForm() {
             : d.online
             ? `Added — found ${count} model${count !== 1 ? 's' : ''}`
             : 'Added (offline — will retry on next load)';
-          msg.innerHTML = `${baseText} <a href="#" data-go-added-models style="margin-left:6px;text-decoration:underline;color:inherit;font-weight:600;">Added Models →</a>`;
+          msg.innerHTML = `${baseText} <a href="#" data-go-added-models style="margin-left:6px;text-decoration:underline;color:inherit;font-weight:600;">Manage Models →</a>`;
           msg.className = d.online ? 'admin-success' : 'admin-error';
         } else { msg.textContent = d.detail || 'Failed'; msg.className = 'admin-error'; }
       } catch (e) { msg.textContent = 'Request failed'; msg.className = 'admin-error'; }

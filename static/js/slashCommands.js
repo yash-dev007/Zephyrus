@@ -4737,21 +4737,33 @@ async function _cmdLogout(args, ctx) {
 }
 
 async function _cmdExit(args, ctx) {
-  // Desktop wrappers may expose a quit bridge; a normal browser tab cannot
-  // shut down the local server. Never pretend otherwise.
+  let response;
   try {
-    if (window.zephyrusDesktop && typeof window.zephyrusDesktop.quit === 'function') {
-      window.zephyrusDesktop.quit();
-      return true;
+    response = await fetch(`${API_BASE}/api/auth/shutdown`, {
+      method: 'POST', credentials: 'same-origin',
+      referrerPolicy: 'same-origin',
+      headers: { 'X-Zephyrus-Action': 'shutdown' },
+    });
+  } catch {
+    slashReply('Could not reach Zephyrus. Shutdown was not confirmed.');
+    return true;
+  }
+  if (response.status !== 202) {
+    if ([404, 405].includes(response.status)) {
+      slashReply('This server doesn’t support <code>/exit</code> yet. Restart Zephyrus once to load the update. For Docker, rebuild and recreate the Zephyrus container.');
+    } else if ([401, 403].includes(response.status)) {
+      slashReply('Only a signed-in administrator can stop Zephyrus. Use <code>/logout</code> to sign out.');
+    } else if (response.status === 503) {
+      slashReply('Shutdown requires a single Uvicorn worker without auto-reload. Stop the server from its terminal or Docker.');
+    } else {
+      slashReply(`Shutdown failed (HTTP ${response.status}). Check the Zephyrus server log.`);
     }
-    if (window.__TAURI__ && window.__TAURI__.process && typeof window.__TAURI__.process.exit === 'function') {
-      window.__TAURI__.process.exit(0);
-      return true;
-    }
-    window.close();
-  } catch (_) {}
-  await new Promise(resolve => setTimeout(resolve, 150));
-  slashReply('Zephyrus runs in this browser tab, so the page cannot shut down the local server. Close the tab to leave; in the desktop launcher, quit from the tray menu. To end your account session use <code>/logout</code>.');
+    return true;
+  }
+  slashReply('Zephyrus is shutting down. You can close this tab.');
+  if (window.zephyrusDesktop?.quit) await window.zephyrusDesktop.quit();
+  else if (window.__TAURI__?.process?.exit) await window.__TAURI__.process.exit(0);
+  else window.close();
   return true;
 }
 
@@ -5194,7 +5206,7 @@ const COMMANDS = {
   exit: {
     alias: ['quit', 'q'],
     category: 'Account',
-    help: 'Leave the app (desktop) or explain how to close',
+    help: 'Shut down Zephyrus for everyone (admin)',
     handler: _cmdExit,
     usage: '/exit'
   },

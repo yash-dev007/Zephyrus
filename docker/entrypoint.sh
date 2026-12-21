@@ -96,6 +96,10 @@ repair_bind_mount_ownership() {
 # Repair image-owned writable paths without walking into bind-mounted host
 # trees, then repair the app-owned mount roots separately.
 repair_app_tree_ownership
+# The Windows helper owns its files. Zephyrus only needs to create requests.
+if [ -d /run/workspace-picker ]; then
+    chown "$PUID:$PGID" /run/workspace-picker || echo "Cannot set workspace picker directory ownership" >&2
+fi
 for dir in /app/data /app/logs /app/.ssh /app/.cache/huggingface /app/.local; do
     repair_bind_mount_ownership "$dir"
 done

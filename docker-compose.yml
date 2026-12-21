@@ -42,6 +42,7 @@
       - ZEPHYRUS_ADMIN_PASSWORD=${ZEPHYRUS_ADMIN_PASSWORD:-}
       - ALLOWED_ORIGINS=${ALLOWED_ORIGINS:-http://localhost,http://127.0.0.1}
       - SECURE_COOKIES=${SECURE_COOKIES:-false}
+      - APP_PUBLIC_URL=${APP_PUBLIC_URL:-}
       - EMBEDDING_URL=${EMBEDDING_URL:-}
       - EMBEDDING_MODEL=${EMBEDDING_MODEL:-}
       - EMBEDDING_API_KEY=${EMBEDDING_API_KEY:-}
@@ -80,7 +81,8 @@
       chromadb:
         condition: service_started
     networks: [default, browser_net]
-    restart: unless-stopped
+    # A clean /exit must leave Zephyrus stopped.
+    restart: on-failure
 
   # No published port, app mounts or credentials. Only the app joins this
   # network. Keep Chromium sandboxed using Playwright's user namespace rules.

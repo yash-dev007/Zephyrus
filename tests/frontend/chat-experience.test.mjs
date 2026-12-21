@@ -18,6 +18,39 @@ function loadFunctions(file, names) {
 const { streamPreview } = loadFunctions('markdown.js', ['protectCode', 'streamPreview']);
 const { toolTarget } = loadFunctions('chatRenderer.js', ['toolTarget']);
 
+test('section jumps follow the current answer after a variant replaces its headings', () => {
+  const ctx = loadFunctions('chatRenderer.js', ['decorateAnswer']);
+  const menu = {
+    setAttribute() {},
+    replaceChildren(...options) { this.options = options; this.length = options.length; },
+  };
+  ctx.document = { createElement: () => menu };
+  ctx.Option = class { constructor(text) { this.text = text; } };
+  ctx.uiModule = { setAutoScroll: enabled => assert.equal(enabled, false) };
+  const body = { textContent: 'x'.repeat(900), before() {} };
+  let frame;
+  ctx.requestAnimationFrame = fn => { frame = fn; };
+  const heading = textContent => ({ textContent, isConnected: true, closest: () => null });
+  let nodes = ['One', 'Two', 'Three'].map(heading);
+  ctx.decorateAnswer({
+    classList: { contains: () => true },
+    querySelector: selector => selector === '.body' ? body : null,
+    querySelectorAll: () => nodes,
+  });
+  nodes = ['Start', 'Details', 'End'].map(heading);
+  menu.onfocus();
+  assert.equal(menu.options[2].text, 'Details');
+  let jumped = false;
+  nodes[1].focus = () => {};
+  nodes[1].scrollIntoView = () => { jumped = true; };
+  menu.selectedIndex = 2;
+  menu.onchange();
+  assert.equal(jumped, false);
+  frame();
+  assert.ok(jumped);
+  assert.equal(menu.selectedIndex, 0);
+});
+
 test('partial control markers stay out of streaming prose and examples survive', () => {
   for (const marker of ['<think>', '</thinking>', '<tool_call>', '[TOOL_CALL]', '<|channel>thought']) {
     for (let i = 1; i < marker.length; i++) {

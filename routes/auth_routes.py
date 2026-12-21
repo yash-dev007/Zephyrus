@@ -171,6 +171,40 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
         response.set_cookie(**cookie_kwargs)
         return {"ok": True, "username": username}
 
+    @router.post("/shutdown", status_code=202)
+    async def shutdown(request: Request):
+        import signal
+        import uvicorn
+        from core.middleware import is_trusted_loopback
+
+        auth_disabled = os.getenv("AUTH_ENABLED", "true").lower() == "false"
+        # A TLS proxy may pass an internal HTTP Host. Never infer trust from forwarded headers.
+        public_origin = os.getenv("APP_PUBLIC_URL", "").strip().rstrip("/")
+        expected_origin = str(request.base_url).rstrip("/")
+        if not auth_disabled and public_origin.startswith("https://"):
+            expected_origin = public_origin
+        if (request.headers.get("origin") != expected_origin
+                or request.headers.get("X-Zephyrus-Action") != "shutdown"):
+            raise HTTPException(403, "Same-origin shutdown request required")
+        if auth_disabled:
+            if not is_trusted_loopback(request) or request.url.hostname not in ("localhost", "127.0.0.1", "::1"):
+                raise HTTPException(403, "Local access required")
+        else:
+            # Only a real admin session can stop the service, even with localhost bypass.
+            user = _get_current_user(request)
+            if not user or not auth_manager.is_admin(user):
+                raise HTTPException(403, "Admin session required")
+
+        # Uvicorn CLI owns the server instance. Request a clean exit without
+        # re-raising a process signal that Docker could treat as a crash.
+        server = getattr(signal.getsignal(signal.SIGINT), "__self__", None)
+        if not isinstance(server, uvicorn.Server) or server.config.workers != 1 or server.config.reload:
+            raise HTTPException(503, "Shutdown requires a single unsupervised Uvicorn server")
+        if server.config.timeout_graceful_shutdown is None:
+            server.config.timeout_graceful_shutdown = 15
+        server.should_exit = True
+        return {"ok": True}
+
     @router.post("/logout")
     async def logout(request: Request, response: Response):
         token = request.cookies.get(SESSION_COOKIE)

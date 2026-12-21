@@ -23,6 +23,17 @@ cd zephyrus
 cp .env.example .env       # optional, but recommended for explicit defaults
 docker compose up -d --build
 ```
+Use `/exit` (also `/quit` or `/q`) as an administrator to shut down Zephyrus for everyone.
+Active requests have up to 15 seconds to finish by default. With authentication
+disabled, shutdown is available only from a direct loopback connection.
+
+In detached Compose mode, a clean exit stops the Zephyrus container. The
+supporting services keep running. Run `docker compose stop` to stop them too.
+For the whole stack to stop together, start it in the foreground with
+`docker compose up --build --abort-on-container-exit`. This also stops the stack
+if any companion exits. The app uses `restart: on-failure`, so it no longer
+starts automatically when Docker restarts. Run `docker compose up -d` to start it again.
+
 To include optional extras in the image (PDF viewer, Office extraction; includes AGPL PyMuPDF), build with `docker compose build --build-arg INSTALL_OPTIONAL=true` before `up`.
 
 Open `http://localhost:7000` when the containers are healthy. Docker Compose
@@ -455,6 +466,7 @@ Key settings:
 | `LOCALHOST_BYPASS` | `false` | Development-only auth bypass for loopback requests. Keep false for shared/network deployments. |
 | `ALLOWED_ORIGINS` | `http://localhost,http://127.0.0.1` | Comma-separated exact permitted origins for cross-origin browser/API clients. |
 | `SECURE_COOKIES` | `false` | Set true when serving Zephyrus through HTTPS at a trusted proxy or private access gateway. |
+| `APP_PUBLIC_URL` | unset | Set to the external HTTPS origin behind a reverse proxy, e.g. `https://zephyrus.example.com`. Include any nonstandard port and omit the path. With authentication enabled, only this origin can request shutdown when configured. Also used for MCP OAuth callbacks unless overridden by `OAUTH_REDIRECT_BASE_URL`. |
 | `DATABASE_URL` | `sqlite:///./data/app.db` | Database connection string |
 | `CHROMADB_HOST` | `localhost` | ChromaDB host for vector memory. Docker overrides this to `chromadb`. |
 | `CHROMADB_PORT` | `8100` | ChromaDB port for manual host runs. Docker overrides this to `8000`. |

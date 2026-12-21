@@ -1196,22 +1196,36 @@ function decorateAnswer(wrap) {
   if (!wrap.classList.contains('msg-ai') || wrap.querySelector('.answer-jump')) return;
   const body = wrap.querySelector('.body');
   if (!body || body.textContent.length < 900) return;
-  const headings = [...body.querySelectorAll('h1,h2,h3,h4')].filter(h =>
+  // Switching variants and editing an answer replace its heading nodes.
+  const headings = () => [...wrap.querySelectorAll('.body :is(h1,h2,h3,h4)')].filter(h =>
     h.textContent.trim() && !h.closest('details,.thinking-section,pre,.agent-thread'));
-  if (headings.length < 3) return;
+  if (headings().length < 3) return;
   const menu = document.createElement('select');
   menu.className = 'answer-jump';
   menu.setAttribute('aria-label', 'Jump to section');
-  menu.add(new Option('Jump to section', ''));
-  headings.forEach((h, i) => menu.add(new Option(h.textContent.trim().slice(0, 100), String(i))));
-  menu.onchange = () => {
-    const heading = headings[menu.selectedIndex - 1];
-    if (!heading) return;
+  const refresh = () => {
+    const labels = headings().map(h => h.textContent.trim().slice(0, 100));
+    if (menu.length === labels.length + 1 && labels.every((label, i) => menu.options[i + 1].text === label)) return;
+    const prompt = new Option(labels.length ? 'Jump to section' : 'No sections', '');
+    prompt.disabled = true;
+    menu.replaceChildren(prompt, ...labels.map((label, i) => new Option(label, String(i))));
     menu.selectedIndex = 0;
-    uiModule.setAutoScroll(false);
-    heading.tabIndex = -1;
-    heading.focus({ preventScroll: true });
-    heading.scrollIntoView({ block: 'start', behavior: 'instant' });
+  };
+  refresh();
+  menu.onfocus = menu.onpointerdown = refresh;
+  menu.onchange = () => {
+    const index = menu.selectedIndex - 1;
+    if (index < 0) return;
+    menu.selectedIndex = 0;
+    // The picker restores focus to the select after change, undoing an immediate jump.
+    requestAnimationFrame(() => {
+      const heading = headings()[index];
+      if (!heading?.isConnected) return;
+      uiModule.setAutoScroll(false);
+      heading.tabIndex = -1;
+      heading.focus({ preventScroll: true });
+      heading.scrollIntoView({ block: 'start', behavior: 'instant' });
+    });
   };
   body.before(menu);
 }

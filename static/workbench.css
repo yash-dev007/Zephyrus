@@ -257,8 +257,51 @@
 #chat-history .step-summary { border-color: transparent; max-width:100%; overflow-wrap:anywhere; white-space:normal; }
 #chat-history .step-summary::before { content: '\203A'; margin-right: 8px; display: inline-block; }
 #chat-history .step-summary[aria-expanded=true]::before { transform: rotate(90deg); }
-#chat-history .answer-jump { width: fit-content; margin: 4px 0 8px; }
-#chat-history .answer-jump option { background: var(--surface-2); color: var(--fg); }
+#chat-history {
+  --scroll-thumb: var(--border-control);
+  --scroll-thumb-hover: var(--fg-muted);
+}
+#chat-history .answer-jump {
+  width: 12em;
+  margin: 4px 0 12px;
+  color-scheme: dark;
+  color: var(--fg-strong);
+  background: var(--bg);
+  border-color: var(--border-control);
+  font-family: var(--font-ui);
+  appearance: auto;
+}
+#chat-history .answer-jump:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
+#chat-history .answer-jump option { background: var(--bg); color: var(--fg-strong); }
+@supports (appearance: base-select) {
+  #chat-history .answer-jump,
+  #chat-history .answer-jump::picker(select) { appearance: base-select; }
+  #chat-history .answer-jump::picker(select) {
+    background: var(--bg);
+    border: 1px solid var(--border-control);
+    border-radius: 10px;
+    margin-block: 4px;
+    padding: 4px;
+    max-width: min(26rem, 90vw);
+    max-height: 45dvh;
+    overflow: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: var(--scroll-thumb) var(--bg);
+  }
+  #chat-history .answer-jump option {
+    padding: 10px 12px;
+    border-radius: 6px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+  }
+  #chat-history .answer-jump option:disabled,
+  #chat-history .answer-jump option::checkmark { display: none; }
+  #chat-history .answer-jump option:is(:hover,:focus) {
+    background: color-mix(in srgb, var(--fg) 14%, var(--bg));
+  }
+}
 #chat-history .body :is(h1,h2,h3,h4) { scroll-margin-top: 64px; }
 #chat-history .chat-recovery {
   display: flex;
@@ -270,7 +313,8 @@
   overflow-wrap: anywhere;
 }
 #chat-history .chat-recovery span { margin-right: 6px; }
-#chat-history :is(.step-summary,.answer-jump,.chat-recovery button):hover { background: var(--surface-2); }
+#chat-history .answer-jump:hover { border-color: var(--fg); }
+#chat-history :is(.step-summary,.chat-recovery button):hover { background: var(--surface-2); }
 @media (pointer: coarse) {
   #chat-history :is(.step-summary,.answer-jump,.chat-recovery button) { min-height: 44px; }
 }

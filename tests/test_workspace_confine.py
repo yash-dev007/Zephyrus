@@ -309,6 +309,9 @@ def test_browse_is_admin_gated(monkeypatch, tmp_path):
 
     monkeypatch.setattr(wr, "owner_is_admin_or_single_user", lambda owner: True)
     out = browse(request=object(), path=os.path.expanduser("~"))
+    with pytest.raises(HTTPException) as missing:
+        browse(request=object(), path=str(tmp_path / "missing"))
+    assert missing.value.status_code == 404
     assert "dirs" in out and "path" in out
     assert all("name" in d and "path" in d for d in out["dirs"])
 

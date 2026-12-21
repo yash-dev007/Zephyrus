@@ -128,7 +128,10 @@ def _request_windows_pick(folder):
         if _recent(request, 600):
             raise HTTPException(409, "A Windows folder dialog is already open.")
         ticket = uuid.uuid4().hex
-        atomic_write_json(request, {"ticket": ticket})
+        try:
+            atomic_write_json(request, {"ticket": ticket})
+        except OSError as exc:
+            raise HTTPException(503, "Cannot write the folder request. Check the Docker picker directory permissions and disk space.") from exc
         return {"native": True, "ticket": ticket}
 
 
@@ -221,7 +224,7 @@ def setup_workspace_routes():
         # real directories (defends against symlink games in displayed paths).
         target = os.path.realpath(os.path.expanduser(path.strip() or "~"))
         if not os.path.isdir(target):
-            target = os.path.realpath(os.path.expanduser("~"))
+            raise HTTPException(404, "Folder not found")
 
         dirs = []
         try:
