@@ -7,7 +7,7 @@
 //   - Other static assets (images/fonts/libs): cache-first with bg refresh.
 //   - API / non-GET: never cached.
 // Bump CACHE_NAME whenever the precache list or SW logic changes.
-const CACHE_NAME = 'zephyrus-v380';
+const CACHE_NAME = 'zephyrus-v386';
 
 // Core shell precached on install so repeat opens are instant without any
 // network wait. Keep this list in sync with the <script type="module"> tags
@@ -21,6 +21,8 @@ const PRECACHE = [
   '/static/loader.css',
   '/static/js/loadingIndicator.js',
   '/static/js/workbench.js',
+  '/static/js/gitChanges.js',
+  '/static/js/chatSources.js',
   '/static/app.js',
   '/static/js/storage.js',
   '/static/js/ui.js',

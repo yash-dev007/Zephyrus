@@ -328,6 +328,41 @@ def _workspace_is_writable(path: str) -> bool:
                 pass
 
 
+class BoundWorkspace(str):
+    """Pin a vetted path to its directory and Git branch for the current run."""
+
+    def __new__(cls, path, linked_head=None):
+        value = super().__new__(cls, path)
+        value.linked_head = linked_head
+        value.identity = value._identity()
+        return value
+
+    def _identity(self):
+        root = os.stat(self)
+        git = os.path.join(self, ".git")
+        branch = None
+        if os.path.isfile(git):
+            link = os.lstat(git)
+            branch = (link.st_dev, link.st_ino, link.st_mtime_ns)
+        elif os.path.isdir(git):
+            head = os.path.join(git, "HEAD")
+            if os.path.isfile(head) and os.path.realpath(head) == head:
+                with open(head, "rb") as stream:
+                    branch = stream.read(1024)
+        if self.linked_head:
+            if os.path.realpath(self.linked_head) != self.linked_head:
+                raise OSError("Worktree metadata changed")
+            with open(self.linked_head, "rb") as stream:
+                branch = (branch, stream.read(1024))
+        return root.st_dev, root.st_ino, branch
+
+    def current(self):
+        try:
+            return os.path.realpath(self) == self and self.identity == self._identity()
+        except OSError:
+            return False
+
+
 def vet_workspace(raw: str) -> Optional[str]:
     """Validate a requested workspace path at bind time.
 
@@ -764,6 +799,8 @@ async def execute_tool_block(
     cwd confine to it) for the duration of this call, then delegate. Reset on the
     way out so the binding never leaks to the next tool call.
     """
+    if isinstance(workspace, BoundWorkspace) and not workspace.current():
+        return "Workspace changed", {"error": "The checkout changed. Select the project again.", "exit_code": 1}
     token = _active_workspace.set(workspace or None)
     try:
         output = await _execute_tool_block_impl(

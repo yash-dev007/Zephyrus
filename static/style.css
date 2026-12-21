@@ -8455,11 +8455,22 @@ button.hamburger {
   display: block;
 }
 .attach-image-preview {
-  margin: 4px 0;
+  position: relative;
+  width: 112px;
+  max-width: calc(50% - 3px);
+  min-width: 0;
 }
-.attach-image-preview img {
-  var(--shadow-sm)
-  /* Same border as the chat bubbles. */
+.attach-image-preview > img,
+.attach-image-preview > .attach-image-skeleton {
+  box-sizing: border-box;
+  width: 100%;
+  height: 72px;
+  border-radius: 6px;
+}
+.attach-image-preview > img {
+  display: block;
+  inset: 0 auto auto 0;
+  object-fit: cover;
   border: 1px solid var(--bubble-border, var(--border));
 }
 /* Image chips: the thumbnail fills a square chip and the remove control sits
@@ -17430,8 +17441,6 @@ body.gallery-selecting .gallery-dl-btn,
    sent photo uploads / its thumbnail loads (see chatRenderer buildAttachCards). */
 .attach-image-skeleton {
   position: relative;
-  width: 160px; height: 120px;
-  border-radius: 6px;
   display: flex; align-items: center; justify-content: center;
   background: linear-gradient(100deg,
     color-mix(in srgb, var(--fg) 4%, var(--surface-2)) 30%,
@@ -17444,7 +17453,6 @@ body.gallery-selecting .gallery-dl-btn,
 
 /* Corner "Aa" button on a chat photo thumbnail — opens the vision/OCR editor
    so the user can correct what the vision model fed to the LLM. */
-.attach-image-preview { position: relative; }
 .attach-vision-model,
 .attach-image-name {
   max-width: 300px;
@@ -17476,10 +17484,9 @@ body.gallery-selecting .gallery-dl-btn,
 }
 .attach-ocr-btn:hover { opacity: 1; }
 .attach-ocr-btn svg { display: block; }
-/* On mobile keep just the (larger) edit icon — the "Caption" label crowds
-   the corner of the small chat photo. */
+.attach-ocr-btn .attach-ocr-label { display: none; }
+.attach-ocr-btn { width: 24px; height: 24px; padding: 0; }
 @media (max-width: 768px) {
-  .attach-ocr-btn .attach-ocr-label { display: none; }
   .attach-ocr-btn {
     width: 28px; height: 28px;
     padding: 0;

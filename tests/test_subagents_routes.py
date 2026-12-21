@@ -53,6 +53,7 @@ def _request(body=None):
         app=SimpleNamespace(state=SimpleNamespace(
             auth_manager=SimpleNamespace(get_privileges=lambda user: {}),
         )),
+        state=SimpleNamespace(current_user="alice"),
         headers={},
         json=_json,
     )
@@ -78,12 +79,28 @@ def router(tmp_path, monkeypatch):
     monkeypatch.setattr(subagents, "get_or_create_manager", fake_get_or_create)
     monkeypatch.setattr(chat_routes, "_verify_session_owner", lambda *a, **k: None)
     monkeypatch.setattr(chat_routes, "effective_user", lambda request: "alice")
+    monkeypatch.setattr("src.tool_security.owner_is_admin_or_single_user", lambda user: user == "alice")
     monkeypatch.setattr(chat_routes, "session_manager", manager, raising=False)
     router = chat_routes.setup_chat_routes(
         manager, MagicMock(), MagicMock(), MagicMock(), MagicMock(), MagicMock(),
     )
     yield router, session
     subagents.reset_for_tests()
+
+
+def test_background_job_summary_is_scoped(router, monkeypatch):
+    endpoint = _route(router[0], "/api/chat/{session_id}/background-jobs")
+    from src import bg_jobs
+    seen = []
+    monkeypatch.setattr(bg_jobs, "list_for_session", lambda sid: seen.append(sid) or [
+        {"id": "example", "status": "running", "command": "private", "pid": 1},
+    ])
+    assert endpoint(_request(), "sess-route") == [{"id": "example", "status": "running"}]
+    monkeypatch.setattr("src.tool_security.owner_is_admin_or_single_user", lambda _: False)
+    with pytest.raises(HTTPException) as denied:
+        endpoint(_request(), "sess-route")
+    assert denied.value.status_code == 403
+    assert seen == ["sess-route"]
 
 
 def test_list_agents_empty(router):
@@ -115,6 +132,16 @@ def test_spawn_route_rejects_missing_workspace(router, monkeypatch):
     with pytest.raises(HTTPException) as exc:
         asyncio.run(endpoint(_request({"agents": [{"name": "A", "task": "t"}]}), "sess-route"))
     assert exc.value.status_code == 400
+
+
+def test_saved_workspace_rechecks_admin_access(router, monkeypatch):
+    router_obj, _ = router
+    monkeypatch.setattr("src.settings.is_feature_enabled", lambda *a, **k: True)
+    monkeypatch.setattr("src.tool_security.owner_is_admin_or_single_user", lambda _: False)
+    endpoint = _route(router_obj, "/api/chat/{session_id}/agents/spawn", "POST")
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(endpoint(_request({"agents": [{"name": "A", "task": "t"}]}), "sess-route"))
+    assert exc.value.status_code in (400, 403)
 
 
 def test_spawn_list_and_control_routes(router, monkeypatch):

@@ -2,6 +2,20 @@
 
 This page keeps the detailed install, deployment, troubleshooting, and configuration notes out of the front README.
 
+## Chat sources
+
+The inline Changes panel also shows attachments, MCP servers and skills used in the current conversation. Select **View all** to see filenames, sizes when available, and per-tool usage counts. **+** attaches files to the next message. Running background commands appear above Sources while their job status is available. Source details use the chat's upload metadata, so local file paths are not required.
+
+## Git changes and worktrees
+
+Select the folder that contains the project's Git repository. Changes opens inside the chat when a coding tool starts. Use **Changes** beside Activity to hide or reopen it. Once hidden, it stays closed for the selected workspace until you reopen it or reload the page. Select an edited text file to read its patch. Green and red numbers count lines added and removed since the last commit, including edits made outside Zephyrus. New untracked files are listed without a preview. Ignored files, submodule contents and protected paths are excluded. Use **Refresh** after editing elsewhere.
+
+On a native local installation with Git, select the project name and choose **New worktree**. Pick a branch name or keep the suggestion, then select **Create and open**. Git starts from the last commit. Uncommitted files, local secrets and installed dependencies stay behind. Zephyrus creates a sibling folder named `zephyrus-<id>`, so the project's parent must be writable. Select the project name again and choose **Back to original** to return. Returning keeps both copies. Use Git to commit, merge or remove them yourself.
+
+Worktrees share repository history and Git settings. They do not isolate shell commands. The feature requires admin or single-user access. Select a trusted repository with a normal Git directory. Projects using external filters or linked metadata outside Zephyrus may be unavailable.
+
+Docker supports Changes on the mounted project. Creating linked worktrees is disabled there. The current images cannot resolve Windows relative worktree metadata, and switching the Docker project restarts services for all chats.
+
 ## Quick Start
 
 Defaults work out of the box: clone, run, then configure models/search/email

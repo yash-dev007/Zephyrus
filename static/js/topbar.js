@@ -3,7 +3,8 @@
 // sidebar controls. Kept separate from app.js so the shell layer stays easy to
 // review and remove.
 
-import { getWorkspace, getWorkspaceLabel, openWorkspaceBrowser } from './workspace.js';
+import { getWorkspace, getWorkspaceLabel } from './workspace.js';
+import { initChanges } from './gitChanges.js';
 
 function _setProject(path, label) {
   const nameEl = document.getElementById('topbar-project-name');
@@ -99,9 +100,7 @@ export function initTopbar() {
   _setProject(getWorkspace(), getWorkspaceLabel());
   _checkReady();
 
-  document.getElementById('topbar-project-btn')?.addEventListener('click', () => {
-    openWorkspaceBrowser();
-  });
+  initChanges();
 
   document.getElementById('topbar-activity-btn')?.addEventListener('click', () => {
     const workbenchActivity = document.querySelector('.workbench-activity');

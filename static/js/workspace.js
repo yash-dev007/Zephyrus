@@ -17,6 +17,7 @@ let _request = 0;
 let _opener;
 let _picking = false;
 let _dockerLabel = '';
+let _linkedLabel = '';
 
 // The visible selection is tab-local. A different tab changing localStorage
 // must not silently redirect a task, and storage may be unavailable.
@@ -63,6 +64,7 @@ export function getWorkspaceLabel(path) {
   const p = path === undefined ? _workspace : (path || '');
   if (!p) return 'Select workspace';
   if (p === '/workspace') return _dockerLabel || 'Mounted folder';
+  if (p === _workspace && _linkedLabel) return _linkedLabel;
   return _basename(p) || p;
 }
 
@@ -104,11 +106,12 @@ export function applyMode(_mode) {
   syncWorkspaceIndicator(getWorkspace());
 }
 
-export function setWorkspace(path) {
+export function setWorkspace(path, branch = '') {
   _workspace = path || '';
+  _linkedLabel = branch;
   if (path) {
     Storage.set(KEYS.WORKSPACE, path);
-    _rememberRecent(path);
+    if (!branch) _rememberRecent(path);
   }
   else Storage.remove(KEYS.WORKSPACE);
   syncWorkspaceIndicator(path || '');
@@ -410,6 +413,18 @@ export function closeWorkspaceBrowser() {
 export function initWorkspace() {
   // Restore persisted workspace into the pill on load.
   syncWorkspaceIndicator(getWorkspace());
+  const restored = getWorkspace();
+  if (/^zephyrus-[a-f0-9-]{36}$/i.test(_basename(restored))) {
+    fetch('/api/workspace/git', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({path: restored, action: 'info'}), cache: 'no-store',
+    }).then(res => res.ok && res.json()).then(data => {
+      if (data?.linked && getWorkspace() === restored) {
+        _linkedLabel = data.branch;
+        syncWorkspaceIndicator(restored);
+      }
+    }).catch(() => {});
+  }
   if (getWorkspace() === '/workspace') {
     _load('/workspace').then(data => {
       if (data.docker_workspace && getWorkspace() === '/workspace') {

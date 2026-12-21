@@ -500,13 +500,15 @@ def build_uploaded_file_manifest(att_ids: list, upload_handler, owner: Optional[
     return manifest
 
 
-def add_user_message(sess, chat_handler, preprocessed: PreprocessedMessage, incognito: bool = False, display_command: str = ""):
+def add_user_message(sess, chat_handler, preprocessed: PreprocessedMessage, incognito: bool = False, display_command: str = "", invoked_skill: str = ""):
     """Add user message to session history and update session name.
     In incognito mode, still add to in-memory history (for conversation context)
     but skip session name update (which would persist)."""
     user_meta = {"attachments": preprocessed.attachment_meta} if preprocessed.attachment_meta else None
     if display_command:
         user_meta = {**(user_meta or {}), "display_command": display_command}
+        if invoked_skill:
+            user_meta["invoked_skill"] = invoked_skill
     sess.add_message(ChatMessage("user", preprocessed.user_content, metadata=user_meta))
     if not incognito:
         chat_handler.update_session_name_if_needed(sess, display_command or preprocessed.text_for_context)
@@ -721,6 +723,7 @@ async def build_chat_context(
     allow_tool_preprocessing: bool = True,
     allow_document_creation: bool = True,
     display_command: str = "",
+    invoked_skill: str = "",
 ) -> ChatContext:
     """Build the full context (preface + messages) for an LLM call.
 
@@ -743,7 +746,8 @@ async def build_chat_context(
     )
 
     # Add user message to history
-    add_user_message(sess, chat_handler, preprocessed, incognito=incognito, display_command=display_command)
+    add_user_message(sess, chat_handler, preprocessed, incognito=incognito, display_command=display_command,
+                     **({"invoked_skill": invoked_skill} if invoked_skill else {}))
 
     # Fire events
     if not incognito:

@@ -183,6 +183,7 @@ try {
   }
   await submit('/fixture-skill summarize this note');
   check(requests.length === 6, 'composed requests missing or duplicated');
+  check(requests.at(-1).invoked_skill === 'fixture-skill', 'missing skill receipt');
   check(requests.at(-1).mode === 'agent' && requests.at(-1).display_command === '/fixture-skill summarize this note',
         'explicit skill was not submitted as one agent request');
   check(!slashHistory.some(row => row.role === 'user' &&

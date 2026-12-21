@@ -241,10 +241,8 @@ def _resolve_request_workspace(request, raw_value) -> tuple:
     let a non-admin chat caller probe which host paths exist.
 
     vet_workspace rejects non-directories, sensitive roots (.ssh, .gnupg,
-    ...), filesystem roots, and directories that reject writes; on rejection
-    there is no confinement and the default tool-path allowlist applies. The
-    rejected value is surfaced so the stream can tell an admin client (which
-    believes a workspace is active) that it was dropped.
+    ...), filesystem roots, and directories that reject writes. A rejected
+    selection must stop the run before unconfined tools become available.
     """
     requested = (raw_value or "").strip()
     if not requested:
@@ -252,9 +250,16 @@ def _resolve_request_workspace(request, raw_value) -> tuple:
     from src.tool_security import owner_is_admin_or_single_user
     if not owner_is_admin_or_single_user(get_current_user(request)):
         return "", ""
-    from src.tool_execution import vet_workspace
-    workspace = vet_workspace(requested) or ""
-    return workspace, (requested if not workspace else "")
+    from src.tool_execution import BoundWorkspace, vet_workspace
+    workspace = vet_workspace(requested)
+    if not workspace:
+        return "", requested
+    try:
+        from services.workspace_git import managed_head
+        bound = BoundWorkspace(workspace, managed_head(workspace, get_current_user(request)))
+    except OSError:
+        return "", requested
+    return bound, ""
 
 
 def _session_url_matches_endpoint(session_url: str, endpoint_base: str) -> bool:
@@ -731,6 +736,8 @@ def setup_chat_routes(
         workspace, workspace_rejected = _resolve_request_workspace(
             request, form_data.get("workspace")
         )
+        if workspace_rejected:
+            raise HTTPException(409, "This workspace is unavailable. Select a folder before continuing.")
         # Plan mode is a modifier on agent mode — it only makes sense with tools.
         if plan_mode:
             chat_mode = "agent"
@@ -1048,6 +1055,7 @@ def setup_chat_routes(
             agent_mode=(chat_mode == "agent"),
             allow_document_creation=not tool_policy.blocks("create_document"),
             display_command=str(form_data.get("display_command") or "")[:8192],
+            invoked_skill=str(form_data.get("invoked_skill") or "")[:128],
             allow_tool_preprocessing=allow_tool_preprocessing,
         )
 
@@ -1167,13 +1175,6 @@ def setup_chat_routes(
 
             if _user_msg_id:
                 yield f'data: {json.dumps({"type": "user_message_saved", "id": _user_msg_id})}\n\n'
-
-            # The client sent a workspace the server refused to bind (deleted
-            # folder, file path, sensitive dir, filesystem root). Tell it up
-            # front so the UI can clear the pill instead of displaying a
-            # confinement that is not actually in effect.
-            if workspace_rejected:
-                yield f"data: {json.dumps({'type': 'workspace_rejected', 'data': {'path': workspace_rejected}})}\n\n"
 
             if ctx.preprocessed.attachment_meta:
                 yield f"data: {json.dumps({'type': 'attachments', 'data': ctx.preprocessed.attachment_meta})}\n\n"
@@ -2061,7 +2062,6 @@ def setup_chat_routes(
         from src.settings import get_setting
         from src.tool_policy import ToolPolicy
         from src.tool_security import blocked_tools_for_owner
-        from src.tool_execution import vet_workspace
         from src import subagents
         try:
             sess = session_manager.get_session(session_id)
@@ -2080,7 +2080,7 @@ def setup_chat_routes(
             if not workspace:
                 raise HTTPException(403, "Workspace selection requires administrator access.")
         else:
-            workspace = vet_workspace(getattr(sess, "workspace", "") or "")
+            workspace, _ = _resolve_request_workspace(request, getattr(sess, "workspace", "") or "")
             if not workspace:
                 raise HTTPException(400, "Choose a project folder before starting an agent.")
         if options.get("incognito") is True:
@@ -2265,8 +2265,18 @@ def setup_chat_routes(
         return {"session_id": session_id, "agents": visible}
 
     # ------------------------------------------------------------------ #
-    # GET /api/chat/stream_status — check if a stream is active for a session
+    # Session-scoped background jobs and chat stream status
     # ------------------------------------------------------------------ #
+    @router.get("/api/chat/{session_id}/background-jobs")
+    def background_jobs(request: Request, session_id: str):
+        _verify_session_owner(request, session_id, session_manager)
+        from src.tool_security import owner_is_admin_or_single_user
+        if not owner_is_admin_or_single_user(get_current_user(request)):
+            raise HTTPException(403, "Background jobs require administrator access.")
+        from src import bg_jobs
+        return [{"id": job["id"], "status": job["status"]}
+                for job in bg_jobs.list_for_session(session_id)]
+
     @router.get("/api/chat/stream_status/{session_id}")
     async def chat_stream_status(request: Request, session_id: str) -> Dict[str, Any]:
         _verify_session_owner(request, session_id, session_manager)

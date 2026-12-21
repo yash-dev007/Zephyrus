@@ -140,17 +140,6 @@ export function buildAttachCards(attachments) {
         // Skeleton placeholder with a centered whirlpool. Self-stops when removed.
         skel = document.createElement('div');
         skel.className = 'attach-image-skeleton';
-        // Match the photo's aspect ratio when the backend knew it at upload
-        // time, so the skeleton doesn't sit at a 4:3 default and then snap to
-        // a portrait shape when the image arrives.
-        if (att.width && att.height) {
-          skel.style.aspectRatio = att.width + ' / ' + att.height;
-          skel.style.width = 'auto';
-          skel.style.height = 'auto';
-          skel.style.maxWidth = '300px';
-          skel.style.maxHeight = '200px';
-          skel.style.minWidth = '80px';
-        }
         sp = spinnerModule.createWhirlpool(20);
         skel.appendChild(sp.element);
         imgWrap.appendChild(skel);
@@ -162,14 +151,19 @@ export function buildAttachCards(attachments) {
         // full-resolution photo. Click still opens the full image.
         img.alt = att.name || 'Image';
         img.loading = 'lazy';
-        img.style.cssText = 'max-width:300px;max-height:200px;border-radius:6px;display:' + (att.previewUrl ? 'block' : 'none') + ';';
+        // A lazy image needs a layout box to start loading before the skeleton is removed.
+        if (!att.previewUrl) {
+          img.style.position = 'absolute';
+          img.style.opacity = '0';
+        }
         let _revealed = false;
         let _revealTimer = null;
         const _reveal = () => {
           if (_revealed) return;
           _revealed = true;
           if (_revealTimer) { clearTimeout(_revealTimer); _revealTimer = null; }
-          img.style.display = 'block';
+          img.style.position = '';
+          img.style.opacity = '';
           try { sp && sp.stop(); } catch {}
           if (skel) skel.remove();
         };
@@ -194,6 +188,7 @@ export function buildAttachCards(attachments) {
           ocrBtn.type = 'button';
           ocrBtn.className = 'attach-ocr-btn';
           ocrBtn.title = 'View / edit OCR text';
+          ocrBtn.setAttribute('aria-label', 'Edit caption for ' + (att.name || 'image'));
           ocrBtn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z"/></svg><span class="attach-ocr-label">Caption</span>';
           ocrBtn.addEventListener('click', (e) => {
             e.stopPropagation();
@@ -212,9 +207,11 @@ export function buildAttachCards(attachments) {
       if (att.name) {
         const label = document.createElement('div');
         label.className = 'attach-image-name';
+        label.title = att.name;
         label.textContent = att.name;
         imgWrap.appendChild(label);
       }
+      imgWrap.chatAttachment = {name: att.name, mime: att.mime, size: att.size, id: att.id};
       attachWrap.appendChild(imgWrap);
     } else {
       // Non-image file card
@@ -243,6 +240,7 @@ export function buildAttachCards(attachments) {
         sizeSpan.textContent = _formatSize(att.size);
         card.appendChild(sizeSpan);
       }
+      card.chatAttachment = {name: att.name, mime: att.mime, size: att.size, id: att.id};
       attachWrap.appendChild(card);
     }
   }
@@ -1125,48 +1123,66 @@ export function toolTarget(ev) {
   return typeof path === 'string' ? path.trim().slice(-120) : '';
 }
 
+// Only move reasoning into the tool it precedes. Prose stays in the transcript.
+export function toolThinking(text) {
+  if (!text || !/<think/i.test(text)) return '';
+  const {thinkingBlocks, content} = markdownModule.extractThinkingBlocks(text);
+  return thinkingBlocks.length && !content.trim() ? markdownModule.processWithThinking(text) : '';
+}
+
+function stepKind(ev) {
+  if (ev.ask_user || ev.image_url || ['ask_user', 'spawn_agent', 'generate_image'].includes(ev.tool)) return '';
+  if (ev.tool?.startsWith('mcp__')) return (ev.tool.split('__')[1] || 'MCP') + ' call';
+  return ({read_file:'file read', list_files:'folder scan', edit_file:'edit', write_file:'write',
+    python:'command', bash:'command', web_search:'search', web_fetch:'page fetch', skill:'skill'})[ev.tool] || 'tool call';
+}
+
 export function summarizeThread(thread, live = false) {
-  let run = [];
-  let edit = '';
-  function fold() {
-    if (run.length < 3) return;
-    const rows = run;
-    const label = edit ? rows.length + ' edits to ' + edit : rows.length + ' actions';
-    for (const row of rows) row.dataset.grouped = '1';
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'step-summary';
-    function expand(open) {
-      button.setAttribute('aria-expanded', String(open));
-      button.textContent = (open ? 'Hide ' : 'Show ') + label;
-      for (const row of rows) row.classList.toggle('step-folded', !open);
+  // Append each finished step once, preserving the user's expansion while streaming.
+  const rows = live ? [thread.lastElementChild] : Array.from(thread.children);
+  for (const row of rows) {
+    if (!row?.stepKind || row.stepGroup || row.matches('.running,.open,:focus-within')) continue;
+    const prev = row.previousElementSibling;
+    if (!prev?.stepKind || prev.matches('.running,.open,:focus-within') ||
+        prev.querySelector('details[open], [aria-expanded="true"]')) continue;
+    let group = prev.stepGroup;
+    if (!group) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'step-summary';
+      button.setAttribute('aria-expanded', 'false');
+      prev.before(button);
+      group = {button, rows:[], counts:new Map(), failed:0};
+      button.addEventListener('click', () => {
+        const open = button.getAttribute('aria-expanded') !== 'true';
+        button.setAttribute('aria-expanded', String(open));
+        for (const item of group.rows) item.classList.toggle('step-folded', !open);
+        if (open) {
+          const last = group.rows.at(-1);
+          const height = last.getBoundingClientRect().bottom - button.getBoundingClientRect().top;
+          const box = thread.closest('#chat-history');
+          if (box && height < box.clientHeight) last.scrollIntoView({block:'nearest'});
+          else button.scrollIntoView({block:'start'});
+        }
+      });
     }
-    button.addEventListener('click', () => expand(button.getAttribute('aria-expanded') !== 'true'));
-    rows[0].before(button);
-    expand(false);
+    const {button, counts} = group;
+    for (const item of group.rows.length ? [row] : [prev, row]) {
+      item.stepGroup = group;
+      group.rows.push(item);
+      counts.set(item.stepKind, (counts.get(item.stepKind) || 0) + 1);
+      if (item.classList.contains('error')) group.failed++;
+      item.classList.add('step-member');
+      item.classList.toggle('step-folded', button.getAttribute('aria-expanded') !== 'true');
+    }
+    const labels = [...counts].map(([kind, n]) => n + ' ' + kind + (n === 1 ? '' : kind === 'search' || kind === 'page fetch' ? 'es' : 's'));
+    button.textContent = labels.length <= 3 ? labels.join(' · ') : group.rows.length + ' steps';
+    if (group.failed) {
+      const warning = document.createElement('span');
+      warning.textContent = ' · ' + group.failed + ' failed';
+      button.append(warning);
+    }
   }
-  // Bound work per streamed result even on very long coding turns.
-  const rows = live ? [thread.lastElementChild?.previousElementSibling?.previousElementSibling,
-    thread.lastElementChild?.previousElementSibling, thread.lastElementChild] : thread.children;
-  for (const row of Array.from(rows)) {
-    if (!row) continue;
-    const path = row.dataset.editTarget || '';
-    if (path !== edit) {
-      fold();
-      run = [];
-      edit = path;
-    }
-    if (!row.dataset.grouped && row.matches('.agent-thread-node:not(.running,.open,.error,:focus-within)') &&
-        row.querySelector('.agent-thread-status')?.textContent === 'Finished' &&
-        !row.querySelector('details,img,.agent-receipt,[aria-expanded="true"]') &&
-        (!row.dataset.keepVisible || path)) {
-      run.push(row);
-    } else {
-      fold();
-      run = [];
-    }
-  }
-  fold();
 }
 
 // Keep the team discoverable even after many subsequent tool calls.
@@ -2687,7 +2703,9 @@ export function addMessage(role, content, modelName, metadata) {
         const roundNum = r + 1;
         const txt = resolveDocumentPlaceholderLinks((roundTexts[r] || '').trim(), metadata);
 
-        if (txt) {
+        const roundTools = toolsByRound[roundNum] || [];
+        const thinking = roundTools.length && roundTools[0].tool !== 'spawn_agent' && txt ? toolThinking(txt) : '';
+        if (txt && !thinking) {
           const wrap = document.createElement('div');
           wrap.className = 'msg msg-ai' + (firstMsgAi ? ' msg-continuation' : '');
           const roleEl = document.createElement('div');
@@ -2732,11 +2750,10 @@ export function addMessage(role, content, modelName, metadata) {
           lastMsgAi = wrap;
         }
 
-        const roundTools = toolsByRound[roundNum] || [];
         if (roundTools.length > 0) {
           // Reuse previous thread if no text separated us (merge consecutive tool rounds)
           let threadWrap = null;
-          if (!txt && lastWrap && lastWrap.classList.contains('agent-thread')) {
+          if ((!txt || thinking) && lastWrap && lastWrap.classList.contains('agent-thread')) {
             threadWrap = lastWrap;
           } else {
             threadWrap = document.createElement('div');
@@ -2751,11 +2768,13 @@ export function addMessage(role, content, modelName, metadata) {
             const node = document.createElement('div');
             node.className = 'agent-thread-node' + (ok ? '' : ' error');
             // Canonical tool/diff renderer (also used by the live stream).
-            if (ev.ask_user || ev.diff || ev.image_url || ['write_file', 'edit_file', 'spawn_agent'].includes(ev.tool)) node.dataset.keepVisible = '1';
-            if (ev.tool === 'edit_file' && ev.diff?.file) node.dataset.editTarget = ev.diff.file;
             node.innerHTML = buildToolNodeInnerHtml(ev);
+            if (thinking && ev === roundTools[0]) {
+              node.querySelector('.agent-thread-content')?.insertAdjacentHTML('afterbegin', thinking);
+            }
             if (ev.tool === 'spawn_agent') watchDelegation(node, ev, window.sessionModule?.getCurrentSessionId());
             // Click handling is delegated globally \u2014 see chat.js init.
+            recordToolSource(node, ev);
             threadWrap.appendChild(node);
           }
           // Check if next round has text — extend line down to connect
@@ -2959,6 +2978,7 @@ export function addMessage(role, content, modelName, metadata) {
 
     wrap.appendChild(r);
     wrap.appendChild(b);
+    if (role === 'user' && metadata?.invoked_skill) wrap.chatSkill = metadata.invoked_skill;
 
     if (metadata?.edited) {
       const editedIndicator = document.createElement('div');
@@ -3097,7 +3117,23 @@ export function addMessage(role, content, modelName, metadata) {
   }
 }
 
+// Keep only source names on the receipt, never MCP arguments or tool output.
+function recordToolSource(node, ev) {
+  node.stepKind = stepKind(ev);
+  const mcp = /^mcp__([^\s]+?)__(.+)$/.exec(ev.tool);
+  if (mcp) node.chatMcp = {server: mcp[1], tool: mcp[2], failed: !!ev.exit_code};
+  if (ev.bg_job_id) node.chatJob = ev.bg_job_id;
+  if (ev.exit_code || !['skill', 'manage_skills'].includes(ev.tool)) return;
+  try {
+    const args = JSON.parse(ev.command);
+    if (['load', 'reference', 'view', 'view_ref'].includes(args.action)) {
+      node.chatSkill = args.name || args.skill_id;
+    }
+  } catch { /* Incomplete tool records cannot identify a skill. */ }
+}
+
 const chatRenderer = {
+  recordToolSource,
   shortModel,
   sameModelName,
   modelRouteLabel,
@@ -3113,7 +3149,7 @@ const chatRenderer = {
   updateSessionCostUI,
   roleTimestamp,
   stripToolBlocks,
-  copyMessageText, toolTarget, summarizeThread, showRecovery, linkAgentTeam,
+  copyMessageText, toolTarget, toolThinking, summarizeThread, showRecovery, linkAgentTeam,
   safeToolScreenshotSrc,
   safeDisplayImageSrc,
   removeAskUserCards,

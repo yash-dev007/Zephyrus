@@ -27,6 +27,7 @@ function render(metadata) {
       createCollapsible: (text, label) => `collapsed:${label}:${text}`,
       processWithThinking: text => text, squashOutsideCode: text => text,
     },
+    recordToolSource() {},
     buildToolNodeInnerHtml: event => `${event.tool}:${event.exit_code}`,
     replyModelPair: () => ({ actualModel: 'model', requestedModel: 'model' }),
     modelRouteLabel: () => 'model', sameModelName: () => true,

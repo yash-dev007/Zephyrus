@@ -2,6 +2,7 @@
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -11,6 +12,7 @@ from pathlib import Path
 
 from core.atomic_io import atomic_write_json
 from urllib.parse import urlsplit
+from fastapi.responses import JSONResponse
 from fastapi import APIRouter, Request, HTTPException, Query
 
 from src.auth_helpers import get_current_user
@@ -275,5 +277,33 @@ def setup_workspace_routes():
         from src.tool_execution import vet_workspace
         resolved = vet_workspace(path)
         return {"ok": resolved is not None, "path": resolved}
+
+    @router.post("/git")
+    def git_project(request: Request, options: dict):
+        owner = get_current_user(request)
+        if not owner_is_admin_or_single_user(owner):
+            raise HTTPException(403, "Project changes are admin-only.")
+        if request.headers.get("origin") != f"{request.url.scheme}://{request.url.netloc}":
+            raise HTTPException(403, "Open Changes from Zephyrus.")
+        action = options.get("action", "summary")
+        if action not in ("summary", "info", "create") or not isinstance(options.get("path"), str):
+            raise HTTPException(400, "Invalid project request.")
+        if action == "create" and not _local_desktop(request):
+            raise HTTPException(403, "Create worktrees on the local desktop.")
+        page = options.get("page", 0)
+        index = options.get("file_id")
+        if (type(page) is not int or not 0 <= page <= 100000 or
+                (index is not None and type(index) is not int) or
+                any(not isinstance(options.get(k, ""), str) for k in ("branch", "ticket", "base", "revision"))):
+            raise HTTPException(400, "Invalid project options.")
+        from services.workspace_git import workspace_git
+        try:
+            result = workspace_git(owner or "", options["path"], action=action, page=page, file_id=index,
+                                   **{k: options.get(k, "") for k in ("branch", "ticket", "base", "revision")})
+        except (ValueError, OSError, RuntimeError, sqlite3.Error) as exc:
+            raise HTTPException(409, "Project unavailable. Check the folder and refresh.") from exc
+        if not _local_desktop(request):
+            result["can_create"] = False
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
     return router

@@ -44,7 +44,9 @@ def _parse_payload(content: str) -> dict:
 
 
 def _parent_from_ctx(ctx: dict) -> Optional[ParentContext]:
-    workspace = str(ctx.get("workspace") or "").strip()
+    workspace = ctx.get("workspace") or ""
+    if type(workspace) is str:
+        workspace = workspace.strip()
     endpoint_url = str(ctx.get("endpoint_url") or "").strip()
     model = str(ctx.get("model") or "").strip()
     if not workspace or not endpoint_url or not model:

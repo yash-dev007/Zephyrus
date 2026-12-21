@@ -375,7 +375,7 @@ async function _invokeSkillByName(name, requestText, ctx) {
     return true;
   }
   const data = await res.json();
-  if (data.message) return _composeAgentPrompt(data.message);
+  if (data.message) return { ..._composeAgentPrompt(data.message), invokedSkill: data.name || name };
   ctx.echoLocalCommand?.();
   slashReply('Could not start skill invocation.');
   return true;

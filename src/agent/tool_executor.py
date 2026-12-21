@@ -417,6 +417,8 @@ async def execute_tool_blocks(
         # Forward a file-write diff for inline before/after rendering
         if "diff" in result:
             tool_output_data["diff"] = result["diff"]
+        if result.get("bg_job_id"):
+            tool_output_data["bg_job_id"] = result["bg_job_id"]
         yield sse(tool_output_data)
 
         if block.tool_type == "manage_notes":
@@ -507,6 +509,8 @@ async def execute_tool_blocks(
             # error styling treat every tool the same way.
             "exit_code": _tool_event_exit_code(result),
         }
+        if "bg_job_id" in tool_output_data:
+            tool_event["bg_job_id"] = tool_output_data["bg_job_id"]
         if "agent_receipts" in tool_output_data:
             tool_event["agent_receipts"] = tool_output_data["agent_receipts"]
         if result.get("image_url"):

@@ -579,6 +579,9 @@ def test_composed_command_keeps_model_context_and_one_display_row():
     assert len(history) == 1
     assert history[0].content == "Inspect the repository"
     assert _history_display_content(history[0].content, history[0].metadata) == "/review"
+    assert "invoked_skill" not in history[0].metadata
+    add_user_message(session, None, args, incognito=True, display_command="/fixture", invoked_skill="fixture")
+    assert history[-1].metadata["invoked_skill"] == "fixture"
 
 
 @pytest.mark.parametrize("answer", [

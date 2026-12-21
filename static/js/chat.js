@@ -1015,7 +1015,9 @@ import agentsModule from './agentsPanel.js';
       }
       let _userMsgEl = null;
       if (!skipBubble) {
-        _userMsgEl = addMessage('user', userDisplay, null, _pendingAttachInfo ? { attachments: _pendingAttachInfo } : null);
+        _userMsgEl = addMessage('user', userDisplay, null, {
+          attachments: _pendingAttachInfo, invoked_skill: submission?.invokedSkill,
+        });
       }
       _sendPerf.mark('user_bubble_visible');
       messageInput.value = '';
@@ -1190,6 +1192,7 @@ import agentsModule from './agentsPanel.js';
       const fd = new FormData();
       fd.append('message', _finalMsgWithInject);
       if (submission?.displayCommand) fd.append('display_command', submission.displayCommand);
+      if (submission?.invokedSkill) fd.append('invoked_skill', submission.invokedSkill);
       fd.append('session', streamSessionId);
       if (ids.length) fd.append('attachments', JSON.stringify(ids));
       // Auto-save & send active doc ID so the backend sees latest content
@@ -1236,6 +1239,12 @@ import agentsModule from './agentsPanel.js';
         fd.append('incognito', 'true');
       }
       const _ws = getWorkspace();
+      function notifyWorkspaceTool(tool, done) {
+        if (!_ws || !/^(read_file|write_file|edit_file|apply_patch|grep|glob|ls|bash|python)$/.test(tool)) return;
+        window.dispatchEvent(new CustomEvent('zephyrus:workspace-tool', {
+          detail: { workspace: _ws, done },
+        }));
+      }
       if (_ws) {
         fd.append('workspace', _ws);
       }
@@ -2071,6 +2080,7 @@ import agentsModule from './agentsPanel.js';
         },
         tool_start(json) {
                 if (_isBgNow()) return;
+                notifyWorkspaceTool(json.tool, false);
                 _cancelThinkingTimer();
                 _removeThinkingSpinner();
                 // Force-close thinking if still open — tools are real content, not thinking
@@ -2093,13 +2103,15 @@ import agentsModule from './agentsPanel.js';
                   if (_liveThinkToggle) _liveThinkToggle.id = _thinkId2 + '-toggle';
                 }
                 _renderStream();
+                let toolReasoning = '';
                 // --- Finalize current text bubble (only once per round) ---
                 if (!roundFinalized) {
                   roundFinalized = true;
                   if (spinner && spinner.element) spinner.destroy();
                   const dt = markdownModule.normalizeThinkingMarkup(_streamDisplayText(roundText));
                   roundHolder.dataset.raw = dt;
-                  if (dt.trim()) {
+                  if (json.tool !== 'spawn_agent') toolReasoning = chatRenderer.toolThinking(dt);
+                  if (dt.trim() && !toolReasoning) {
                     var _roundBody = roundHolder.querySelector('.body');
                     var _roundContentEl = _ensureStreamLayout(_roundBody);
                     _roundContentEl.style.minHeight = '';  // clear streaming inflate
@@ -2116,19 +2128,11 @@ import agentsModule from './agentsPanel.js';
                 // --- Thread timeline: group tools in a thread container ---
                 const cmd = json.command || '';
                 const chatBox = document.getElementById('chat-history');
-                // Find existing thread to append to — check last few children
-                // (agent_step may insert an empty msg-ai between tool rounds)
-                let threadWrap = null;
-                for (let ci = chatBox.children.length - 1; ci >= Math.max(0, chatBox.children.length - 5); ci--) {
-                  const child = chatBox.children[ci];
-                  if (child.classList.contains('agent-thread')) {
-                    threadWrap = child;
-                    break;
-                  }
-                  // Skip hidden (empty) bubbles and thinking spinners
-                  if (child.style.display === 'none' || child.classList.contains('agent-thinking-dots')) continue;
-                  // Stop if we hit a visible message bubble (has real content between tools)
-                  if (child.classList.contains('msg')) break;
+                // Each reasoning-only round leaves a hidden holder for stream bookkeeping.
+                let threadWrap = lastToolThread;
+                if (threadWrap?.parentElement !== chatBox) threadWrap = null;
+                for (let child = chatBox.lastElementChild; threadWrap && child !== threadWrap; child = child.previousElementSibling) {
+                  if (child.style.display !== 'none' && !child.classList.contains('agent-thinking-dots')) threadWrap = null;
                 }
                 if (threadWrap) {
                   // Continuing an existing thread — remove has-bottom (agent_step may have set it
@@ -2155,12 +2159,14 @@ import agentsModule from './agentsPanel.js';
                 const toolIcon = _toolIcons[json.tool.toLowerCase()] || '\u25B6';
                 const node = document.createElement('div')
                 node.className = 'agent-thread-node running';
+
                 const cmdHtml = cmd ? `<pre class="agent-thread-cmd">${esc(cmd)}</pre>` : '';
                 if (json.tool === 'spawn_agent') {
                   chatRenderer.watchDelegation(node, json, streamSessionId);
                   node.innerHTML = chatRenderer.buildToolNodeInnerHtml(json);
                 } else node.innerHTML = `<div class="agent-thread-dot"></div><button type="button" class="agent-thread-header" aria-expanded="false"><span class="agent-thread-icon">${toolIcon}</span><span class="agent-thread-tool">${esc(toolLabel)}</span>${preview}<span class="agent-thread-status">Running</span><span class="agent-thread-wave"></span></button><div class="agent-thread-content">${cmdHtml}</div>`;
                 // Expand/collapse via delegated click handler (init at module bottom).
+                if (toolReasoning) node.querySelector('.agent-thread-content')?.insertAdjacentHTML('afterbegin', toolReasoning);
                 threadWrap.appendChild(node);
                 currentToolBubble = node;
                 // The ticker updates elapsed time; the loader animates in CSS.
@@ -2207,6 +2213,7 @@ import agentsModule from './agentsPanel.js';
         },
         tool_output(json) {
                 if (_isBgNow()) return;
+                notifyWorkspaceTool(json.tool, true);
                 // --- Update the current thread node ---
                 if (currentToolBubble) {
                   // Stop the single 500ms node ticker.
@@ -2221,14 +2228,15 @@ import agentsModule from './agentsPanel.js';
                   currentToolBubble.className = 'agent-thread-node' + (ok ? '' : ' error') + (_wasOpen ? ' open' : '');
                   // Canonical tool/diff renderer (also used by history restore).
                   // Includes Output, screenshot, and diff <details>.
-                  if (json.ask_user || json.diff || json.image_url || ['write_file', 'edit_file', 'spawn_agent'].includes(json.tool)) currentToolBubble.dataset.keepVisible = '1';
-                  if (json.tool === 'edit_file' && json.diff?.file) currentToolBubble.dataset.editTarget = json.diff.file;
+                  chatRenderer.recordToolSource(currentToolBubble, json);
+                  const reasoning = currentToolBubble.querySelectorAll('.agent-thread-content > .thinking-section');
                   currentToolBubble.innerHTML = chatRenderer.buildToolNodeInnerHtml(json);
+                  if (reasoning.length) currentToolBubble.querySelector('.agent-thread-content')?.prepend(...reasoning);
                   delete currentToolBubble.agentRequest;
                   chatRenderer.watchDelegation(currentToolBubble, json, streamSessionId);
                   currentToolBubble.querySelector('.agent-thread-header')?.setAttribute('aria-expanded', String(_wasOpen));
                   const thread = currentToolBubble.parentElement;
-                  if (thread && thread.childElementCount >= 3 && uiModule.getAutoScroll()) {
+                  if (thread && thread.childElementCount >= 2 && uiModule.getAutoScroll()) {
                     chatRenderer.summarizeThread(thread, true);
                   }
                   // Reset so thinking spinner between tools says "Thinking" not the old tool's label
