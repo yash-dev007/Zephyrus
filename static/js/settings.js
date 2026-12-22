@@ -4321,7 +4321,7 @@ async function initUnifiedIntegrations() {
               <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 2l-9.6 9.6"/><circle cx="7.5" cy="15.5" r="5.5"/><path d="M15.5 7.5l3 3"/></svg>
               Create token
             </button>
-            <button class="admin-btn-add" id="uf-codex-save" style="display:none;align-items:center;gap:5px;background:transparent;color:var(--accent, var(--red));border-color:color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));font-weight:600;">
+            <button class="admin-btn-add" id="uf-codex-save" style="display:none">
               <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
               Save
             </button>
@@ -4329,10 +4329,8 @@ async function initUnifiedIntegrations() {
         </div>
       </div>`;
 
-    // Editing an existing token: surface Revoke alongside Cancel, and stash
-    // the id so the Revoke handler knows what to DELETE.
+    let createdTokenId;
     if (current) {
-      formEl.dataset.createdTokenId = String(current.id);
       const revokeBtn = el('uf-codex-revoke');
       if (revokeBtn) revokeBtn.style.display = 'inline-flex';
       // Inline rename + per-scope PATCH on change.
@@ -4396,8 +4394,8 @@ async function initUnifiedIntegrations() {
 
     el('uf-codex-save')?.addEventListener('click', async () => {
       const msg = el('uf-codex-msg');
-      const tokenId = formEl.dataset.createdTokenId;
-      if (!tokenId) { formEl.style.display = 'none'; return; }
+      const tokenId = createdTokenId;
+      if (!tokenId) return;
       const scopes = ['chat'].concat(
         Array.from(formEl.querySelectorAll('#uf-codex-inline-scopes .uf-codex-scope:checked'))
           .map(input => input.dataset.scope)
@@ -4421,7 +4419,7 @@ async function initUnifiedIntegrations() {
     // Revoke = delete this agent token entirely. Confirmation prompt keeps
     // it from being a one-click footgun. Closes the form on success.
     el('uf-codex-revoke')?.addEventListener('click', async () => {
-      const tokenId = formEl.dataset.createdTokenId;
+      const tokenId = current?.id ?? createdTokenId;
       if (!tokenId) return;
       const ok = window.styledConfirm
         ? await window.styledConfirm(`Revoke this ${cfg.word} agent token? Integrations using it will lose access.`, { confirmText: 'Revoke', danger: true })
@@ -4483,6 +4481,7 @@ async function initUnifiedIntegrations() {
         const d = await r.json();
         if (!r.ok) throw new Error(d.detail || 'Failed');
         if (_wp) { try { _wp.destroy(); } catch (_) {} }
+        if (!createBtn.isConnected) return;
         if (pending) pending.style.display = 'none';
         el('uf-codex-token').textContent = d.token || '';
         el('uf-codex-reveal').style.display = '';
@@ -4503,11 +4502,9 @@ async function initUnifiedIntegrations() {
             </div>`;
           // No auto-PATCH: scope toggles only persist on Save click below.
         }
-        // Now that the token exists, surface the Save button.
+        createdTokenId = uiToken.id;
         const saveBtn = el('uf-codex-save');
         if (saveBtn) saveBtn.style.display = 'inline-flex';
-        // Remember the created token id so Save can PATCH its scopes.
-        formEl.dataset.createdTokenId = String(uiToken.id);
         if (msg) {
           msg.textContent = `Created "${name}".`;
           msg.style.color = 'var(--green, #50fa7b)';

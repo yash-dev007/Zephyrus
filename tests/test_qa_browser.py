@@ -37,10 +37,20 @@ try {
   const task = {id:'local', task_type:'action', action:'run_local', prompt:'echo test',
                 name:'Test', status:'active', trigger_type:'schedule', schedule:'daily'};
   const original = window.fetch;
+  const tokenUpdates = [];
   const replies = [null, {success:true, message:'Already exists'}, {success:true}];
   let saved, retry;
   window.fetch = async (url, options) => {
     const path = new URL(url, location.href).pathname;
+    if (path === '/api/tokens') return Response.json(options?.method === 'POST'
+      ? {id:'3', token:'fixture'}
+      : ['Codex', 'Claude'].map((agent, i) => ({
+          id:String(i+1), name:agent+' Agent', scopes:['chat', 'todos:read', 'memory:write']
+        })));
+    if (path.startsWith('/api/tokens/') && options?.method === 'PATCH') {
+      tokenUpdates.push({path, ...JSON.parse(options.body)});
+      return Response.json({ok:true});
+    }
     if (path === '/api/research/library') return Response.json({research:[
       {id:'report', status:'incomplete', query:'Under 500 words', source_count:4, rounds:8}
     ]});
@@ -81,7 +91,32 @@ try {
   closeTasks();
   const settings = (await import('/static/js/settings.js')).default;
   await settings.open();
+  (await find('[data-settings-tab="integrations"]')).click();
   await settings.initUnifiedIntegrations();
+  const addIntegration = await find('#unified-intg-add-btn');
+  for (const [kind, id] of [['codex', 1], ['claude', 2]]) {
+    (await find('.intg-card[data-intg-type="'+kind+'"]')).click();
+    await find('#uf-codex-existing-rename[data-token-id="'+id+'"]');
+    const save = await find('#uf-codex-save');
+    check(getComputedStyle(save).display === 'none', kind+' edit exposes Save');
+    save.click();
+    check(!tokenUpdates.length, kind+' edit overwrote permissions');
+    (await find('#uf-codex-cancel')).click();
+  }
+  addIntegration.click();
+  (await find('.uf-type-option[data-value="codex"]')).click();
+  await find('#unified-intg-form:not(:has(#uf-codex-existing-rename)) #uf-codex-create-btn');
+  const save = await find('#uf-codex-save');
+  check(getComputedStyle(save).display === 'none', 'Save visible before creation');
+  save.click();
+  check(!tokenUpdates.length, 'new form updated previous token');
+  (await find('#uf-codex-create-btn')).click();
+  await find('#uf-codex-inline-scopes .uf-codex-scope');
+  check(save.getClientRects().length, 'Save hidden after creation');
+  save.click();
+  check(tokenUpdates.length === 1 && tokenUpdates[0].path === '/api/tokens/3'
+        && tokenUpdates[0].scopes.includes('todos:read'), 'wrong token or permissions');
+  await wait(400);
   (await find('.intg-card[data-intg-type="contacts"]')).click();
   for (let i = 0; i < 60 && (await find('#cm-list')).textContent.includes('Loading'); i++) await wait(25);
   (await find('#cm-add-toggle')).click();
