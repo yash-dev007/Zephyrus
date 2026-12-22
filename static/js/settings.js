@@ -3088,7 +3088,9 @@ async function initUnifiedIntegrations() {
     formEl._addBtnObserved = true;
     const addBtnWrap = addBtn.parentElement;
     const _syncAddBtnWrap = () => {
-      const formOpen = formEl.style.display && formEl.style.display !== 'none';
+      const formOpen = formEl.style.display !== 'none';
+      listEl.classList.toggle('intg-editing', formOpen);
+      if (!formOpen) listEl.querySelector('.intg-card-active')?.classList.remove('intg-card-active');
       addBtnWrap.style.display = formOpen ? 'none' : '';
     };
     new MutationObserver(_syncAddBtnWrap).observe(formEl, { attributes: true, attributeFilter: ['style'] });
@@ -3167,23 +3169,22 @@ async function initUnifiedIntegrations() {
 
   function renderCard(item) {
     const t = INTG_TYPES[item.type] || INTG_TYPES.api;
-    if (item.builtin) {
-      return `<div class="admin-user-row"><span class="admin-user-name">${esc(item.name)}</span>
-        <span class="admin-badge">${esc(item.detail)}</span></div>`;
-    }
-    // Static enabled/disabled indicator — same dot every integration type
-    // gets, matching the API/CalDAV/MCP pattern.
-    const statusDot = item.enabled
-      ? '<span style="width:8px;height:8px;border-radius:50%;background:var(--color-success,#50fa7b);flex-shrink:0;--notif-glow:var(--color-success,#50fa7b);animation:cookbook-notif-pulse 2s ease-in-out infinite;" title="Active"></span>'
-      : '<span style="width:8px;height:8px;border-radius:50%;background:var(--fg);opacity:0.3;flex-shrink:0" title="Disabled"></span>';
-    return `<div class="intg-card" data-intg-id="${item.id}" data-intg-type="${item.type}" style="display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:color-mix(in srgb, var(--fg) 3%, transparent);margin-bottom:6px;cursor:pointer;transition:all 0.15s;" title="Click to edit">
-      <span style="color:var(--accent, var(--red));flex-shrink:0">${t.icon}</span>
-      <div style="flex:1;min-width:0">
-        <div style="font-size:12px;font-weight:600;display:flex;align-items:center;gap:6px">${item.name} <span style="font-size:9px;text-transform:uppercase;letter-spacing:0.5px;padding:1px 5px;border:1px solid color-mix(in srgb, var(--accent, var(--red)) 50%, transparent);border-radius:3px;color:var(--accent, var(--red));background:color-mix(in srgb, var(--accent, var(--red)) 12%, transparent);">${t.label}</span></div>
-        <div style="font-size:11px;opacity:0.5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${item.detail || ''}</div>
-      </div>
-      ${statusDot}
-      <button class="admin-btn-sm intg-del-btn" data-intg-id="${item.id}" data-intg-type="${item.type}" data-intg-name="${(item.name || '').replace(/"/g, '&quot;')}" title="Remove" style="background:none;border:none;padding:4px;cursor:pointer;color:var(--red);opacity:0.55;display:inline-flex;align-items:center;justify-content:center;">
+    const name = esc(item.name);
+    const info = `<span class="intg-icon">${t.icon}</span>
+      <span class="intg-info">
+        <strong>${name}</strong>
+        <span>${esc(item.detail)}</span>
+      </span>`;
+    if (item.builtin) return `<div class="intg-row">${info}<span class="intg-type">Built-in</span></div>`;
+
+    const attrs = `data-intg-id="${esc(String(item.id))}" data-intg-type="${item.type}"`;
+    return `<div class="intg-row">
+      <button type="button" class="intg-card" ${attrs} title="Edit ${name}">
+        ${info}
+        <span class="intg-type">${t.label}</span>
+        <span class="intg-status" role="img" aria-label="${item.enabled ? 'Enabled' : 'Disabled'}"></span>
+      </button>
+      <button type="button" class="intg-del-btn" ${attrs} data-intg-name="${name}" aria-label="Remove ${name}" title="Remove">
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
       </button>
     </div>`;
@@ -3191,22 +3192,13 @@ async function initUnifiedIntegrations() {
 
   async function renderList() {
     const items = await fetchAll();
-    const noticeHtml = '';
-    if (items.length === 0) {
-      listEl.innerHTML = noticeHtml + '<div style="padding:12px;opacity:0.5;font-size:12px;text-align:center">No integrations configured</div>';
-    } else {
-      listEl.innerHTML = noticeHtml + items.map(renderCard).join('');
-    }
+    listEl.innerHTML = items.length ? items.map(renderCard).join('') :
+      '<div class="intg-empty"><strong>No integrations yet</strong>Connect an API, calendar, contacts, agent, or MCP server.</div>';
     // Wire edit clicks
     listEl.querySelectorAll('.intg-card').forEach(card => {
-      card.addEventListener('click', (e) => {
-        if (e.target.closest('.intg-del-btn')) return;
-        const type = card.dataset.intgType;
-        const id = card.dataset.intgId;
-        // Toggle a class instead of mutating inline borderColor — the
-        // inline border shorthand made the reset unreliable, leaving
-        // stale accent borders on previously-clicked cards.
-        listEl.querySelectorAll('.intg-card.intg-card-active').forEach(c => c.classList.remove('intg-card-active'));
+      card.addEventListener('click', () => {
+        const { intgType: type, intgId: id } = card.dataset;
+        listEl.querySelector('.intg-card-active')?.classList.remove('intg-card-active');
         card.classList.add('intg-card-active');
         showForm(type, id);
       });
@@ -3240,6 +3232,7 @@ async function initUnifiedIntegrations() {
   }
 
   function showForm(type, editId) {
+    formEl.closest('.settings-panels').scrollTop = 0;
     formEl.style.display = '';
     if (type === 'api') showApiForm(editId);
     else if (type === 'caldav') showCalDavForm(editId);
@@ -3294,7 +3287,7 @@ async function initUnifiedIntegrations() {
       return _apiLetter(first, '#6b7280');
     };
     const _apiRows = [['', 'Custom (no preset)'], ...sortedPresets.map(([k, p]) => [k, p.name || k])]
-      .map(([k, label]) => `<button type="button" class="ufapi-option" data-value="${esc(k)}" style="display:flex;align-items:center;gap:10px;width:100%;padding:8px 10px;background:transparent;border:0;color:var(--fg);font:inherit;cursor:pointer;text-align:left;">${_apiIconFor(k)}<span>${esc(label)}</span></button>`).join('');
+      .map(([k, label]) => `<button type="button" class="ufapi-option" data-value="${esc(k)}">${_apiIconFor(k)}<span>${esc(label)}</span></button>`).join('');
     formEl.innerHTML = `
       <div class="admin-card" style="margin-top:8px">
         <h2 style="font-size:13px;display:flex;align-items:center;gap:6px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:var(--accent, var(--red));flex-shrink:0;"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>API Integration</h2>
@@ -3305,9 +3298,9 @@ async function initUnifiedIntegrations() {
               <button type="button" id="uf-api-preset-trigger" class="settings-select" style="display:flex;align-items:center;gap:10px;cursor:pointer;text-align:left;width:100%;padding-right:24px;position:relative;">
                 <span class="ufapi-icon" style="display:inline-flex;align-items:center;">${_apiCustomIco}</span>
                 <span class="ufapi-label" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Custom (no preset)</span>
-                <span aria-hidden="true" style="position:absolute;right:8px;top:50%;transform:translateY(-50%);opacity:0.5;font-size:10px;pointer-events:none;">?</span>
+
               </button>
-              <div id="uf-api-preset-menu" style="display:none;position:absolute;top:calc(100% + 2px);left:0;right:0;z-index:1000;background:var(--panel);border:1px solid var(--border);border-radius:6px;max-height:340px;overflow-y:auto;box-shadow:0 6px 18px rgba(0,0,0,0.25);">${_apiRows}</div>
+              <div id="uf-api-preset-menu" style="display:none;">${_apiRows}</div>
             </div>
           </div>
           <div class="settings-row"><label class="settings-label">Name</label><input id="uf-api-name" class="settings-input" placeholder="My Service"></div>
@@ -3318,9 +3311,9 @@ async function initUnifiedIntegrations() {
           <div class="settings-row"><label class="settings-label">API Key${_apiHint('The secret token the service issued you (generated in its admin panel / settings). Used to prove your identity on each request. Required for any Auth mode except None.')}</label><input id="uf-api-key" class="settings-input" type="password" placeholder="Token/key"></div>
           <div class="settings-row" style="margin-top:10px;align-items:center;justify-content:flex-end;gap:6px;">
             <span id="uf-api-msg" style="font-size:11px;flex:1;margin-right:8px"></span>
-            <button class="admin-btn-add" id="uf-api-test" style="display:inline-flex;align-items:center;gap:5px;background:transparent;color:var(--accent, var(--red));border-color:color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));">Test</button>
-            <button class="admin-btn-add" id="uf-api-save" style="display:inline-flex;align-items:center;gap:5px;background:transparent;color:var(--accent, var(--red));border-color:color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));font-weight:600;">Save</button>
-            <button class="admin-btn-add" id="uf-api-cancel" style="display:inline-flex;align-items:center;gap:5px;background:transparent;color:var(--accent, var(--red));border-color:color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));">Cancel</button>
+            <button class="admin-btn-sm" id="uf-api-test">Test</button>
+            <button class="admin-btn-add" id="uf-api-save">Save</button>
+            <button class="admin-btn-sm" id="uf-api-cancel">Cancel</button>
           </div>
         </div>
       </div>`;
@@ -3354,8 +3347,6 @@ async function initUnifiedIntegrations() {
       };
       trig.addEventListener('click', (e) => { e.stopPropagation(); menu.style.display === 'block' ? _close() : _open(); });
       menu.querySelectorAll('.ufapi-option').forEach(btn => {
-        btn.addEventListener('mouseenter', () => { btn.style.background = 'color-mix(in srgb, var(--fg) 8%, transparent)'; });
-        btn.addEventListener('mouseleave', () => { btn.style.background = 'transparent'; });
         btn.addEventListener('click', (e) => {
           e.stopPropagation();
           const k = btn.dataset.value || '';
@@ -3465,9 +3456,9 @@ async function initUnifiedIntegrations() {
           <div class="settings-row"><label class="settings-label">Password</label><input id="uf-caldav-pass" class="settings-input" type="password" placeholder="${isNew ? '' : 'Leave blank to keep existing'}"></div>
           <div class="settings-row" style="margin-top:10px;align-items:center;justify-content:flex-end;gap:6px;">
             <span id="uf-caldav-msg" style="font-size:11px;flex:1;margin-right:8px"></span>
-            <button class="admin-btn-add" id="uf-caldav-test" style="display:inline-flex;align-items:center;gap:5px;background:transparent;color:var(--accent, var(--red));border-color:color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));">Test</button>
-            <button class="admin-btn-add" id="uf-caldav-save" style="display:inline-flex;align-items:center;gap:5px;background:transparent;color:var(--accent, var(--red));border-color:color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));font-weight:600;">Save</button>
-            <button class="admin-btn-add" id="uf-caldav-cancel" style="display:inline-flex;align-items:center;gap:5px;background:transparent;color:var(--accent, var(--red));border-color:color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));">Cancel</button>
+            <button class="admin-btn-sm" id="uf-caldav-test">Test</button>
+            <button class="admin-btn-add" id="uf-caldav-save">Save</button>
+            <button class="admin-btn-sm" id="uf-caldav-cancel">Cancel</button>
           </div>
         </div>
       </div>`;
@@ -3574,11 +3565,11 @@ async function initUnifiedIntegrations() {
           <div class="settings-row"><label class="settings-label">Password</label><input id="uf-carddav-pass" class="settings-input" type="password"></div>
           <div class="settings-row" style="margin-top:10px;align-items:center;justify-content:flex-end;gap:6px;">
             <span id="uf-carddav-msg" style="font-size:11px;flex:1;margin-right:8px"></span>
-            <button class="admin-btn-add" id="uf-carddav-save" style="display:inline-flex;align-items:center;gap:5px;background:transparent;color:var(--accent, var(--red));border-color:color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));font-weight:600;">
+            <button class="admin-btn-add" id="uf-carddav-save">
               <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
               Save
             </button>
-            <button class="admin-btn-add" id="uf-carddav-cancel" style="display:inline-flex;align-items:center;gap:5px;background:transparent;color:var(--accent, var(--red));border-color:color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));">
+            <button class="admin-btn-sm" id="uf-carddav-cancel">
               <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
               Cancel
             </button>
@@ -3586,9 +3577,9 @@ async function initUnifiedIntegrations() {
         </div>
       </div>
       <div class="admin-card contacts-manager" style="margin-top:8px">
-        <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;">
+        <div class="contacts-toolbar">
           <h2 style="font-size:13px;margin:0;display:flex;align-items:center;gap:6px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:var(--accent, var(--red));flex-shrink:0;"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>Contacts Import <span id="cm-count" style="opacity:0.5;font-weight:normal;font-size:11px;"></span></h2>
-          <button class="admin-btn-sm" id="cm-import-btn" style="margin-left:auto;">Import</button>
+          <button class="admin-btn-sm" id="cm-import-btn">Import</button>
           <button class="admin-btn-sm" id="cm-export-vcf-btn">Export .vcf</button>
           <button class="admin-btn-sm" id="cm-export-csv-btn">Export .csv</button>
           <button class="admin-btn-sm" id="cm-add-toggle">+ Add</button>
@@ -3873,12 +3864,12 @@ async function initUnifiedIntegrations() {
           <div class="settings-row"><label class="settings-label">Master Password</label><input id="uf-vault-pass" class="settings-input" type="password" placeholder="Only required for Login / Unlock"></div>
           <div class="settings-row" style="margin-top:10px;align-items:center;justify-content:flex-end;gap:6px;flex-wrap:wrap;">
             <span id="uf-vault-msg" style="font-size:11px;flex:1;margin-right:8px"></span>
-            <button class="admin-btn-add" id="uf-vault-save" style="background:transparent;color:var(--accent, var(--red));border-color:color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));font-weight:600;">Save Config</button>
+            <button class="admin-btn-add" id="uf-vault-save">Save Config</button>
             <button class="admin-btn-add" id="uf-vault-login" style="background:transparent;color:var(--accent, var(--red));border-color:color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));">Login</button>
             <button class="admin-btn-add" id="uf-vault-unlock" style="background:transparent;color:var(--accent, var(--red));border-color:color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));">Unlock</button>
             <button class="admin-btn-add" id="uf-vault-lock" style="background:transparent;color:var(--accent, var(--red));border-color:color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));">Lock</button>
             <button class="admin-btn-add" id="uf-vault-logout" style="background:transparent;color:var(--accent, var(--red));border-color:color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));">Logout</button>
-            <button class="admin-btn-add" id="uf-vault-cancel" style="background:transparent;color:var(--accent, var(--red));border-color:color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));">Cancel</button>
+            <button class="admin-btn-sm" id="uf-vault-cancel">Cancel</button>
           </div>
           <div style="font-size:10px;opacity:0.5;margin-top:6px;line-height:1.4">
             <strong>Login</strong> registers this device with your Vaultwarden account (once per account).<br>
@@ -4076,7 +4067,7 @@ async function initUnifiedIntegrations() {
               ${srv.needs_oauth ? `<a href="/api/mcp/oauth/authorize/${srv.id}" target="_blank" class="admin-btn-add" style="background:transparent;color:var(--accent, var(--red));border-color:color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));text-decoration:none;font-weight:600;">Authorize</a>` : ''}
               <button class="admin-btn-add" id="uf-mcp-reconnect" style="background:transparent;color:var(--accent, var(--red));border-color:color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));">Reconnect</button>
               <button class="admin-btn-add" id="uf-mcp-toggle" style="background:transparent;color:var(--accent, var(--red));border-color:color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));">${srv.is_enabled ? 'Disable' : 'Enable'}</button>
-              <button class="admin-btn-add" id="uf-mcp-cancel" style="background:transparent;color:var(--accent, var(--red));border-color:color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));">Close</button>
+              <button class="admin-btn-sm" id="uf-mcp-cancel">Close</button>
             </div>
             <div id="uf-mcp-tools-panel"></div>
           </div>`;
@@ -4140,8 +4131,8 @@ async function initUnifiedIntegrations() {
             </div>
             <div class="settings-row" style="margin-top:10px;align-items:center;justify-content:flex-end;gap:6px;">
               <span id="uf-mcp-msg" style="font-size:11px;flex:1;margin-right:8px"></span>
-              <button class="admin-btn-add" id="uf-mcp-save" style="background:transparent;color:var(--accent, var(--red));border-color:color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));font-weight:600;">Save</button>
-              <button class="admin-btn-add" id="uf-mcp-cancel" style="background:transparent;color:var(--accent, var(--red));border-color:color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));">Cancel</button>
+              <button class="admin-btn-add" id="uf-mcp-save">Save</button>
+              <button class="admin-btn-sm" id="uf-mcp-cancel">Cancel</button>
             </div>
           </div>
         </div>`;
@@ -4308,7 +4299,7 @@ async function initUnifiedIntegrations() {
             </div>
           </div>
           <div class="settings-row" style="margin-top:10px;align-items:center;gap:6px;">
-            <button class="admin-btn-add" id="uf-codex-cancel" style="display:inline-flex;align-items:center;gap:5px;background:transparent;color:var(--accent, var(--red));border-color:color-mix(in srgb, var(--accent, var(--red)) 45%, var(--border));">
+            <button class="admin-btn-sm" id="uf-codex-cancel">
               <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
               Cancel
             </button>
@@ -4637,14 +4628,8 @@ async function initUnifiedIntegrations() {
       ['mcp', 'MCP Tool Server'],
     ];
     const _iconFor = (k) => (INTG_TYPES[k]?.icon || '').replace(/width="14"/, 'width="16"').replace(/height="14"/, 'height="16"');
-    const _rowsHtml = _typeOptions.map(([k, label]) => `<button type="button" class="uf-type-option" data-value="${k}" style="display:flex;align-items:center;gap:10px;width:100%;padding:8px 10px;background:transparent;border:0;color:var(--fg);font:inherit;cursor:pointer;text-align:left;"><span style="display:inline-flex;color:var(--accent, var(--red));flex-shrink:0;">${_iconFor(k)}</span><span>${esc(label)}</span></button>`).join('');
+    const _rowsHtml = _typeOptions.map(([k, label]) => `<button type="button" class="uf-type-option" data-value="${k}"><span style="display:inline-flex;color:var(--accent, var(--red));flex-shrink:0;">${_iconFor(k)}</span><span>${esc(label)}</span></button>`).join('');
 
-    // Anchor wrapper so the absolutely-positioned menu lands directly under
-    // the add button. The button is the wrapper's only sibling.
-    if (!addBtn.parentElement.classList.contains('uf-add-anchor')) {
-      addBtn.parentElement.style.position = 'relative';
-      addBtn.parentElement.classList.add('uf-add-anchor');
-    }
     // Menu is created per open and removed on close. _closeMenu routes through
     // the bindMenuDismiss close() bound when the menu opens, so the outside-click
     // listener + Escape-stack entry are torn down alongside the node removal.
@@ -4656,32 +4641,18 @@ async function initUnifiedIntegrations() {
       const menu = document.createElement('div');
       menu.className = 'uf-add-menu';
       menu.innerHTML = _rowsHtml;
-      menu.style.cssText = 'position:absolute;right:0;z-index:1000;background:var(--panel);border:1px solid var(--border);border-radius:6px;max-height:340px;overflow-y:auto;box-shadow:0 6px 18px rgba(0,0,0,0.25);min-width:220px;';
+      addBtn.setAttribute('aria-expanded', 'true');
       addBtn.parentElement.appendChild(menu);
       _menuEl = menu;
-      // Drop-up when there isn't enough room below the button (modal near
-      // the viewport bottom, mobile keyboard up, etc.).
-      const tRect = addBtn.getBoundingClientRect();
-      const mRect = menu.getBoundingClientRect();
-      const below = window.innerHeight - tRect.bottom;
-      const above = tRect.top;
-      if (mRect.height > below && above > below) {
-        menu.style.top = 'auto'; menu.style.bottom = 'calc(100% + 2px)';
-      } else {
-        menu.style.top = 'calc(100% + 2px)'; menu.style.bottom = 'auto';
-      }
       menu.querySelectorAll('.uf-type-option').forEach(btn => {
-        btn.addEventListener('mouseenter', () => { btn.style.background = 'color-mix(in srgb, var(--fg) 8%, transparent)'; });
-        btn.addEventListener('mouseleave', () => { btn.style.background = 'transparent'; });
         btn.addEventListener('click', (ev) => {
           ev.stopPropagation();
           const k = btn.dataset.value;
           _closeMenu();
-          formEl.style.display = '';
           showForm(k, 'new');
         });
       });
-      _closeMenu = bindMenuDismiss(menu, () => { menu.remove(); _menuEl = null; }, (ev) => !menu.contains(ev.target) && ev.target !== addBtn);
+      _closeMenu = bindMenuDismiss(menu, () => { menu.remove(); _menuEl = null; addBtn.setAttribute('aria-expanded', 'false'); }, (ev) => !menu.contains(ev.target) && ev.target !== addBtn);
     });
   }
 

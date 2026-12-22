@@ -125,6 +125,9 @@ try {
   window.fetch = async (url, options) => {
     const path = new URL(url, location.href).pathname;
     if (path === '/api/shell/exec') shellRequests++;
+    if (path === '/api/workspace/git') {
+      return Response.json({branch:'main', original:'/demo', plus:0, minus:0, count:0, files:[]});
+    }
     if (path.endsWith('/message') && options?.method === 'POST') {
       slashHistory.push(JSON.parse(options.body));
     }
@@ -195,10 +198,19 @@ try {
   check(requests.at(-1).allow_web_search === 'true' && requests.at(-1).message === 'Search the web for hummingbirds',
         'one-shot search missing');
   check(!web.checked, 'search command left web enabled');
+  await import('/static/js/topbar.js');
+  const ws = await import('/static/js/workspace.js');
+  ws.setWorkspace('/demo');
+  const changes = document.querySelector('#git-panel');
+  await submit('');
+  check(changes.hidden, 'empty send opened Changes');
   await submit('Hi');
+  check(!changes.hidden, 'ordinary message did not open Changes');
+  document.querySelector('#project-changes').click();
   check(requests.at(-1).allow_web_search === 'false', 'search leaked to following turn');
   web.checked = true;
   await submit('Hello');
+  check(changes.hidden, 'another message reopened manually hidden Changes');
   check(requests.at(-1).allow_web_search === 'true' && !requests.at(-1).use_web, 'toggle forced pre-search');
   check(!document.querySelector('#chat-history').textContent.includes('Prepared fixture procedure'),
         'prepared skill prompt leaked into the transcript');

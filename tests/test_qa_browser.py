@@ -90,10 +90,25 @@ try {
   check(saved?.action === task.action && (saved.prompt ?? task.prompt) === task.prompt, 'wrong task payload');
   closeTasks();
   const settings = (await import('/static/js/settings.js')).default;
-  await settings.open();
+  await settings.open('services');
+  const modelType = await find('#adm-epLocalType');
+  const urlField = await find('#adm-epLocalUrl');
+  const typeRect = modelType.getBoundingClientRect();
+  const urlRect = urlField.getBoundingClientRect();
+  check(typeRect.height > 0 && typeRect.height === urlRect.height && typeRect.top === urlRect.top, 'model type misaligned');
+  if (CSS.supports('appearance: base-select') && CSS.supports('selector(select::picker(select))')) {
+    check(getComputedStyle(modelType).alignItems === 'center', 'model type label not centered');
+    check(getComputedStyle(modelType, '::picker(select)').appearance === 'base-select', 'unstyled model picker');
+  }
   (await find('[data-settings-tab="integrations"]')).click();
   await settings.initUnifiedIntegrations();
   const addIntegration = await find('#unified-intg-add-btn');
+  addIntegration.click();
+  const menu = await find('.uf-add-menu');
+  const panels = await find('.settings-panels');
+  check(menu.getBoundingClientRect().right <= panels.getBoundingClientRect().right, 'integration menu clipped');
+  addIntegration.click();
+  check(!menu.isConnected && addIntegration.getAttribute('aria-expanded') === 'false', 'integration menu stayed open');
   for (const [kind, id] of [['codex', 1], ['claude', 2]]) {
     (await find('.intg-card[data-intg-type="'+kind+'"]')).click();
     await find('#uf-codex-existing-rename[data-token-id="'+id+'"]');
@@ -118,6 +133,9 @@ try {
         && tokenUpdates[0].scopes.includes('todos:read'), 'wrong token or permissions');
   await wait(400);
   (await find('.intg-card[data-intg-type="contacts"]')).click();
+  await find('#cm-list');
+  check(!addIntegration.getClientRects().length, 'add action visible while editing contacts');
+  check(panels.scrollWidth <= panels.clientWidth, 'contacts overflow');
   for (let i = 0; i < 60 && (await find('#cm-list')).textContent.includes('Loading'); i++) await wait(25);
   (await find('#cm-add-toggle')).click();
   const email = await find('#cm-add-email');

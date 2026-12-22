@@ -363,15 +363,14 @@ export function bindTranscriptScroll() {
   let touchY = 0;
   const gap = () => box.scrollHeight - box.clientHeight - box.scrollTop;
   function update() {
-    const show = !autoScrollEnabled && gap() > 2;
+    const show = !autoScrollEnabled && box.scrollHeight > box.clientHeight && gap() > 2;
     button.classList.toggle('show', show);
     button.tabIndex = show ? 0 : -1;
     button.setAttribute('aria-hidden', String(!show));
   }
   function position() {
-    const rect = bar.getBoundingClientRect();
-    button.style.bottom = (window.innerHeight - rect.top + 16) + 'px';
-    button.style.right = (window.innerWidth - rect.right + 8) + 'px';
+    const bottom = button.parentElement.getBoundingClientRect().bottom;
+    button.style.bottom = (bottom - bar.getBoundingClientRect().top + 16) + 'px';
     update();
   }
   const pause = () => {
@@ -1193,6 +1192,12 @@ if (!window._odyEscExpandGuard) {
 
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape' || e.defaultPrevented) return;
+
+    // Customizable selects send Escape through the document before the browser closes the picker.
+    if (CSS.supports('selector(select:open)') && document.querySelector('#settings-modal select:open')) {
+      e.stopImmediatePropagation();
+      return;
+    }
 
     // Find the single thing to close, in priority order. The first hit wins.
     // Important: if a thinking block is open we MUST handle it ourselves and

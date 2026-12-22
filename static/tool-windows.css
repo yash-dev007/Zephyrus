@@ -53,6 +53,7 @@
 }
 :is(#cookbook-modal, #doclib-modal, #gallery-modal, #tasks-modal)
 :is(.cookbook-tab, .lib-tab, .gallery-tab, .tasks-tab).active {
+  color: var(--accent);
   border-bottom-color: currentColor;
 }
 :is(#cookbook-modal, #doclib-modal, #gallery-modal, #tasks-modal)
@@ -178,7 +179,7 @@
 #compare-model-overlay .compare-section button:enabled:hover { color: var(--fg-strong); }
 #compare-model-overlay .compare-section button.active {
   background: var(--surface-2);
-  color: var(--fg-strong);
+  color: var(--accent);
   border-color: var(--border);
 }
 #notes-pane .notes-pane-header { background: var(--bg); border-color: var(--border-subtle); }

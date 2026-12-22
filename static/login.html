@@ -31,10 +31,10 @@
     --bg: #000000; --panel: var(--bg); --border: #373737;
     --fg: #d2d2d2; --fg-muted: #a3a3a3; --fg-subtle: #939393;
     --border-control: #757575;
-    --accent: #f1f1f1; --danger: #ff5f56;
+    --accent: #8da5cb; --accent-ink: #b4c6e4; --accent-hover: #9fb5da; --danger: #ff5f56;
     --bg-effect-intensity: 1;
-    --surface-1: #060606; --surface-2: #0a0a0a; --surface-3: #141414;
-    --surface-4: #1d1d1d; --elevated: #262626;
+    --surface-1: #000000; --surface-2: #0c0e14; --surface-3: #121620;
+    --surface-4: #191f2c; --elevated: #202738;
     --border-subtle: #1f1f1f;
     --fg-strong: #f1f1f1;
     --font-ui: 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
@@ -299,9 +299,9 @@
 
   input:not(.remember-check):focus {
     outline: none;
-    background: #0a0a0a;
+    background: var(--surface-2);
     border-color: var(--accent);
-    box-shadow: 0 0 0 3px rgba(241, 241, 241, 0.1);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 10%, transparent);
   }
 
   @media (hover: none) and (pointer: coarse) {
@@ -401,7 +401,7 @@
   .remember-toggle .remember-check:checked + .remember-dot {
     border-color: var(--accent);
     background: var(--accent);
-    box-shadow: 0 0 8px rgba(241, 241, 241, 0.25);
+    box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 25%, transparent);
   }
 
   .remember-toggle .remember-check:checked + .remember-dot::after {
@@ -444,7 +444,7 @@
 
   .otp-digit.is-filled {
     border-color: #4a4a4a;
-    background: #0a0a0a;
+    background: var(--surface-2);
   }
 
   .otp-digit:hover {
@@ -453,9 +453,9 @@
 
   .otp-digit:focus {
     outline: none;
-    background: #090909;
+    background: var(--surface-2);
     border-color: var(--accent);
-    box-shadow: 0 0 0 1px var(--accent), 0 0 16px rgba(241, 241, 241, 0.1);
+    box-shadow: 0 0 0 1px var(--accent), 0 0 16px color-mix(in srgb, var(--accent) 10%, transparent);
   }
 
   .backup-code-wrap {
@@ -509,7 +509,7 @@
   }
 
   .btn-primary:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--accent) 88%, var(--bg));
+    background: var(--accent-hover);
   }
 
   .btn-primary:active:not(:disabled) {
@@ -698,6 +698,7 @@
   const canvas = document.getElementById('sphereCanvas');
   if (!canvas) return;
   const ctx = canvas.getContext('2d');
+  const accent = getComputedStyle(canvas).getPropertyValue('--accent').trim();
   if (!ctx) return;
 
   const prefersReduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -811,7 +812,7 @@
       const pulse = 0.72 + 0.28 * Math.sin(now * 0.0015 + i * 1.7);
       ctx.save();
       ctx.globalAlpha = m.alpha * pulse;
-      ctx.fillStyle = '#f1f1f1';
+      ctx.fillStyle = accent;
       ctx.shadowColor = 'rgba(255, 255, 255, 0.78)';
       ctx.shadowBlur = m.blur * 3;
       ctx.beginPath();
@@ -873,10 +874,11 @@
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
+    ctx.fillStyle = accent;
     for (let i = 0; i < projected.length; i++) {
       const pt = projected[i];
       ctx.font = `500 ${pt.size.toFixed(1)}px "Fira Code", ui-monospace, monospace`;
-      ctx.fillStyle = `rgba(241, 241, 241, ${pt.alpha.toFixed(3)})`;
+      ctx.globalAlpha = pt.alpha;
       if (pt.glow > 0.45) {
         ctx.shadowColor = `rgba(255, 255, 255, ${Math.min(0.85, pt.glow * 0.6).toFixed(2)})`;
         ctx.shadowBlur = 5;
@@ -886,6 +888,7 @@
       ctx.fillText(pt.digit, pt.sx, pt.sy);
     }
 
+    ctx.globalAlpha = 1;
     // Center starlight focal core
     const corePulse = prefersReduced ? 1 : (0.85 + 0.15 * Math.sin(now * 0.0022));
     const coreRadius = 13 * Math.max(0.85, digitScale * 0.9) * corePulse;
@@ -905,7 +908,7 @@
     ctx.save();
     const ringGrad = ctx.createLinearGradient(cx - R, cy - R, cx + R, cy + R);
     ringGrad.addColorStop(0, 'rgba(255, 255, 255, 0.36)');
-    ringGrad.addColorStop(0.5, 'rgba(241, 241, 241, 0.9)');
+    ringGrad.addColorStop(0.5, accent);
     ringGrad.addColorStop(1, 'rgba(255, 255, 255, 0.55)');
     ctx.strokeStyle = ringGrad;
     ctx.lineWidth = boost ? 1.7 : 1.3;

@@ -309,6 +309,7 @@ export function initChanges() {
   });
   window.addEventListener('zephyrus:chat-busy-change', event => {
     busy = !!event.detail?.active;
+    if (busy && event.detail.streaming && selected && panel.hidden && !dismissed) visible(true);
     if (!busy) scheduleRefresh();
   });
   sync();

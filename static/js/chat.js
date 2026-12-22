@@ -52,7 +52,7 @@ import agentsModule from './agentsPanel.js';
     try {
       window.__zephyrusChatBusy = !!active;
       window.__zephyrusChatBusyUntil = active ? Date.now() + 120000 : Date.now() + 1200;
-      window.dispatchEvent(new CustomEvent('zephyrus:chat-busy-change', { detail: { active: !!active } }));
+      window.dispatchEvent(new CustomEvent('zephyrus:chat-busy-change', { detail: { active: !!active, streaming: isStreaming } }));
     } catch (_) {}
   }
   let _pendingContinue = null; // Stores the stopped AI element to merge with new response

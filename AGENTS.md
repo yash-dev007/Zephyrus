@@ -12,6 +12,7 @@
 - Follow the existing boundaries in `app.py`, `routes/`, `core/`, `src/`, and `services/`. Reuse path constants and `internal_api_base()` for internal requests.
 - Preserve authentication, owner scoping, workspace confinement, and outbound URL checks. Include a negative test when changing a permission boundary.
 - The browser loads files from `static/` directly. Update the service worker cache version when changing cached assets.
+- Save review screenshots under `screenshots/<feature>/`. Keep earlier iterations in a subfolder there.
 - Keep setup instructions in [docs/setup.md](docs/setup.md). Link new guides from [docs/README.md](docs/README.md).
 
 ## Verify

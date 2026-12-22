@@ -4,7 +4,7 @@ import pytest
 from tests.test_slash_composer_browser import ComposerFixture, run_browser_checks
 
 
-@pytest.mark.parametrize("width", [320, 390, 1366])
+@pytest.mark.parametrize("width", [320, 390, 1366, 1920])
 def test_changes_drawer(tmp_path, width):
     class Fixture(ComposerFixture):
         def do_GET(self):
@@ -47,8 +47,9 @@ try {
   input.focus();
   const tool = () => window.dispatchEvent(new CustomEvent('zephyrus:workspace-tool', {detail:{workspace:'/demo'}}));
   window.dispatchEvent(new CustomEvent('zephyrus:chat-busy-change', {detail:{active:true}}));
-  check(document.querySelector('#git-panel').hidden, 'opened for ordinary chat');
-  tool();
+  check(document.querySelector('#git-panel').hidden, 'opened before send validation');
+  const send = () => window.dispatchEvent(new CustomEvent('zephyrus:chat-busy-change', {detail:{active:true, streaming:true}}));
+  send();
   const row = await find('.git-row');
   check(row.textContent.includes('main') && row.textContent.includes('+3'), 'summary');
   const panel = document.querySelector('#git-panel');
@@ -65,8 +66,10 @@ try {
   input.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
   check(!panel.hidden && toggle.getAttribute('aria-expanded')==='true', 'unexpected dismissal');
   toggle.click();
+  send();
   tool();
   check(panel.hidden, 'manual hide overridden');
+  window.dispatchEvent(new CustomEvent('zephyrus:chat-busy-change', {detail:{active:false}}));
   toggle.click();
   await find('#git-panel .git-row');
   (await find('#topbar-project-btn')).click();
@@ -116,6 +119,39 @@ try {
   history.replaceChildren();
   await new Promise(resolve => setTimeout(resolve, 100));
   check(!panel.querySelector('.source-row'), 'stale sources after session change');
+  const ui = await import('/static/js/ui.js');
+  const chat = document.querySelector('#chat-container');
+  chat.classList.remove('welcome-active');
+  ui.bindTranscriptScroll();
+  const jump = document.querySelector('#scroll-bottom-btn');
+  check(jump.tabIndex === -1, 'jump available without scrollable chat');
+  const longMessage = document.createElement('div');
+  longMessage.style.minHeight = '2000px';
+  history.append(longMessage);
+  ui.scrollHistoryInstant();
+  history.dispatchEvent(new Event('scroll'));
+  history.scrollTop = 0;
+  history.dispatchEvent(new Event('scroll'));
+  await find('#scroll-bottom-btn.show');
+  const edge = chat.classList.contains('git-wide') ? panel.getBoundingClientRect().left : chat.getBoundingClientRect().right;
+  check(Math.abs(edge - jump.getBoundingClientRect().right - 12) < 1, 'jump misaligned with Changes');
+  check(getComputedStyle(history).scrollbarWidth !== 'none', 'scrollbar hidden with Changes open');
+  if (chat.classList.contains('git-wide')) {
+    check(Math.abs(history.getBoundingClientRect().right - edge) < 1, 'chat scrollbar away from divider');
+  }
+  toggle.click();
+  check(getComputedStyle(history).scrollbarWidth === 'none', 'scrollbar visible with Changes closed');
+  check(jump.getClientRects().length && jump.tabIndex === 0, 'jump unavailable with Changes closed');
+  const messageEdge = history.getBoundingClientRect().right - parseFloat(getComputedStyle(history).paddingRight);
+  check(Math.abs(messageEdge - jump.getBoundingClientRect().right) < 1, 'jump outside chat column with Changes closed');
+  jump.click();
+  check(history.scrollHeight - history.scrollTop - history.clientHeight <= 2, 'jump failed with Changes closed');
+  history.dispatchEvent(new Event('scroll'));
+  history.scrollTop = 0;
+  history.dispatchEvent(new Event('scroll'));
+  toggle.click();
+  jump.click();
+  check(history.scrollHeight - history.scrollTop - history.clientHeight <= 2 && jump.tabIndex === -1, 'jump missed latest message');
   result.textContent='passed';
 } catch (e) { result.textContent=String(e.stack || e); }
 </script>"""
