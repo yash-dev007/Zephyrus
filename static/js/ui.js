@@ -1145,8 +1145,8 @@ if ('ontouchstart' in window || window.innerWidth <= 768) {
 // Priority: expanded library card → open chat thinking block → topmost modal.
 // Runs capture-phase + stopImmediatePropagation so per-modal ESC listeners
 // never also fire (which would otherwise close several modals at once).
-if (!window._odyEscExpandGuard) {
-  window._odyEscExpandGuard = true;
+if (!window._zepEscExpandGuard) {
+  window._zepEscExpandGuard = true;
 
   // Auto-promote any modal that becomes visible to the top of the z-stack.
   // Every modal shares `z-index: 250` from the base `.modal` rule, so visual

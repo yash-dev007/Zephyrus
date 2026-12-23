@@ -41,13 +41,6 @@ let _expandedFolders = {};  // folderName -> true if "show more" clicked
 let _sortMode = Storage.get('zephyrus-session-sort') || 'active'; // default to last active
 let _autoCreateInProgress = false; // guard against recursive auto-create
 const _INCOGNITO_SESSIONS_KEY = 'zephyrus-incognito-sessions'; // sessionStorage key for incognito session IDs
-try {
-  const previous = sessionStorage.getItem('ody-incognito-sessions');
-  if (previous !== null && sessionStorage.getItem(_INCOGNITO_SESSIONS_KEY) === null) {
-    sessionStorage.setItem(_INCOGNITO_SESSIONS_KEY, previous);
-    sessionStorage.removeItem('ody-incognito-sessions');
-  }
-} catch { /* Storage may be unavailable. */ }
 const _isMac = /Mac|iPhone|iPad/.test(navigator.platform);
 const _mod = _isMac ? '⌘' : 'Ctrl';
 let _historyPager = null;

@@ -50,6 +50,21 @@ def is_cors_preflight(method: str, headers) -> bool:
     return method == "OPTIONS" and "access-control-request-method" in headers
 
 
+# Wire prefix for issued API tokens (``API_TOKEN_PREFIX`` + urlsafe secret).
+# The auth middleware only accepts bearer tokens carrying it; tokens issued
+# under a previous prefix are retired and must not authenticate.
+API_TOKEN_PREFIX = "zep_"
+API_BEARER_PREFIX = "Bearer " + API_TOKEN_PREFIX
+
+
+def is_api_bearer_header(auth_header: str | None) -> bool:
+    """True when Authorization carries a current-prefix API bearer token.
+    Pure so it can be unit-tested without standing up the app (mirrors
+    is_cors_preflight). Any other scheme or prefix falls through to cookie
+    auth in the middleware and fails closed."""
+    return bool(auth_header) and auth_header.startswith(API_BEARER_PREFIX)
+
+
 def is_client_disconnect_error(exc: BaseException) -> bool:
     """True for the errors Starlette raises when a client aborts mid-request.
 

@@ -877,13 +877,6 @@ export function getImageCost(model, quality, size) {
 
 /* ── Session cost helpers ─────────────────────────────────────────── */
 const _COST_KEY = 'zephyrus-session-cost';
-try {
-  const previous = localStorage.getItem('ody-session-cost');
-  if (previous !== null && localStorage.getItem(_COST_KEY) === null) {
-    localStorage.setItem(_COST_KEY, previous);
-    localStorage.removeItem('ody-session-cost');
-  }
-} catch { /* Storage may be unavailable. */ }
 
 /** Return the accumulated cost for the current (or given) session. */
 export function getSessionCost(sessionId) {

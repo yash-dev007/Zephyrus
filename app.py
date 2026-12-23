@@ -67,9 +67,11 @@ from core.constants import (
 )
 from core.database import SessionLocal, ApiToken
 from core.middleware import (
+    API_TOKEN_PREFIX,
     ClientDisconnectMiddleware,
     SSESafeGZipMiddleware,
     SecurityHeadersMiddleware,
+    is_api_bearer_header,
     is_cors_preflight,
     is_trusted_loopback as _is_trusted_loopback,
 )
@@ -325,6 +327,24 @@ if AUTH_ENABLED:
         db = SessionLocal()
         try:
             rows = db.query(ApiToken).filter(ApiToken.is_active == True).all()
+            # Tokens issued under a retired prefix can no longer authenticate
+            # (is_api_bearer_header rejects them before lookup). Deactivate
+            # any still marked active so stored state matches reality instead
+            # of leaving dead-but-active rows behind.
+            legacy_rows = [
+                r for r in rows
+                if not (getattr(r, "token_prefix", "") or "").startswith(API_TOKEN_PREFIX)
+            ]
+            if legacy_rows:
+                legacy_ids = {r.id for r in legacy_rows}
+                rows = [r for r in rows if r.id not in legacy_ids]
+                for r in legacy_rows:
+                    r.is_active = False
+                db.commit()
+                logger.warning(
+                    "Deactivated %d API token(s) issued under a retired prefix",
+                    len(legacy_ids),
+                )
             for r in rows:
                 owner_key = normalize_known_username(auth_manager.users, getattr(r, "owner", None))
                 if not owner_key:
@@ -393,8 +413,7 @@ if AUTH_ENABLED:
 
             # --- Bearer token auth (API tokens for external integrations) ---
             auth_header = request.headers.get("authorization", "")
-            # Accept previously issued tokens until their owners revoke them.
-            if auth_header.startswith(("Bearer zep_", "Bearer ody_")):
+            if is_api_bearer_header(auth_header):
                 raw_token = auth_header[7:]
                 if len(raw_token) < 12 or len(raw_token) > 100:
                     return JSONResponse(status_code=401, content={"error": "Invalid API token"})

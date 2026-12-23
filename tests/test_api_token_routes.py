@@ -276,6 +276,37 @@ def test_list_tokens_returns_safe_display_fields_only(monkeypatch, token_routes_
     assert result[1]["scopes"] == ["chat"]
 
 
+def test_list_tokens_reports_retired_prefix_token_inactive(monkeypatch, token_routes_mod):
+    # A row issued under the retired prefix cannot authenticate anymore, so
+    # the listing must not present it as active even before it is swept.
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    mod = token_routes_mod
+    monkeypatch.setattr(mod, "get_current_user", lambda req: req.state.current_user)
+
+    legacy_row = SimpleNamespace(
+        id="tok003",
+        name="Legacy",
+        owner="alice",
+        token_prefix="ody_lega",
+        token_hash="$2b$12$SHOULDNEVERAPPEAR",
+        scopes="chat",
+        is_active=True,
+        last_used_at=None,
+        created_at=datetime.datetime(2024, 1, 1, 0, 0),
+    )
+
+    fake_session = MagicMock()
+    fake_session.query.return_value.all.return_value = [legacy_row]
+    monkeypatch.setattr(mod, "get_db_session", lambda: _db_ctx(fake_session))
+
+    req = _req("alice", is_admin=True)
+    list_tokens = _get_handler(mod, "GET", "/tokens")
+    result = list_tokens(request=req)
+
+    assert len(result) == 1
+    assert result[0]["is_active"] is False
+
+
 # ---------------------------------------------------------------------------
 # 4. DELETE /api/tokens/{id} — found → deleted + cache invalidated
 # ---------------------------------------------------------------------------

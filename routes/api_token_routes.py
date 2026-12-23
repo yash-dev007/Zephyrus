@@ -7,7 +7,7 @@ import bcrypt
 from fastapi import APIRouter, HTTPException, Request, Form
 
 from core.database import get_db_session, ApiToken
-from core.middleware import require_admin
+from core.middleware import API_TOKEN_PREFIX, require_admin
 from src.auth_helpers import get_current_user
 
 MAX_NAME_LEN = 100
@@ -83,7 +83,9 @@ def setup_api_token_routes() -> APIRouter:
                     "owner": getattr(t, "owner", None),
                     "token_prefix": t.token_prefix,
                     "scopes": [s.strip() for s in (getattr(t, "scopes", "") or DEFAULT_SCOPES).split(",") if s.strip()],
-                    "is_active": t.is_active,
+                    # Retired-prefix tokens cannot authenticate anymore; report
+                    # them inactive even if their row has not been swept yet.
+                    "is_active": bool(t.is_active) and (t.token_prefix or "").startswith(API_TOKEN_PREFIX),
                     "last_used_at": t.last_used_at.isoformat() if t.last_used_at else None,
                     "created_at": t.created_at.isoformat() if t.created_at else None,
                 }
@@ -122,7 +124,7 @@ def setup_api_token_routes() -> APIRouter:
         scope_list = _normalize_scopes(scopes, profile)
         scopes_value = ",".join(scope_list)
 
-        raw_token = "zep_" + secrets.token_urlsafe(32)
+        raw_token = API_TOKEN_PREFIX + secrets.token_urlsafe(32)
         token_hash = bcrypt.hashpw(raw_token.encode(), bcrypt.gensalt()).decode()
         token_id = str(uuid.uuid4())[:8]
 
