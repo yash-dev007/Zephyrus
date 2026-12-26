@@ -1,4 +1,4 @@
-﻿// static/sw.js — Zephyrus PWA Service Worker
+﻿// static/sw.js — Zephyrus Service Worker
 // Strategy:
 //   - HTML (navigation): stale-while-revalidate. Instant open from cache,
 //     background refresh so the next open has latest HTML.
@@ -7,7 +7,7 @@
 //   - Other static assets (images/fonts/libs): cache-first with bg refresh.
 //   - API / non-GET: never cached.
 // Bump CACHE_NAME whenever the precache list or SW logic changes.
-const CACHE_NAME = 'zephyrus-v398';
+const CACHE_NAME = 'zephyrus-v415';
 
 // Core shell precached on install so repeat opens are instant without any
 // network wait. Keep this list in sync with the <script type="module"> tags
@@ -19,6 +19,7 @@ const PRECACHE = [
   '/static/design-v1.css',
   '/static/tool-windows.css',
   '/static/loader.css',
+  '/static/js/focusMode.js',
   '/static/js/loadingIndicator.js',
   '/static/js/workbench.js',
   '/static/js/gitChanges.js',
@@ -68,10 +69,7 @@ const PRECACHE = [
   '/static/js/section-management.js',
   '/static/lib/highlight.min.js',
   '/static/icons/favicon-32x32.png',
-  '/static/icons/apple-touch-icon.png',
   '/static/icons/icon-192.png',
-  '/static/icons/icon-512.png',
-  '/static/icons/icon-maskable-512.png',
   '/static/icons/Zephyrus-Logo.png',
   '/static/fonts/Bubbledot.woff2',
 ];

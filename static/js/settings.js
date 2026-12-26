@@ -31,6 +31,7 @@ function showSection(tab) {
     const active = btn.dataset.settingsTab === tab;
     btn.classList.toggle('active', active);
     btn.setAttribute('aria-current', String(active));
+    if (active) btn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   });
   modalEl.querySelectorAll('[data-settings-panel]').forEach(panel => {
     panel.classList.toggle('hidden', panel.dataset.settingsPanel !== tab);
@@ -121,7 +122,6 @@ function initOpenPromptModalLink() {
 function initClose() {
   modalEl.querySelector('.close-btn').addEventListener('click', close);
   modalEl.addEventListener('mousedown', e => {
-    if (uiModule.isTouchInsideModal()) return;
     if (e.target === modalEl) close();
   });
   document.addEventListener('keydown', e => {
@@ -2380,7 +2380,6 @@ async function initReminderSettings() {
 
   const channelSel = el('set-reminder-channel');
   
-  const ntfyOpt = el('set-reminder-channel-ntfy-opt');
   const webhookOpt = el('set-reminder-channel-webhook-opt');
   const hint = el('set-reminder-channel-hint');
   const llmToggle = el('set-reminder-llm-toggle');
@@ -2394,38 +2393,6 @@ async function initReminderSettings() {
     });
   }
   if (!channelSel || !llmToggle) return;
-
-  
-  
-  
-
-  
-
-  // Detect whether ntfy integration exists — try admin endpoint, fall back to
-  // checking if an ntfy integration was saved in settings (non-admin users).
-  let ntfyConfigured = false;
-  try {
-    const res = await fetch('/api/auth/integrations', { credentials: 'same-origin' });
-    if (res.ok) {
-      const data = await res.json();
-      ntfyConfigured = (data.integrations || []).some(
-        i => (i.preset === 'ntfy' || (i.name || '').toLowerCase() === 'ntfy') && i.enabled !== false && i.base_url
-      );
-    }
-  } catch (_) {}
-  // If admin check failed, check if ntfy was previously selected (trust the saved setting)
-  if (!ntfyConfigured) {
-    try {
-      const res = await fetch('/api/auth/settings', { credentials: 'same-origin' });
-      const s = await res.json();
-      if (s.reminder_channel === 'ntfy') ntfyConfigured = true;
-    } catch (_) {}
-  }
-
-  if (!ntfyConfigured && ntfyOpt) {
-    ntfyOpt.disabled = true;
-    ntfyOpt.textContent = 'ntfy (add in Integrations first)';
-  }
 
   // Webhook: available whenever at least one integration with a base_url exists.
   // The user picks which integration to target and supplies a payload template.
@@ -2444,18 +2411,10 @@ async function initReminderSettings() {
     webhookOpt.textContent = 'Webhook (add an Integration first)';
   }
 
-  
-  
-  
-  
-  const ntfyTopicRow = el('set-reminder-ntfy-topic-row');
-  const ntfyTopicIn = el('set-reminder-ntfy-topic');
   const webhookIntgRow = el('set-reminder-webhook-intg-row');
   const webhookIntgSel = el('set-reminder-webhook-intg');
   const webhookTemplateRow = el('set-reminder-webhook-template-row');
   const webhookTemplateIn = el('set-reminder-webhook-template');
-
-  
 
   function populateWebhookIntegrations(selectedId = '') {
     if (!webhookIntgSel) return;
@@ -2466,11 +2425,6 @@ async function initReminderSettings() {
   }
 
   function applyReminderChannelAvailability() {
-    
-    if (ntfyOpt) {
-      ntfyOpt.disabled = !ntfyConfigured;
-      ntfyOpt.textContent = ntfyConfigured ? 'ntfy' : 'ntfy (add in Integrations first)';
-    }
     if (webhookOpt) {
       webhookOpt.disabled = !webhookConfigured;
       webhookOpt.textContent = webhookConfigured ? 'Webhook' : 'Webhook (add an Integration first)';
@@ -2478,31 +2432,16 @@ async function initReminderSettings() {
   }
 
   async function refreshReminderChannelAvailability() {
-    const currentChannel = channelSel.value || 'browser';
-    
     const currentWebhookIntg = webhookIntgSel?.value || '';
     
-    
-
-    ntfyConfigured = false;
     try {
       const res = await fetch('/api/auth/integrations', { credentials: 'same-origin' });
       if (res.ok) {
         const data = await res.json();
-        ntfyConfigured = (data.integrations || []).some(
-          i => (i.preset === 'ntfy' || (i.name || '').toLowerCase() === 'ntfy') && i.enabled !== false && i.base_url
-        );
         allIntegrations = (data.integrations || []).filter(i => i.base_url && i.enabled !== false);
         webhookConfigured = allIntegrations.length > 0;
       }
     } catch (_) {}
-    if (!ntfyConfigured) {
-      try {
-        const res = await fetch('/api/auth/settings', { credentials: 'same-origin' });
-        const s = await res.json();
-        if (s.reminder_channel === 'ntfy') ntfyConfigured = true;
-      } catch (_) {}
-    }
 
     applyReminderChannelAvailability();
     
@@ -2512,14 +2451,10 @@ async function initReminderSettings() {
     syncChannelRows();
   }
 
-  
-
   function syncChannelRows() {
     
     const isWebhook = channelSel.value === 'webhook';
     
-    
-    if (ntfyTopicRow) ntfyTopicRow.style.display = channelSel.value === 'ntfy' ? 'flex' : 'none';
     if (webhookIntgRow) webhookIntgRow.style.display = isWebhook ? 'flex' : 'none';
     if (webhookTemplateRow) webhookTemplateRow.style.display = isWebhook ? 'flex' : 'none';
   }
@@ -2530,7 +2465,6 @@ async function initReminderSettings() {
   // users don't think they have to choose between channels.
   const CHANNEL_HINTS = {
     browser: 'Reminders appear as browser notifications inside Zephyrus.',
-    ntfy: 'Reminders are pushed via ntfy AND shown as a browser notification.',
     webhook: 'Reminders are POSTed to the selected integration AND shown as a browser notification. Use {{title}} and {{message}} in the payload template.',
   };
 
@@ -2555,7 +2489,6 @@ async function initReminderSettings() {
     const s = await res.json();
     let savedChannel = s.reminder_channel || 'browser';
     
-    if (savedChannel === 'ntfy' && !ntfyConfigured) savedChannel = 'browser';
     if (savedChannel === 'webhook' && !webhookConfigured) savedChannel = 'browser';
     channelSel.value = savedChannel;
     llmToggle.checked = !!s.reminder_llm_synthesis;
@@ -2592,7 +2525,6 @@ async function initReminderSettings() {
       });
     }
     
-    if (ntfyTopicIn) ntfyTopicIn.value = s.reminder_ntfy_topic || 'Reminders';
     populateWebhookIntegrations(s.reminder_webhook_integration_id || '');
     if (webhookTemplateIn) {
       webhookTemplateIn.value = s.reminder_webhook_payload_template || '';
@@ -2627,14 +2559,6 @@ async function initReminderSettings() {
     try { window.dispatchEvent(new CustomEvent('zephyrus-reminder-channel-changed', { detail: { channel: channelSel.value } })); } catch (_) {}
   });
   
-  
-  if (ntfyTopicIn) {
-    let topicDebounce;
-    ntfyTopicIn.addEventListener('input', () => {
-      clearTimeout(topicDebounce);
-      topicDebounce = setTimeout(() => save({ reminder_ntfy_topic: ntfyTopicIn.value.trim() || 'reminders' }), 600);
-    });
-  }
   if (webhookIntgSel) {
     webhookIntgSel.addEventListener('change', () => {
       save({ reminder_webhook_integration_id: webhookIntgSel.value || '' });
@@ -2711,9 +2635,6 @@ async function initReminderSettings() {
         const data = await res.json();
         if (!res.ok) throw new Error(data.detail || 'Server error');
         
-        if (channelSel.value === 'ntfy' && !data.ntfy_sent) {
-          throw new Error(data.ntfy_error || 'ntfy reminder was not sent');
-        }
         if (channelSel.value === 'webhook' && !data.webhook_sent) {
           const activeChannel = data.channel ? ` (server used channel: "${data.channel}")` : '';
           throw new Error((data.webhook_error || 'Webhook reminder was not sent') + activeChannel);
@@ -2721,7 +2642,6 @@ async function initReminderSettings() {
         let status = 'Delivered via ' + channelSel.value;
         if (data.synthesis) status += ' (AI: "' + data.synthesis.slice(0, 60) + '...")';
         
-        if (data.ntfy_sent) status += ' — ntfy sent';
         if (data.webhook_sent) status += ' — webhook sent';
         if (testMsg) { testMsg.textContent = status; testMsg.style.color = 'var(--green, #50fa7b)'; }
         // Also fire a browser notification so user can see it
@@ -3255,11 +3175,6 @@ async function initUnifiedIntegrations() {
       + `style="display:inline-block;width:13px;height:13px;border-radius:50%;`
       + `border:1px solid currentColor;font-size:9px;line-height:11px;text-align:center;`
       + `opacity:0.45;margin-left:5px;cursor:help;vertical-align:1px;font-weight:600;">?</span>`;
-    // Real <select> instead of <datalist>: datalists are silently
-    // suppressed in Firefox when autocomplete="off" is on the input,
-    // and they're patchy on mobile browsers. A native select renders
-    // the same everywhere and makes the available options visible
-    // without needing the user to type.
     const sortedPresets = presetEntries.sort((a, b) => (a[1].name || a[0]).localeCompare(b[1].name || b[0]));
     const selectOpts = sortedPresets
       .map(([k, p]) => `<option value="${k}">${esc(p.name || k)}</option>`)
@@ -3273,7 +3188,6 @@ async function initUnifiedIntegrations() {
       gitea:           _apiLetter('G', '#609926'),
       linkding:        _apiLetter('L', '#1f2937'),
       home_assistant:  _apiLetter('H', '#41bdf5'),
-      ntfy:            _apiLetter('n', '#317f43'),
       vaultwarden:     _apiLetter('V', '#175ddc'),
       freshrss:        _apiLetter('R', '#ef6c00'),
     };
@@ -3302,8 +3216,7 @@ async function initUnifiedIntegrations() {
           </div>
           <div class="settings-row"><label class="settings-label">Name</label><input id="uf-api-name" class="settings-input" placeholder="My Service"></div>
           <div class="settings-row"><label class="settings-label">Base URL</label><input id="uf-api-url" class="settings-input" placeholder="http://localhost:8080"></div>
-          <div id="uf-api-ntfy-hint" style="display:none;font-size:11px;line-height:1.35;opacity:0.68;margin:-2px 0 2px 106px;"></div>
-          <div class="settings-row"><label class="settings-label">Auth${_apiHint('How this service expects the credential to be sent. <b>Bearer</b> = sends "Authorization: Bearer YOUR_KEY" (most modern APIs, ntfy, OpenAI-style). <b>Header</b> = sends YOUR_KEY verbatim under a header name you choose (Miniflux uses X-Auth-Token). <b>Basic</b> = HTTP basic auth (user:pass). <b>None</b> = the API is open / no auth.')}</label><select id="uf-api-auth" class="settings-input"><option value="bearer">Bearer (most common)</option><option value="header">Header</option><option value="basic">Basic</option><option value="none">None</option></select></div>
+          <div class="settings-row"><label class="settings-label">Auth${_apiHint('How this service expects the credential to be sent. <b>Bearer</b> = sends "Authorization: Bearer YOUR_KEY" (most modern APIs, OpenAI-style). <b>Header</b> = sends YOUR_KEY verbatim under a header name you choose (Miniflux uses X-Auth-Token). <b>Basic</b> = HTTP basic auth (user:pass). <b>None</b> = the API is open / no auth.')}</label><select id="uf-api-auth" class="settings-input"><option value="bearer">Bearer (most common)</option><option value="header">Header</option><option value="basic">Basic</option><option value="none">None</option></select></div>
           <div class="settings-row" id="uf-api-header-row"><label class="settings-label">Header${_apiHint('The HTTP header name the key goes under (Miniflux: X-Auth-Token; most others: Authorization). Only used when Auth = Header.')}</label><input id="uf-api-header" class="settings-input" placeholder="X-Auth-Token"></div>
           <div class="settings-row"><label class="settings-label">API Key${_apiHint('The secret token the service issued you (generated in its admin panel / settings). Used to prove your identity on each request. Required for any Auth mode except None.')}</label><input id="uf-api-key" class="settings-input" type="password" placeholder="Token/key"></div>
           <div class="settings-row" style="margin-top:10px;align-items:center;justify-content:flex-end;gap:6px;">
@@ -3356,7 +3269,7 @@ async function initUnifiedIntegrations() {
       _setFromKey(sel.value || '');
     })();
 
-    const preset = el('uf-api-preset'), name = el('uf-api-name'), url = el('uf-api-url'), auth = el('uf-api-auth'), header = el('uf-api-header'), key = el('uf-api-key'), ntfyHint = el('uf-api-ntfy-hint');
+    const preset = el('uf-api-preset'), name = el('uf-api-name'), url = el('uf-api-url'), auth = el('uf-api-auth'), header = el('uf-api-header'), key = el('uf-api-key');
     let _editId = editId && editId !== 'new' ? editId : null;
     // Load existing
     if (_editId) {
@@ -3371,16 +3284,9 @@ async function initUnifiedIntegrations() {
     // no typed-name ? key lookup is needed (datalist-era leftover).
     const _applyPreset = () => {
       const p = presets[preset.value];
-      const isNtfy = preset.value === 'ntfy' || (p && (p.name || '').toLowerCase() === 'ntfy');
       const isUrlAuth = preset.value === 'discord_webhook'; // secret embedded in URL — no key/auth fields needed
-      if (ntfyHint) {
-        ntfyHint.style.display = isNtfy ? 'block' : 'none';
-        if (isNtfy) {
-          ntfyHint.innerHTML = 'Enter the ntfy server URL Zephyrus can reach. Examples: <code>http://127.0.0.1:8091</code>, <code>http://100.x.y.z:8091</code>, or <code>https://ntfy.example.com</code>.';
-        }
-      }
       if (url) {
-        url.placeholder = isNtfy ? 'http://127.0.0.1:8091' : isUrlAuth ? 'https://discord.com/api/webhooks/...' : 'http://localhost:8080';
+        url.placeholder = isUrlAuth ? 'https://discord.com/api/webhooks/...' : 'http://localhost:8080';
       }
       // For presets that embed the secret in the URL, hide auth/key/header rows
       // so users aren't confused into thinking they need to fill them in.

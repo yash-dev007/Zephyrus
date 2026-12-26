@@ -1,18 +1,15 @@
 """Exercise QA workflows against local fixtures without touching the user's data."""
-import pytest
 
 from tests.test_slash_composer_browser import ComposerFixture, run_browser_checks
 
 
-@pytest.mark.parametrize("size", ["390,844", "1366,860"])
-def test_edit_and_notification_workflows(tmp_path, size):
+def test_edit_and_notification_workflows(tmp_path):
     class Fixture(ComposerFixture):
         def do_GET(self):
             if self.path != "/screen":
                 return super().do_GET()
-            width, height = size.split(",")
             page = (f'<output id="test-result"></output>'
-                    f'<iframe src="/" width="{width}" height="{height}"></iframe>')
+                    '<iframe src="/" width="1366" height="860"></iframe>')
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
             self.end_headers()

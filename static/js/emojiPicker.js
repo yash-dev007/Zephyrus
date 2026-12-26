@@ -137,8 +137,6 @@ export function createEmojiButton(target) {
 function togglePicker(anchor, target) {
   const now = Date.now();
   if (_pickerEl) {
-    // Ignore the duplicate/ghost click mobile fires right after opening, which
-    // would otherwise re-toggle the picker shut the instant it appears.
     if (now - _pickerOpenedAt < 400) return;
     _closePicker();
     return;
@@ -176,7 +174,6 @@ function togglePicker(anchor, target) {
   });
 
   const close = (e) => {
-    // Ignore the ghost/duplicate click mobile fires right after opening.
     if (e && e.type === 'click' && Date.now() - _pickerOpenedAt < 400) return;
     if (_pickerEl && !_pickerEl.contains(e.target) && e.target !== anchor && !anchor.contains(e.target)) {
       _closePicker();

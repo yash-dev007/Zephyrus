@@ -100,10 +100,6 @@ function addCopyBtn_unused(panel, text) {
   btn.addEventListener('click', async (e) => {
     e.stopPropagation();
     e.preventDefault();
-    // Synchronous copy via a hidden textarea + execCommand — this is the
-    // single most reliable path across browsers / non-secure contexts /
-    // mobile Firefox. Run BEFORE any async navigator.clipboard attempt so
-    // the user-gesture context is preserved.
     let ok = false;
     try {
       const ta = document.createElement('textarea');

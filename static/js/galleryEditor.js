@@ -201,8 +201,6 @@ function _registerDocClickAway(handler) {
 // Snapshot of the source layer's pixels at stroke-start so we can keep
 // sampling clean pixels even after the brush has painted over them
 // (avoids feedback / smearing).
-// Double-tap detection for the Clone tool on touch devices — sets the
-// sample anchor without a keyboard Alt modifier.
 
 // Undo/Redo
 const MAX_HISTORY = 20;
@@ -1313,8 +1311,8 @@ const _cloneStrokeTo = _strokePipeline.cloneStrokeTo;
 function _updateBrushCursor(e) {
   if (!state.mainCanvas) return;
   const rect = state.mainCanvas.getBoundingClientRect();
-  const clientX = e.touches ? e.touches[0].clientX : e.clientX;
-  const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+  const clientX = e.clientX;
+  const clientY = e.clientY;
 
   if (!state.cursorEl) {
     state.cursorEl = document.createElement('div');
@@ -2376,7 +2374,7 @@ function _syncZoomControls() {
 
 function _positionInpaintPanel(anchorBtn) {
   const panel = document.getElementById('ge-inpaint-section');
-  if (!panel || window.innerWidth <= 820) return;
+  if (!panel) return;
   if (panel.dataset.userMoved === '1') {
     panel.classList.add('ge-inpaint-popover');
     return;
@@ -2438,7 +2436,7 @@ function _wireInpaintPopoverWindow() {
   const head = panel.querySelector('[data-inpaint-drag]');
   if (!head) return;
   head.addEventListener('pointerdown', (e) => {
-    if (window.innerWidth <= 820 || e.target.closest('button')) return;
+    if (e.target.closest('button')) return;
     e.preventDefault();
     e.stopPropagation();
     panel.classList.add('ge-inpaint-popover');
@@ -2490,30 +2488,8 @@ function _buildEditor(container) {
     onSelectTool: (toolId, _btn, toolbarEl) => {
       // Leaving transform mode without confirm? Treat tool change as confirm.
       if (state.transformActive && toolId !== 'transform') _confirmTransform();
-      // Re-clicking the active tool toggles the mobile control sheet —
-      // lets the user swipe-down to dismiss, then tap the tool again to
-      // bring it back. On desktop this is a no-op visually since the
-      // controls live in the right panel.
       const reactivated = state.tool === toolId;
       state.tool = toolId;
-      const controls = document.getElementById('ge-controls') || document.querySelector('.ge-controls');
-      if (controls) {
-        if (reactivated) controls.classList.toggle('dismissed');
-        else controls.classList.remove('dismissed');
-      }
-      // On mobile, picking a tool that's about to SHOW its controls
-      // panel auto-minimises the layers sheet so the controls aren't
-      // covered. Swiping the layers handle back up restores it.
-      const isMobile = window.innerWidth <= 820;
-      const hasToolControls = ['brush', 'eraser', 'clone', 'inpaint'].includes(toolId);
-      const controlsVisible = controls && !controls.classList.contains('dismissed');
-      if (isMobile && hasToolControls && controlsVisible) {
-        const rp = document.querySelector('.ge-right-panel');
-        if (rp) {
-          rp.classList.remove('expanded');
-          rp.classList.add('minimized');
-        }
-      }
       toolbarEl.querySelectorAll('.ge-tool-btn').forEach(b => b.classList.toggle('active', b.dataset.tool === state.tool));
       // Activate drag-resize handles when picking the Resize tool
       if (toolId === 'transform' && !state.transformActive) _startTransform();
@@ -2547,7 +2523,7 @@ function _buildEditor(container) {
           else inpaintSection.classList.remove('dismissed');
           inpaintSection.style.display = inpaintSection.classList.contains('dismissed') ? 'none' : '';
           const inpaintOpen = !inpaintSection.classList.contains('dismissed');
-          controls?.classList.toggle('ge-inpaint-popover-host', inpaintOpen && window.innerWidth > 820);
+          controls?.classList.toggle('ge-inpaint-popover-host', inpaintOpen);
           if (inpaintOpen) _positionInpaintPanel(_btn);
         } else {
           controls?.classList.remove('ge-inpaint-popover-host');
@@ -2687,7 +2663,7 @@ function _buildEditor(container) {
     if (state.transformActive) _drawTransformHandles();
   }, { passive: true });
 
-  // Canvas events (mouse + touch + pinch-zoom + pan) — full
+  // Canvas events (mouse + pan) — full
   // implementation in editor/canvas-events.js.
   wireCanvasEvents({
     canvasArea,
@@ -2695,7 +2671,6 @@ function _buildEditor(container) {
     continueDraw: _continueDraw,
     endDraw: _endDraw,
     updateBrushCursor: (e) => _updateBrushCursor(e),
-    syncZoomControls: () => _syncZoomControls(),
   });
 
   editorBody.appendChild(canvasArea);
@@ -2721,12 +2696,6 @@ function _buildEditor(container) {
   const _toggleShortcuts = _shortcutsPopover.toggleShortcuts;
   document.getElementById('ge-shortcuts-btn')?.addEventListener('click', () => _toggleShortcuts());
 
-  // Dismiss-listeners for the inpaint popup are attached lazily by
-  // _showInpaintPrompt() and removed by _dismissInpaintPrompt(), so the
-  // active-edit path doesn't pay for them on every event. (Listening on
-  // mousedown/wheel/touchstart/input/change at capture phase, even with
-  // a fast `closest()` check, added up to noticeable lag during heavy
-  // brush use.)
 
   // Wire up controls
   controls.querySelector('.ge-color-picker').addEventListener('input', (e) => { state.color = e.target.value; });
@@ -3351,8 +3320,6 @@ async function _checkRembgInstalled() {
 }
 
 function _openCookbookForImg2img() {
-  // Try multiple openers in order — the sidebar button may be hidden on
-  // mobile so we fall back to the rail button, then to modalManager.
   let opened = false;
   const btn = document.getElementById('tool-cookbook-btn');
   const railBtn = document.getElementById('rail-cookbook');

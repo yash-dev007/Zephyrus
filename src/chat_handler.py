@@ -3,7 +3,6 @@
 import os
 import asyncio
 import logging
-from src.action_intents import requests_no_web
 from typing import Dict, List, Optional, Any
 
 from fastapi import HTTPException
@@ -15,14 +14,8 @@ from src.constants import (
     UPLOAD_DIR,
 )
 from core.models import ChatMessage
-from src.chat_helpers import extract_urls, model_supports_vision
+from src.chat_helpers import model_supports_vision
 from src.document_processor import build_user_content, analyze_image_with_vl_result
-from src.youtube_handler import (
-    is_youtube_url,
-    extract_youtube_id,
-    fetch_youtube_comments,
-    format_comments_for_context,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -130,7 +123,7 @@ class ChatHandler:
         """
         Common preprocessing for both chat endpoints.
 
-        Returns (enhanced_message, user_content, text_for_context, youtube_comments, attachment_meta)
+        Returns (enhanced_message, user_content, text_for_context, attachment_meta)
 
         If `auto_opened_docs` is provided, server-side document auto-creation
         (e.g. from an attached fillable PDF) appends entries describing the
@@ -138,20 +131,6 @@ class ChatHandler:
         """
         enhanced_message = message
         attachment_meta: List[Dict[str, Any]] = []
-
-        # Extract URLs and process YouTube comments
-        urls = extract_urls(enhanced_message) if allow_tool_preprocessing and not requests_no_web(message) else []
-        youtube_comments: List[str] = []
-
-        for url in urls:
-            if is_youtube_url(url):
-                video_id = extract_youtube_id(url)
-                if not video_id:
-                    continue
-                comments = await fetch_youtube_comments(video_id)
-                context = format_comments_for_context(comments, url)
-                if context:
-                    youtube_comments.append(context)
 
         # Resolve uploads once with the session owner. Attachment IDs are
         # bearer-like references; never trust them without an owner check.
@@ -293,7 +272,7 @@ class ChatHandler:
         else:
             text_for_context = user_content
 
-        return enhanced_message, user_content, text_for_context, youtube_comments, attachment_meta
+        return enhanced_message, user_content, text_for_context, attachment_meta
 
     # ------------------------------------------------------------------
     # Session helpers

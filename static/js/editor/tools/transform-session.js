@@ -3,7 +3,7 @@
  *
  *   _startTransform        snapshot the active layer + open popup
  *   _openTransformPopup    build the W/H/rotation popup, wire inputs
- *   _wireTransformDrag     header drag, mobile + desktop position handling
+ *   _wireTransformDrag     header drag, position handling
  *   _reapplyTransform      live preview re-render from the snapshot
  *   _confirmTransform      commit + clear session state
  *   _cancelTransform       restore via undo() + clear session state
@@ -212,48 +212,28 @@ export function createTransformSession({
     attachSpinRepeat(pop);
   }
 
-  // Header-drag for the Transform popup. Default position: over the
-  // right panel (layers area). Mobile pins via stylesheet so we use
-  // setProperty 'important' to override during drag.
   function wireTransformDrag(pop) {
-    const isMobile = window.matchMedia('(max-width: 820px)').matches;
     const defaultRight = 20;
     const defaultTop = 60;
-    if (isMobile) {
-      pop.style.setProperty('position', 'fixed', 'important');
-    } else {
-      pop.style.position = 'absolute';
-      pop.style.right = defaultRight + 'px';
-      pop.style.top = defaultTop + 'px';
-      pop.style.left = 'auto';
-    }
+    pop.style.position = 'absolute';
+    pop.style.right = defaultRight + 'px';
+    pop.style.top = defaultTop + 'px';
+    pop.style.left = 'auto';
     const dragSource = pop.querySelector('[data-transform-drag]') || pop;
     let dragging = false;
     let startX = 0, startY = 0, originLeft = 0, originTop = 0;
     const NON_DRAG = 'input,button,select,textarea,a,[contenteditable]';
 
     const setPos = (x, y) => {
-      if (isMobile) {
-        pop.style.setProperty('left', x + 'px', 'important');
-        pop.style.setProperty('top', y + 'px', 'important');
-        pop.style.setProperty('right', 'auto', 'important');
-        pop.style.setProperty('bottom', 'auto', 'important');
-        pop.style.setProperty('width', 'auto', 'important');
-        pop.style.setProperty('max-width', 'calc(100vw - 16px)', 'important');
-      } else {
-        pop.style.left = x + 'px';
-        pop.style.top = y + 'px';
-        pop.style.right = 'auto';
-      }
+      pop.style.left = x + 'px';
+      pop.style.top = y + 'px';
+      pop.style.right = 'auto';
     };
 
     const beginDrag = (clientX, clientY) => {
       dragging = true;
       const rect = pop.getBoundingClientRect();
-      if (isMobile) {
-        originLeft = rect.left;
-        originTop = rect.top;
-      } else {
+      {
         const parentRect = state.container.getBoundingClientRect();
         originLeft = rect.left - parentRect.left;
         originTop = rect.top - parentRect.top;
@@ -271,11 +251,6 @@ export function createTransformSession({
       const dy = clientY - startY;
       let nx = originLeft + dx;
       let ny = originTop + dy;
-      if (isMobile) {
-        const rect = pop.getBoundingClientRect();
-        nx = Math.max(0, Math.min(window.innerWidth - rect.width, nx));
-        ny = Math.max(0, Math.min(window.innerHeight - rect.height, ny));
-      }
       setPos(nx, ny);
     };
 
@@ -294,20 +269,6 @@ export function createTransformSession({
     document.addEventListener('mousemove', (e) => moveDrag(e.clientX, e.clientY));
     document.addEventListener('mouseup', endDrag);
 
-    dragSource.addEventListener('touchstart', (e) => {
-      if (e.target.closest(NON_DRAG)) return;
-      if (!e.touches || e.touches.length !== 1) return;
-      e.preventDefault();
-      beginDrag(e.touches[0].clientX, e.touches[0].clientY);
-    }, { passive: false });
-    document.addEventListener('touchmove', (e) => {
-      if (!dragging) return;
-      if (!e.touches || e.touches.length !== 1) return;
-      e.preventDefault();
-      moveDrag(e.touches[0].clientX, e.touches[0].clientY);
-    }, { passive: false });
-    document.addEventListener('touchend', endDrag);
-    document.addEventListener('touchcancel', endDrag);
   }
 
   // Re-derive the active layer's pixels from the original snapshot

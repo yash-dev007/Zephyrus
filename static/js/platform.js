@@ -9,14 +9,8 @@
 // @ # { } [ ] | \ and €) is reported by browsers as Ctrl+Alt. macOS is the
 // exception: there the Option key — a normal part of Mac shortcuts — also sets
 // the AltGraph modifier state, so it must NOT be treated as AltGr.
-//
-// IS_MAC covers all Apple platforms, iPad/iPhone included: a Magic Keyboard's
-// Option key sets AltGraph exactly like a Mac's, so they need the same carve-out
-// — narrowing to macOS-only would re-break them. The name and the
-// /Mac|iPhone|iPad/ test deliberately mirror the existing isMac checks in
-// calendar.js and sessions.js; this is their single shared source of truth.
 export const IS_MAC =
-  /Mac|iPhone|iPad/.test((typeof navigator !== 'undefined' && navigator.platform) || '') ||
+  /Mac/.test((typeof navigator !== 'undefined' && navigator.platform) || '') ||
   /Mac/.test((typeof navigator !== 'undefined' && navigator.userAgent) || '');
 
 // True when `e` is an AltGr keystroke we should ignore for Ctrl+Alt shortcut

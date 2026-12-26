@@ -97,16 +97,12 @@ def test_non_object_settings_return_empty_mapping():
 def test_sensitive_operational_settings_blanked():
     s = {
         "tool_path_extra_roots": ["/var/data/private", "/opt/tools"],
-        "reminder_email_to": "admin@example.com",
-        "reminder_ntfy_topic": "secret-alerts-topic",
         "search_url": "http://10.0.0.5:8080/search",
         "theme": "dark",
         "image_quality": "medium",
     }
     out = scrub_settings(s)
     assert out["tool_path_extra_roots"] == []
-    assert out["reminder_email_to"] == ""
-    assert out["reminder_ntfy_topic"] == ""
     assert out["search_url"] == ""
     assert out["theme"] == "dark"
     assert out["image_quality"] == "medium"

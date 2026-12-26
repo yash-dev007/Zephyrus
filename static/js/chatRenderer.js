@@ -1901,10 +1901,7 @@ export function showWelcomeScreen() {
   const ib = document.getElementById('incognito-btn');
   const _researchChk = document.getElementById('research-toggle');
   if (ib && !(_researchChk && _researchChk.checked)) ib.style.display = '';
-  if (window.innerWidth > 768) {
-    const msg = document.getElementById('message');
-    if (msg) msg.focus();
-  }
+  if (document.activeElement === document.body) _msg?.focus();
 }
 
 // Body-portaled menus must sit above every open tool window and dock chip.

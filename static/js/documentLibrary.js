@@ -153,33 +153,6 @@ let _libraryArchivedView = false;   // Documents tab showing archived docs?
     }
   }
 
-  // Long-press a list card to open its actions menu. `menuSelector` resolves
-  // the existing ••• button on the card; on hold we trigger its click so the
-  // dropdown opens in its usual spot. Moved finger >10px or release before
-  // 500ms cancels.
-  function _attachLongPressMenu(card, menuSelector) {
-    let hold = null;
-    let start = null;
-    const cancel = () => { if (hold) { clearTimeout(hold); hold = null; } start = null; };
-    card.addEventListener('pointerdown', (e) => {
-      if (e.target.closest(menuSelector + ', .memory-select-cb, button')) return;
-      start = { x: e.clientX, y: e.clientY };
-      hold = setTimeout(() => {
-        hold = null;
-        card._suppressNextClick = true;
-        setTimeout(() => { card._suppressNextClick = false; }, 400);
-        if (navigator.vibrate) try { navigator.vibrate(15); } catch {}
-        const btn = card.querySelector(menuSelector);
-        if (btn) btn.click();
-      }, 500);
-    });
-    card.addEventListener('pointermove', (e) => {
-      if (!start) return;
-      if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 10) cancel();
-    });
-    card.addEventListener('pointerup', cancel);
-    card.addEventListener('pointercancel', cancel);
-  }
 
   // Inline icons used by the chats/archive/research dropdown rows. Match the
   // ones used by the documents-tab card menu so the visual language stays
@@ -216,13 +189,6 @@ let _libraryArchivedView = false;   // Documents tab showing archived docs?
       sel.addEventListener('click', (e) => { e.stopPropagation(); teardown(); opts.onSelect(); });
       dd.appendChild(sel);
     }
-    const cancel = document.createElement('div');
-    cancel.className = 'dropdown-item-compact dropdown-cancel-mobile';
-    cancel.innerHTML =
-      '<span class="dropdown-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></span>'
-      + '<span>Cancel</span>';
-    cancel.addEventListener('click', (e) => { e.stopPropagation(); teardown(); if (typeof opts.onCancel === 'function') opts.onCancel(); });
-    dd.appendChild(cancel);
     document.body.appendChild(dd);
     const rect = anchor.getBoundingClientRect();
     dd.style.right = (window.innerWidth - rect.right) + 'px';
@@ -236,8 +202,6 @@ let _libraryArchivedView = false;   // Documents tab showing archived docs?
       }
       if (mr.left < 8) { dd.style.left = '8px'; dd.style.right = 'auto'; }
     });
-    // Single idempotent teardown shared by every dismissal path (item click,
-    // outside click, swipe, and the Escape arbiter via registerMenuDismiss).
     let _unreg = () => {};
     const teardown = () => {
       _unreg(); _unreg = () => {};
@@ -249,46 +213,6 @@ let _libraryArchivedView = false;   // Documents tab showing archived docs?
     _unreg = registerMenuDismiss(teardown);
     dd._dismiss = teardown;   // let bulk removers (reopen sweep) tear down cleanly
 
-    // Swipe-down-to-dismiss (mobile). Mirrors the bottom-sheet feel — drag the
-    // popup down and release past the threshold to close. Below threshold,
-    // snap back. Vertical-only; horizontal flicks fall through to scrolling.
-    let _swipeStart = null;
-    let _swipeDy = 0;
-    dd.addEventListener('touchstart', (e) => {
-      if (e.touches.length !== 1) return;
-      _swipeStart = { x: e.touches[0].clientX, y: e.touches[0].clientY };
-      _swipeDy = 0;
-      dd.style.transition = '';
-    }, { passive: true });
-    dd.addEventListener('touchmove', (e) => {
-      if (!_swipeStart || e.touches.length !== 1) return;
-      const dx = e.touches[0].clientX - _swipeStart.x;
-      const dy = e.touches[0].clientY - _swipeStart.y;
-      if (Math.abs(dy) < Math.abs(dx)) { _swipeStart = null; return; }
-      if (dy > 0) {
-        _swipeDy = dy;
-        dd.style.transform = 'translateY(' + dy + 'px)';
-        dd.style.opacity = String(Math.max(0.3, 1 - dy / 240));
-      }
-    }, { passive: true });
-    dd.addEventListener('touchend', () => {
-      if (!_swipeStart) return;
-      _swipeStart = null;
-      if (_swipeDy > 60) {
-        dd.style.transition = 'transform 0.15s ease, opacity 0.15s ease';
-        dd.style.transform = 'translateY(120px)';
-        dd.style.opacity = '0';
-        // Unregister + drop the outside-click listener now; defer the DOM
-        // removal so the slide-out animation can play.
-        _unreg(); _unreg = () => {};
-        document.removeEventListener('click', close);
-        setTimeout(() => dd.remove(), 160);
-      } else {
-        dd.style.transition = 'transform 0.18s ease, opacity 0.18s ease';
-        dd.style.transform = '';
-        dd.style.opacity = '';
-      }
-    });
   }
 
   // ---- Document Library ----
@@ -484,14 +408,6 @@ let _libraryArchivedView = false;   // Documents tab showing archived docs?
     }
   }
 
-  // Infinite scroll for the library (mobile + desktop), covering EVERY tab —
-  // Documents, Chats, Research, Archive all render a `.doclib-inline-load-more`
-  // button (regenerated fresh each render). A capture-phase scroll listener
-  // catches whichever element actually scrolls and, when the visible button
-  // nears the viewport bottom, clicks it — reusing each tab's own load logic.
-  // We mark a button once clicked so the SAME instance can't double-fire (the
-  // next render makes a fresh, unmarked one), which is safe for both the sync
-  // reveal tabs (Chats/Research) and the async fetch tabs (Documents/Archive).
   if (!_libScrollBound) {
     _libScrollBound = true;
     let _tick = false;
@@ -605,21 +521,6 @@ let _libraryArchivedView = false;   // Documents tab showing archived docs?
     menuBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>';
     menuBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      // Mobile: the custom 5-item dropdown is too crowded — route through the
-      // shared _showLibDropdown with a small set (Open, Clone) plus Select +
-      // Cancel. Heavier actions (Archive, Delete, Export) live in bulk mode.
-      if (window.innerWidth <= 768) {
-        const items = [];
-        if (doc.session_id) items.push({ label: 'Open', action: () => libraryOpenInSession(doc) });
-        items.push({ label: 'Clone', action: () => libraryImportDocument(doc) });
-        _showLibDropdown(menuBtn, items, { onSelect: () => {
-          libraryEnterSelectMode();
-          _librarySelectedIds.add(doc.id);
-          libraryUpdateBulkCount();
-          libraryRenderGrid();
-        } });
-        return;
-      }
       const dropdown = menuWrap.querySelector('.doclib-card-dropdown') || document.body.querySelector('.doclib-card-dropdown[data-owner="' + CSS.escape(doc.id) + '"]');
       if (dropdown) {
         const isOpen = dropdown.style.display !== 'none' && dropdown.parentElement === document.body;
@@ -857,7 +758,6 @@ let _libraryArchivedView = false;   // Documents tab showing archived docs?
     card.appendChild(preview);
 
     card.addEventListener('click', () => {
-      if (card._suppressNextClick) { card._suppressNextClick = false; return; }
       if (_librarySelectMode) {
         const cb = card.querySelector('.memory-select-cb');
         if (cb) { cb.checked = !cb.checked; cb.dispatchEvent(new Event('change')); }
@@ -865,7 +765,6 @@ let _libraryArchivedView = false;   // Documents tab showing archived docs?
         libraryExpandCard(card, doc);
       }
     });
-    _attachLongPressMenu(card, '.memory-item-btn');
     return card;
   }
 
@@ -894,13 +793,9 @@ let _libraryArchivedView = false;   // Documents tab showing archived docs?
       siblings.forEach(s => { s.style.transition = 'opacity 0.12s ease'; s.style.opacity = '0'; });
     }
 
-    // Capture the full grid + toolbar height so the modal stays the same
-    // size on desktop. On mobile the modal is full-height and we want the
-    // grid to claim all available space — skip the lock there.
-    const isMobile = window.innerWidth <= 768;
     const toolbar = grid ? grid.closest('.admin-card')?.querySelector('.memory-toolbar') : null;
     const toolbarH = toolbar ? toolbar.offsetHeight : 0;
-    if (grid && !isMobile) {
+    if (grid) {
       grid.style.minHeight = (grid.offsetHeight + toolbarH) + 'px';
       grid.style.maxHeight = (grid.offsetHeight + toolbarH) + 'px';
     }
@@ -1570,9 +1465,6 @@ let _libraryArchivedView = false;   // Documents tab showing archived docs?
 
   export function openLibrary(opts) {
     if (_libraryOpen) {
-      // Recover from stuck state: the swipe-to-dismiss in ui.js adds .hidden
-      // to the modal without calling closeLibrary, so _libraryOpen can stay
-      // true even though the modal is gone or invisible. Detect and reset.
       const existing = document.getElementById('doclib-modal');
       if (!existing || existing.classList.contains('hidden')) {
         if (existing) existing.remove();
@@ -1755,24 +1647,7 @@ let _libraryArchivedView = false;   // Documents tab showing archived docs?
         // Library intentionally disables top-edge fullscreen snap: that layout
         // breaks dense icon/tool rows. Side docking still works.
         const FS_CLASS = 'doclib-fullscreen';
-        const enterFullscreen = () => {
-          if (modal.classList.contains(FS_CLASS)) return;
-          modal.classList.add(FS_CLASS);
-          content.style.position = 'fixed';
-          content.style.left = '0';
-          content.style.top = '0';
-          content.style.right = '0';
-          content.style.bottom = '0';
-          content.style.width = '100vw';
-          content.style.maxWidth = '100vw';
-          content.style.height = '100vh';
-          content.style.maxHeight = '100vh';
-          content.style.borderRadius = '0';
-          content.style.margin = '0';
-          content.style.transform = 'none';
-          try { localStorage.setItem('doclib-pos', JSON.stringify({ fullscreen: true })); } catch {}
-        };
-        const exitFullscreen = (cx, cy) => {
+        const exitFullscreen = () => {
           if (!modal.classList.contains(FS_CLASS)) return;
           modal.classList.remove(FS_CLASS);
           content.style.width = '';
@@ -1782,19 +1657,13 @@ let _libraryArchivedView = false;   // Documents tab showing archived docs?
           content.style.borderRadius = '';
           content.style.right = '';
           content.style.bottom = '';
-          const r0 = content.getBoundingClientRect();
-          const w = r0.width || Math.min(900, window.innerWidth * 0.92);
-          content.style.left = Math.max(8, cx - w / 2) + 'px';
-          content.style.top = Math.max(8, cy - 20) + 'px';
         };
         makeWindowDraggable(modal, {
           content,
           header,
           fsClass: FS_CLASS,
           skipSelector: '.close-btn, .modal-close',
-          onEnterFullscreen: enterFullscreen,
           onExitFullscreen: exitFullscreen,
-          enableFullscreen: false,
           onDragEnd: () => {
             try { localStorage.setItem('doclib-pos', JSON.stringify({ left: content.style.left, top: content.style.top })); } catch {}
           },
@@ -1975,17 +1844,6 @@ let _libraryArchivedView = false;   // Documents tab showing archived docs?
           e.stopPropagation();
           if (window.sessionModule) window.sessionModule.selectSession(session.id);
           closeLibrary();
-          // Also collapse the wide sidebar so the picked chat sits
-          // fullscreen — same gesture as picking a session in the
-          // sidebar itself on mobile. Skip on desktop where the user
-          // expects the sidebar to stay where they left it.
-          if (window.innerWidth <= 768) {
-            const sb = document.getElementById('sidebar');
-            if (sb) {
-              sb.classList.add('hidden');
-              try { window.syncRailSide && window.syncRailSide(); } catch (_) {}
-            }
-          }
         });
         const archiveBtn = preview.querySelector('.doclib-chat-archive-btn');
         if (archiveBtn) archiveBtn.addEventListener('click', async (e) => {
@@ -2100,12 +1958,10 @@ let _libraryArchivedView = false;   // Documents tab showing archived docs?
           _renderChatsGrid();
         } }); });
         card.addEventListener('click', (e) => {
-          if (card._suppressNextClick) { card._suppressNextClick = false; return; }
           if (_chatsSelectMode) { const c = card.querySelector('.memory-select-cb'); if (c) { c.checked = !c.checked; if (c.checked) _chatsSelected.add(s.id); else _chatsSelected.delete(s.id); _updateChatsCount(); } return; }
           if (e.target.closest('._chat-menu') || e.target.closest('.memory-select-cb') || e.target.closest('.doclib-chat-open-btn')) return;
           _toggleChatPreview(card, s);
         });
-        _attachLongPressMenu(card, '._chat-menu');
         grid.appendChild(card);
       }
       _appendInlineLoadMore(grid, total, _chatsVisibleLimit, () => {
@@ -2452,12 +2308,10 @@ let _libraryArchivedView = false;   // Documents tab showing archived docs?
           _renderArcGrid();
         } }); });
         card.addEventListener('click', (e) => {
-          if (card._suppressNextClick) { card._suppressNextClick = false; return; }
           if (_arcSelectMode) { const c = card.querySelector('.memory-select-cb'); if (c) { c.checked = !c.checked; if (c.checked) _arcSelected.add('chats:' + s.id); else _arcSelected.delete('chats:' + s.id); _updateArcCount(); } return; }
           if (e.target.closest('._arc-menu') || e.target.closest('.memory-select-cb') || e.target.closest('.doclib-chat-open-btn')) return;
           _toggleChatPreview(card, s);
         });
-        _attachLongPressMenu(card, '._arc-menu');
         grid.appendChild(card);
       }
       // Archived DOCUMENTS — document icon, Restore / Delete.
@@ -2494,7 +2348,6 @@ let _libraryArchivedView = false;   // Documents tab showing archived docs?
           document.getElementById('doclib-arc-bulk')?.classList.remove('hidden');
           _renderArcGrid();
         } }); });
-        _attachLongPressMenu(card, '._arc-doc-menu');
         grid.appendChild(card);
       }
       // Archived RESEARCH — magnifier icon, Open / Restore / Delete.
@@ -2532,7 +2385,6 @@ let _libraryArchivedView = false;   // Documents tab showing archived docs?
           document.getElementById('doclib-arc-bulk')?.classList.remove('hidden');
           _renderArcGrid();
         } }); });
-        _attachLongPressMenu(card, '._arc-res-menu');
         grid.appendChild(card);
       }
       _appendInlineLoadMore(grid, total, _arcVisibleLimit, () => {
@@ -2890,7 +2742,6 @@ let _libraryArchivedView = false;   // Documents tab showing archived docs?
       // and Open-report button inside the preview are exempt.
       grid.querySelectorAll('.doclib-research-card').forEach(card => {
         card.addEventListener('click', (e) => {
-          if (card._suppressNextClick) { card._suppressNextClick = false; return; }
           if (e.target.closest('.doclib-research-delete') || e.target.closest('._res-cb') || e.target.closest('.doclib-chat-open-btn')) return;
           const rid = card.dataset.researchId;
           if (_researchSelectMode) {
@@ -2901,7 +2752,6 @@ let _libraryArchivedView = false;   // Documents tab showing archived docs?
           const item = _researchItems.find(r => r.id === rid);
           if (item) _toggleResearchPreview(card, item);
         });
-        _attachLongPressMenu(card, '.doclib-research-delete');
       });
 
       // The action button on each research row opens the actions menu
@@ -3105,9 +2955,6 @@ let _libraryArchivedView = false;   // Documents tab showing archived docs?
       if (uiModule) uiModule.showToast(toArchived ? 'Archived' : 'Restored');
     });
 
-    // Shared dropdown for chats/archive menus — defined at module scope below
-    // (was here originally; hoisted so libraryCreateCard's mobile kebab
-    // handler — which lives outside openLibrary's closure — can call it).
 
     function _relTime(iso) {
       if (!iso) return '';
@@ -3327,7 +3174,6 @@ let _libraryArchivedView = false;   // Documents tab showing archived docs?
 
     // Close on click outside modal content
     modal.addEventListener('click', (e) => {
-      if (uiModule.isTouchInsideModal()) return;
       if (e.target === modal) closeLibrary();
     });
 
@@ -3350,7 +3196,7 @@ let _libraryArchivedView = false;   // Documents tab showing archived docs?
     if (btn) btn.classList.add('active');
 
     libraryFetch(false);
-    if (window.innerWidth >= 768) searchInput.focus();
+    searchInput.focus();
   }
 
   export function closeLibrary() {

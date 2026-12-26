@@ -118,23 +118,6 @@
     el.click();
   });
 
-  // ---- Focus containment -------------------------------------------------
-  // spec.md names this as a functional invariant: "Modals open, close, trap
-  // focus, and restore it." Before this, Escape closed every overlay but Tab
-  // walked straight out of the panel into the sidebar after half a dozen stops
-  // (Settings never took focus at all), so the focus rings the rest of the app
-  // draws were unreachable exactly where keyboard use matters most.
-  //
-  // There is no single "open a modal" function to hook — seventeen call sites
-  // across nine modules just do `classList.remove('hidden')`, and five windows
-  // are created fresh each time. So the stack is derived from the DOM rather
-  // than from the open path: an observer watches for the class/style writes
-  // that open and close a window, and a reconcile pass diffs the open set.
-  // That is the same observer the dialog-marking above already uses.
-  // `.notes-pane-backdrop` is deliberately absent: it is a full-viewport
-  // `pointer-events: none` positioning wrapper that exists at every viewport,
-  // and the Notes rail is a docked pane by design decision — the chat stays
-  // usable beside it — so trapping focus there would be wrong even on mobile.
   var DIALOG_SEL = [
     '.modal',
     '.modal-overlay',

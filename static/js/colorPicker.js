@@ -376,9 +376,6 @@ function open(inputEl) {
   // click event has fully bubbled before we register the listener.
   requestAnimationFrame(() => {
     document.addEventListener('click', _onOutside, true);
-    // pointerdown fires before click on touch devices, and reliably even
-    // when the tap target swallows the click. Catching it ensures
-    // outside-touches close the picker on mobile.
     document.addEventListener('pointerdown', _onOutside, true);
     document.addEventListener('keydown', _onEsc, true);
   });

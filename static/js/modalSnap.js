@@ -1,3 +1,5 @@
+import { trackPointer } from './windowPointer.js';
+
 ﻿// Right-edge snap docking for draggable modals.
 //
 // Adds a "drag-to-right" gesture that docks a modal as a right-side panel
@@ -10,15 +12,7 @@
 //   - if the remaining chat width would drop under 380px, the wide
 //     sidebar auto-collapses to the icon rail (mirrors notes-view UX)
 //
-// Drag-away from the right edge un-docks back to a centered window —
-// the same restore values the snap-to-top exit path uses.
-
-// Wider snap zone than the top-snap fullscreen (6px) — the right edge
-// is harder to hit precisely since most users drag broadly toward the
-// side rather than aiming at a 1px line. 60px feels generous without
-// false-positive triggers from casual repositioning.
 const SNAP_PX = 60;
-const UNSNAP_PX = 80;
 const MIN_CHAT_WIDTH = 380;
 
 const EDGE_DOCK_WIDTH_KEY_PREFIX = 'zephyrus-edge-dock-width';
@@ -133,7 +127,7 @@ function _resolveLeftDockWidth(content, left = _leftNavRight()) {
 
 
 
-function _showSnapHint(on, side = 'right') {
+function _showSnapHint(on, side, modal) {
   const cls = side === 'left' ? 'modal-snap-hint-left' : 'modal-snap-hint-right';
   let hint = document.querySelector('.' + cls);
   if (!on) {
@@ -143,8 +137,11 @@ function _showSnapHint(on, side = 'right') {
   if (hint) return;
   hint = document.createElement('div');
   hint.className = 'modal-snap-hint ' + cls;
-  const w = _defaultDockWidth();
-  const edge = side === 'left' ? 'left:0' : 'right:0';
+  const { content } = _resolveDockNodes(modal);
+  const rail = document.getElementById('icon-rail');
+  const left = rail && !rail.classList.contains('right-side') ? rail.getBoundingClientRect().right : 0;
+  const w = side === 'left' ? _resolveLeftDockWidth(content, left) : _resolveRightDockWidth(modal, content);
+  const edge = side === 'left' ? 'left:' + left + 'px' : 'right:0';
   const borderSide = side === 'left' ? 'border-right' : 'border-left';
   hint.style.cssText = `position:fixed;${edge};top:0;bottom:0;width:${w}px;background:color-mix(in srgb, var(--accent-primary, #60a5fa) 12%, transparent);${borderSide}:2px dashed color-mix(in srgb, var(--accent-primary, #60a5fa) 60%, transparent);z-index:9998;pointer-events:none;transition:opacity 0.12s;`;
   document.body.appendChild(hint);
@@ -176,11 +173,11 @@ function _leftNavRight() {
   let x = 0;
   if (sidebar && !sidebar.classList.contains('hidden')) {
     const r = sidebar.getBoundingClientRect();
-    if (r.width) x = Math.max(x, r.right);
+    if (r.width && !sidebar.classList.contains('right-side')) x = Math.max(x, r.right);
   }
   if (rail && window.getComputedStyle(rail).display !== 'none') {
     const r = rail.getBoundingClientRect();
-    if (r.width) x = Math.max(x, r.right);
+    if (r.width && !rail.classList.contains('right-side')) x = Math.max(x, r.right);
   }
   return x;
 }
@@ -515,16 +512,15 @@ function _expandSidebarFromRail() {
 }
 
 // Un-dock a previously docked modal. Restores the exact rendered size +
-// position the modal had before being docked. (cx, cy) re-anchors the
-// drag near the cursor so the panel feels like it peeled off the edge.
-export function clearRightDock(modal, cx, cy, dockClass) {
+// position the modal had before being docked. The drag handler owns the grab offset.
+export function clearRightDock(modal) {
   const nodes = _resolveDockNodes(modal);
   if (!nodes) return;
   const content = nodes.content;
   if (!content) return;
   // Figure out which side was docked — fall back to right for legacy callers.
   const side = content._dockSide || (modal.classList.contains('modal-left-docked') ? 'left' : 'right');
-  if (!dockClass) dockClass = side === 'left' ? 'modal-left-docked' : 'modal-right-docked';
+  const dockClass = _dockClassForSide(side);
   if (!modal.classList.contains(dockClass)) return;
   modal.classList.remove(dockClass);
   clearDockSide(side, modal);
@@ -559,20 +555,8 @@ export function clearRightDock(modal, cx, cy, dockClass) {
   content.style.borderRadius = sty.borderRadius || '';
   content.style.transform = sty.transform || '';
   content.style.margin = sty.margin || '';
-  // Re-anchor near the cursor so the panel feels peeled-off the edge.
-  // Use the captured rect width as the centering reference (CSS may not
-  // have resolved the inline width yet on this microtask). Fall back to
-  // the original captured left/top when no cursor coords are passed.
-  const refW = (r && r.width) || content.offsetWidth || 720;
-  const refH = (r && r.height) || content.offsetHeight || (window.innerHeight * 0.7);
-  const targetLeft = (typeof cx === 'number')
-    ? Math.max(8, cx - refW / 2)
-    : (sty.left || (r ? r.left + 'px' : Math.max(8, (window.innerWidth - refW) / 2) + 'px'));
-  const targetTop = (typeof cy === 'number')
-    ? Math.max(8, cy - 20)
-    : (sty.top || (r ? r.top + 'px' : Math.max(8, (window.innerHeight - refH) / 3) + 'px'));
-  content.style.left = (typeof targetLeft === 'number') ? targetLeft + 'px' : targetLeft;
-  content.style.top = (typeof targetTop === 'number') ? targetTop + 'px' : targetTop;
+  content.style.left = sty.left || (r ? r.left + 'px' : '');
+  content.style.top = sty.top || (r ? r.top + 'px' : '');
   delete content._preDockSnapshot;
   delete content._dockSuspended;
   _positionEdgeDockResizeHandles();
@@ -653,18 +637,11 @@ export function makeEdgeDockController(modal, side = 'right', dockClass) {
     return window.innerWidth - cx;
   };
   return {
-    onMove(cx, cy) {
-      if (modal.classList.contains(dockClass)) {
-        if (_distFromEdge(cx) > UNSNAP_PX) {
-          clearRightDock(modal, cx, cy, dockClass);
-          return true;
-        }
-        return false;
-      }
+    onMove(cx) {
       const nearEdge = _distFromEdge(cx) <= SNAP_PX;
       if (nearEdge !== _hoveringSnap) {
         _hoveringSnap = nearEdge;
-        _showSnapHint(nearEdge, side);
+        _showSnapHint(nearEdge, side, modal);
       }
       return false;
     },
@@ -676,6 +653,7 @@ export function makeEdgeDockController(modal, side = 'right', dockClass) {
       _applyDockInternal(modal, side, dockClass);
     },
     release() {
+      if (!_hoveringSnap) return;
       _showSnapHint(false, side);
       _hoveringSnap = false;
     },
@@ -798,10 +776,6 @@ export function makeEdgeDockController(modal, side = 'right', dockClass) {
   _edgeDockHandlePositioner = () => {
     for (const side of ['left', 'right']) {
       const handle = handles[side];
-      if (window.innerWidth <= 768) {
-        _hideHandle(handle);
-        continue;
-      }
       const owner = _activeDockOwner(side);
       const content = owner && _resolveDockNodes(owner)?.content;
       if (!content) {
@@ -830,38 +804,18 @@ export function makeEdgeDockController(modal, side = 'right', dockClass) {
       if (handle.style.display === 'none') return;
       const owner = _activeDockOwner(side);
       if (!owner) return;
-      e.preventDefault();
-      e.stopPropagation();
-      handle.setPointerCapture?.(e.pointerId);
-      const nodes = _resolveDockNodes(owner);
-      const content = nodes?.content;
-      const prevCursor = document.body.style.cursor;
-      const prevUserSelect = document.body.style.userSelect;
-      document.body.style.cursor = 'col-resize';
-      document.body.style.userSelect = 'none';
-      document.body.classList.add('edge-dock-resizing');
-      _setWidth(owner, side, e.clientX);
-      const onMove = (ev) => {
-        ev.preventDefault();
-        _setWidth(owner, side, ev.clientX);
-      };
-      const onUp = (ev) => {
-        try { handle.releasePointerCapture?.(e.pointerId); } catch (_) {}
-        document.removeEventListener('pointermove', onMove, true);
-        document.removeEventListener('pointerup', onUp, true);
-        document.removeEventListener('pointercancel', onUp, true);
+      const content = _resolveDockNodes(owner)?.content;
+      if (!content) return;
+      const rect = content.getBoundingClientRect();
+      const edge = side === 'right' ? rect.left : rect.right;
+      let width;
+      trackPointer(e, handle, x => {
+        document.body.classList.add('edge-dock-resizing');
+        width = _setWidth(owner, side, edge + x - e.clientX);
+      }, commit => {
         document.body.classList.remove('edge-dock-resizing');
-        document.body.style.cursor = prevCursor;
-        document.body.style.userSelect = prevUserSelect;
-        const finalW = side === 'right'
-          ? parseFloat(document.documentElement.style.getPropertyValue('--right-dock-w')) || content?.getBoundingClientRect?.().width || 0
-          : content?.getBoundingClientRect?.().width || 0;
-        if (finalW) _saveDockWidth(owner, content, side, finalW);
-        ev.preventDefault();
-      };
-      document.addEventListener('pointermove', onMove, true);
-      document.addEventListener('pointerup', onUp, true);
-      document.addEventListener('pointercancel', onUp, true);
+        if (commit && width) _saveDockWidth(owner, content, side, width);
+      });
     });
   }
 

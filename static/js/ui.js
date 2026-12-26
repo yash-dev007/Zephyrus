@@ -235,29 +235,19 @@ export function showError(msg) {
 function renderToast(msg, options, error = false) {
   const el = document.getElementById('toast');
   if (!el) return;
-  // Only the current message owns listeners and a timer, even mid-swipe.
+  // Only the current message owns listeners and a timer.
   activeToast?.abort();
   activeToast = new AbortController();
   const { signal } = activeToast;
   const { action, onAction, actionHint, actionIcon, leadingIcon } = options;
   let remaining = options.duration ?? 5000;
-  let timer, started, startX;
-  let dx = 0;
-
-  function resetDrag() {
-    startX = undefined;
-    dx = 0;
-    el.style.transform = '';
-    el.style.opacity = '';
-    el.style.transition = '';
-  }
+  let timer, started;
 
   function dismiss(event) {
     event?.stopPropagation();
     activeToast.abort();
     el.classList.remove('show');
     el.inert = true;
-    resetDrag();
   }
 
   function pause() {
@@ -268,13 +258,12 @@ function renderToast(msg, options, error = false) {
   }
 
   function resume() {
-    if (timer !== undefined || signal.aborted || startX !== undefined ||
+    if (timer !== undefined || signal.aborted ||
         el.matches(':focus-within') || (matchMedia('(hover: hover)').matches && el.matches(':hover'))) return;
     started = performance.now();
     timer = setTimeout(dismiss, remaining);
   }
 
-  resetDrag();
   el.replaceChildren();
   el.inert = false;
   el.classList.toggle('error', error);
@@ -328,24 +317,6 @@ function renderToast(msg, options, error = false) {
   el.addEventListener('mouseleave', resume, { signal });
   el.addEventListener('focusin', pause, { signal });
   el.addEventListener('focusout', () => queueMicrotask(resume), { signal });
-  el.addEventListener('touchstart', event => {
-    pause();
-    startX = event.touches[0].clientX;
-    el.style.transition = 'none';
-  }, { signal, passive: true });
-  el.addEventListener('touchmove', event => {
-    if (startX === undefined) return;
-    dx = event.touches[0].clientX - startX;
-    el.style.transform = 'translateX(' + dx + 'px)';
-    el.style.opacity = Math.max(0.2, 1 - Math.abs(dx) / 200);
-  }, { signal, passive: true });
-  function finishDrag(event) {
-    if (event.type === 'touchend' && Math.abs(dx) > 70) return dismiss();
-    resetDrag();
-    resume();
-  }
-  el.addEventListener('touchend', finishDrag, { signal });
-  el.addEventListener('touchcancel', finishDrag, { signal });
   el.classList.add('show');
   resume();
 }
@@ -360,7 +331,6 @@ export function bindTranscriptScroll() {
   const bar = document.querySelector('.chat-input-bar');
   if (!box || !button || !bar) return;
   let previous = box.scrollTop;
-  let touchY = 0;
   const gap = () => box.scrollHeight - box.clientHeight - box.scrollTop;
   function update() {
     const show = !autoScrollEnabled && box.scrollHeight > box.clientHeight && gap() > 2;
@@ -378,12 +348,6 @@ export function bindTranscriptScroll() {
   };
   box.addEventListener('wheel', event => {
     if (event.deltaY < 0 && !event.ctrlKey) pause();
-  }, { passive: true });
-  box.addEventListener('touchstart', event => { touchY = event.touches[0].clientY; }, { passive: true });
-  box.addEventListener('touchmove', event => {
-    const next = event.touches[0].clientY;
-    if (next > touchY) pause();
-    touchY = next;
   }, { passive: true });
   box.addEventListener('scroll', () => {
     if (gap() <= 2) setAutoScroll(true);
@@ -429,7 +393,7 @@ function _smoothScrollStep() {
   }
 
   // Lerp: gentle catch-up
-  const factor = window.innerWidth <= 768 ? 0.4 : 0.2;
+  const factor = 0.2;
   box.scrollTop = current + diff * factor;
   _scrollRafId = requestAnimationFrame(_smoothScrollStep);
 }
@@ -468,8 +432,7 @@ export function getAutoScroll() {
 export function autoResize(textarea) {
   const style = getComputedStyle(textarea);
   const lineHeight = parseInt(style.lineHeight);
-  const isMobile = window.innerWidth <= 768;
-  const maxHeight = isMobile ? 150 : lineHeight * 8;
+  const maxHeight = lineHeight * 8;
 
   // Use a hidden clone to measure without disrupting the real textarea
   let clone = textarea._resizeClone;
@@ -725,30 +688,6 @@ export function esc(s) {
   return (s || '').replace(/[&<>"']/g, (m) => _ESC_MAP[m]);
 }
 
-// ── Mobile: suppress synthetic click/mousedown on backdrop ──
-// When a touch starts inside .modal-content, set a flag so that
-// synthetic mouse events on the backdrop are ignored.
-let _touchInsideModal = false;
-if ('ontouchstart' in window) {
-  document.addEventListener('touchstart', (e) => {
-    if (e.target.closest('.modal-content')) {
-      _touchInsideModal = true;
-    }
-  }, { passive: true });
-  document.addEventListener('touchend', () => {
-    // Clear after a short delay — synthetic click fires ~300ms after touchend
-    setTimeout(() => { _touchInsideModal = false; }, 400);
-  }, { passive: true });
-}
-
-/**
- * Check if a backdrop dismiss should be suppressed on mobile.
- * Other modules can call this to guard their own backdrop handlers.
- */
-export function isTouchInsideModal() {
-  return _touchInsideModal;
-}
-
 // Close floating dropdowns/popups on scroll to prevent them drifting
 function _initScrollDismiss() {
   const chatHistory = document.getElementById('chat-history');
@@ -808,7 +747,6 @@ const uiModule = {
   debounce,
   el,
   esc,
-  isTouchInsideModal,
   emptyStateIcon,
   registerMenuDismiss
 };
@@ -822,233 +760,6 @@ if (typeof window !== 'undefined') {
   window.styledConfirm = styledConfirm;
 }
 
-// ── Mobile: clear enter animation so inline transform works for dragging ──
-// The CSS `animation: sheet-enter ... forwards` holds the final transform,
-// blocking any inline style changes. We clear it once the animation completes.
-if ('ontouchstart' in window || window.innerWidth <= 768) {
-  document.addEventListener('animationend', (e) => {
-    if (e.animationName === 'sheet-enter' && e.target.classList.contains('modal-content')) {
-      e.target.classList.add('sheet-ready');
-    }
-  });
-  // When a modal is re-shown, remove sheet-ready so the enter animation plays again
-  new MutationObserver((mutations) => {
-    for (const m of mutations) {
-      if (m.type === 'attributes' && m.attributeName === 'class') {
-        const modal = m.target;
-        if (modal.classList.contains('modal') && !modal.classList.contains('hidden')) {
-          const content = modal.querySelector('.modal-content');
-          if (content) {
-            content.classList.remove('sheet-ready', 'modal-closing');
-          }
-        }
-      }
-    }
-  }).observe(document.body, { subtree: true, attributes: true, attributeFilter: ['class'] });
-}
-
-// ── Mobile swipe-down-to-dismiss for bottom sheet modals ──
-// Finger-following drag with velocity-based dismiss.
-// Works from grab handle, header, OR anywhere on the sheet when content is scrolled to top.
-if ('ontouchstart' in window) {
-  const DISMISS_THRESHOLD = 50;    // px — dismiss if dragged past this
-  const VELOCITY_THRESHOLD = 0.3;  // px/ms — fast flick dismisses even below threshold
-  const RUBBER_RESISTANCE = 0.35;  // drag resistance when pulling up past origin
-
-  let _swipeTarget = null;
-  let _startY = 0, _startX = 0;
-  let _lastY = 0, _lastT = 0;
-  let _velocity = 0;
-  let _dragging = false;    // true once we've committed to a vertical drag
-  let _cancelled = false;   // true if horizontal movement detected
-
-  // Close any floating dropdowns/menus that hang off body via position:fixed.
-  // Called when a swipe-dismiss gesture starts so the menu doesn't orphan over
-  // the page after the sheet slides away.
-  function _closeFloatingDropdownsForSwipe() {
-    document.querySelectorAll(
-      '.hwfit-cached-dropdown, .cookbook-saved-menu, .cookbook-dep-menu'
-    ).forEach(d => {
-      if (d._anchor) d._anchor.classList.remove('cookbook-menu-active', 'reader-more-active');
-      // Registered menus tear down through their own dismiss (releasing the
-      // Escape-stack entry); unregistered ones (dep) just get removed.
-      dismissOrRemove(d);
-    });
-  }
-
-  document.addEventListener('touchstart', (e) => {
-    const content = e.target.closest('.modal-content');
-    if (!content) return;
-
-    // The image editor owns all touches inside its container so the user
-    // can paint / move layers / draw selections without the modal trying
-    // to interpret it as a swipe-to-dismiss gesture. Skip the swipe init
-    // entirely when the touch starts inside the editor area.
-    if (e.target.closest('.gallery-editor, .gallery-editor-container')) return;
-    // Internal vertical drag handles (e.g. the calendar's cal-splitter that
-    // resizes the day-detail pane) consume vertical touches themselves. If
-    // we don't bail here, the swipe-dismiss path also tracks the touch and
-    // slides the whole modal down as the user drags the handle. The
-    // [data-no-swipe-dismiss] hook lets other components opt out the same
-    // way without having to hard-code their selector here.
-    if (e.target.closest('.cal-splitter, [data-no-swipe-dismiss]')) return;
-
-    // Only allow swipe-dismiss from header or grab handle (top 48px)
-    const isHeader = !!e.target.closest('.modal-header');
-    const isButton = !!e.target.closest('button, input, select, label');
-    if (isHeader && isButton) return; // let button clicks through
-    const touch = e.touches[0];
-    const contentRect = content.getBoundingClientRect();
-    const isGrabZone = (touch.clientY - contentRect.top) < 48;
-    // Also allow swipe-dismiss from anywhere on the sheet when it's already
-    // scrolled to the top — feels natural and matches iOS bottom-sheet UX.
-    const isAtScrollTop = content.scrollTop <= 0;
-
-    if (!isHeader && !isGrabZone && !isAtScrollTop) return; // body touches → let native scroll handle it
-
-    _swipeTarget = content;
-    // Ensure CSS animation is cleared so inline transform works
-    content.classList.add('sheet-ready');
-    content.style.animation = 'none';
-    _startY = touch.clientY;
-    _startX = touch.clientX;
-    _lastY = _startY;
-    _lastT = e.timeStamp;
-    _velocity = 0;
-    _dragging = false;
-    _cancelled = false;
-  }, { passive: true });
-
-  document.addEventListener('touchmove', (e) => {
-    if (!_swipeTarget || _cancelled) return;
-    const touch = e.touches[0];
-    const dx = Math.abs(touch.clientX - _startX);
-    const dy = touch.clientY - _startY;
-
-    // First few pixels: decide if this is horizontal scroll or content scroll
-    if (!_dragging) {
-      if (dx > 40 && dx > Math.abs(dy) * 2) {
-        _swipeTarget.style.transform = '';
-        _swipeTarget = null;
-        _cancelled = true;
-        return;
-      }
-      if (Math.abs(dy) > 8) {
-        // Find the nearest scrollable ancestor of the touch point
-        let scrollEl = e.target;
-        while (scrollEl && scrollEl !== _swipeTarget) {
-          if (scrollEl.scrollHeight > scrollEl.clientHeight + 1) {
-            const ov = getComputedStyle(scrollEl).overflowY;
-            if (ov === 'auto' || ov === 'scroll') break;
-          }
-          scrollEl = scrollEl.parentElement;
-        }
-        const hasScroller = scrollEl && scrollEl !== _swipeTarget;
-        // If touch is inside a scrollable child, let native scroll handle it
-        if (hasScroller) {
-          _swipeTarget.style.transform = '';
-          _swipeTarget = null;
-          _cancelled = true;
-          return;
-        }
-        // If swiping up and modal-content itself is scrollable, let native handle it
-        if (dy < 0 && _swipeTarget.scrollHeight > _swipeTarget.clientHeight + 1) {
-          _swipeTarget.style.transform = '';
-          _swipeTarget = null;
-          _cancelled = true;
-          return;
-        }
-        // If swiping down but content isn't at the top, let native scroll
-        if (dy > 0 && _swipeTarget.scrollTop > 0) {
-          _swipeTarget.style.transform = '';
-          _swipeTarget = null;
-          _cancelled = true;
-          return;
-        }
-        _dragging = true;
-        _swipeTarget.style.transition = 'none';
-        _swipeTarget.style.willChange = 'transform';
-        // A swipe is starting — close any floating menus/dropdowns so they
-        // don't orphan over the page once the sheet slides away. Covers the
-        // cookbook serve kebab + saved-configs and anything else hanging off
-        // body via _anchor.
-        _closeFloatingDropdownsForSwipe();
-      } else {
-        return;
-      }
-    }
-
-    // Track velocity (exponential moving average)
-    const dt = e.timeStamp - _lastT;
-    if (dt > 0) {
-      const instantV = (touch.clientY - _lastY) / dt;
-      _velocity = _velocity * 0.6 + instantV * 0.4;
-    }
-    _lastY = touch.clientY;
-    _lastT = e.timeStamp;
-
-    e.preventDefault();
-    if (dy > 0) {
-      _swipeTarget.style.transform = `translateY(${dy}px)`;
-    } else {
-      const rubberDy = dy * RUBBER_RESISTANCE;
-      _swipeTarget.style.transform = `translateY(${rubberDy}px)`;
-    }
-  }, { passive: false });
-
-  document.addEventListener('touchend', (e) => {
-    if (!_swipeTarget || !_dragging) {
-      _swipeTarget = null;
-      return;
-    }
-    const el = _swipeTarget;
-    _swipeTarget = null;
-
-    const dy = _lastY - _startY;
-    const shouldDismiss = dy > DISMISS_THRESHOLD || (dy > 20 && _velocity > VELOCITY_THRESHOLD);
-
-    el.style.willChange = '';
-
-    if (shouldDismiss) {
-      // Animate out — use remaining distance to calculate duration
-      const remaining = el.offsetHeight - dy;
-      const speed = Math.max(Math.abs(_velocity), 0.8); // min speed
-      const duration = Math.min(Math.max(remaining / speed, 120), 300);
-      el.style.transition = `transform ${duration}ms cubic-bezier(0.2, 0, 0.4, 1)`;
-      el.style.transform = 'translateY(100%)';
-      setTimeout(() => {
-        const modal = el.closest('.modal');
-        if (modal) {
-          modal.classList.add('hidden');
-          // Some modals (calendar, library) toggle visibility via inline
-          // display style which would override .hidden — clear it so the
-          // modal is actually dismissed.
-          modal.style.display = '';
-          document.querySelectorAll('#settings-menu-list .list-item.active').forEach(i => i.classList.remove('active'));
-          // Notify modules so they can sync internal open-state flags
-          window.dispatchEvent(new CustomEvent('modal-dismissed', { detail: { id: modal.id } }));
-          // Swiping a tool away to reveal a new/empty chat replays the welcome
-          // "splash" reveal — the same nice effect notes gives on dismiss.
-          // Only when the welcome screen is already the active state (new chat),
-          // so we never cover a chat that has messages.
-          const ws = document.getElementById('welcome-screen');
-          if (ws && !ws.classList.contains('hidden')) {
-            window.chatModule?.showWelcomeScreen?.();
-          }
-        }
-        el.classList.remove('sheet-ready');
-        el.style.transform = '';
-        el.style.transition = '';
-        el.style.animation = '';
-      }, duration + 10);
-    } else {
-      // Snap back with spring-like easing
-      el.style.transition = 'transform 0.25s cubic-bezier(0.2, 0.9, 0.3, 1.05)';
-      el.style.transform = '';
-      setTimeout(() => { el.style.transition = ''; el.style.animation = ''; }, 260);
-    }
-  }, { passive: true });
-}
 
 // ---- Bring modal to front on click ----
 {
@@ -1072,7 +783,6 @@ if ('ontouchstart' in window) {
 
   // Backdrop tap to close — delegated for all modals
   document.addEventListener('mousedown', (e) => {
-    if (_touchInsideModal) return; // suppress synthetic events from content scrolling
     if (!e.target.classList.contains('modal')) return;
     const modal = e.target;
     if (modal.classList.contains('hidden')) return;
@@ -1092,52 +802,6 @@ if ('ontouchstart' in window) {
     } else {
       modal.classList.add('hidden');
     }
-  });
-}
-
-// ── Mobile: keep focused inputs visible above the keyboard ──
-// When an input inside a modal gets focus on mobile, the OS keyboard
-// covers the bottom half of the screen. The browser is supposed to
-// scroll the input into view, but in bottom-sheet modals with their
-// own scrolling container that often fails — the user types blind.
-// Scroll the input into the middle of the still-visible viewport
-// after the keyboard has had a moment to animate in.
-if ('ontouchstart' in window || window.innerWidth <= 768) {
-  let _kbScrollTimer = null;
-  document.addEventListener('focusin', (e) => {
-    const el = e.target;
-    if (!el || el.nodeType !== 1) return;
-    const tag = el.tagName;
-    const isText = tag === 'INPUT' || tag === 'TEXTAREA' ||
-                   (tag === 'DIV' && el.isContentEditable);
-    if (!isText) return;
-    // Inputs of type button/checkbox/radio/range/etc. don't summon a keyboard
-    if (tag === 'INPUT') {
-      const t = (el.type || 'text').toLowerCase();
-      if (['button','submit','reset','checkbox','radio','range','color','file','image'].includes(t)) return;
-    }
-    if (_kbScrollTimer) clearTimeout(_kbScrollTimer);
-    // The keyboard typically takes 200–300ms to slide up; do the scroll
-    // after that so we know the final visible viewport height.
-    _kbScrollTimer = setTimeout(() => {
-      _kbScrollTimer = null;
-      // Skip the scroll if the input is already visible inside the
-      // current viewport (with a small comfort margin). Otherwise every
-      // re-focus — including the programmatic refocus that happens when
-      // a typeahead input rebuilds the DOM on every keystroke — would
-      // re-scroll the modal and yank the page up and down as the user
-      // types.
-      try {
-        const r = el.getBoundingClientRect();
-        const vh = (window.visualViewport?.height) || window.innerHeight;
-        const margin = 24;
-        const fullyVisible = r.top >= margin && r.bottom <= vh - margin;
-        if (fullyVisible) return;
-        el.scrollIntoView({ block: 'center', behavior: 'smooth' });
-      } catch {
-        try { el.scrollIntoView(); } catch {}
-      }
-    }, 300);
   });
 }
 

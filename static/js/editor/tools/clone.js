@@ -1,5 +1,5 @@
 /**
- * Clone tool — Alt-click (desktop) or double-tap (mobile) sets the
+ * Clone tool — Alt-click sets the
  * sample source; a regular click+drag stamps from that source onto the
  * active layer. The source point moves WITH the brush so the offset
  * stays constant across the stroke.
@@ -23,29 +23,7 @@ export function createCloneTool({ activeLayer, saveState, strokeTo, showToast })
     begin(e) {
       const layer = activeLayer();
       const coords = canvasCoords(e, state.mainCanvas);
-      // Mobile equivalent of Alt-click: double-tap in screen pixels.
-      // Wider tolerances (500 ms, 40 px) than desktop because finger
-      // taps drift more than mouse clicks.
-      const isTouchEvt = e.type && e.type.startsWith('touch');
-      let isDoubleTap = false;
-      if (isTouchEvt) {
-        const t = e.touches ? e.touches[0] : null;
-        const cx = t ? t.clientX : 0;
-        const cy = t ? t.clientY : 0;
-        const now = Date.now();
-        const dt = now - state.cloneLastTapTime;
-        const dx = cx - state.cloneLastTapX;
-        const dy = cy - state.cloneLastTapY;
-        if (dt < 500 && Math.hypot(dx, dy) < 40) {
-          isDoubleTap = true;
-          state.cloneLastTapTime = 0; // consume the pair
-        } else {
-          state.cloneLastTapTime = now;
-          state.cloneLastTapX = cx;
-          state.cloneLastTapY = cy;
-        }
-      }
-      if (e.altKey || isDoubleTap) {
+      if (e.altKey) {
         state.cloneSourceX = coords.x;
         state.cloneSourceY = coords.y;
         state.cloneSourceLayerId = (layer && layer.id) || state.activeLayerId;
@@ -54,9 +32,7 @@ export function createCloneTool({ activeLayer, saveState, strokeTo, showToast })
         return;
       }
       if (state.cloneSourceX === null || state.cloneSourceY === null) {
-        showToast(isTouchEvt
-          ? 'Double-tap first to set a clone source'
-          : 'Alt-click first to set a clone source');
+        showToast('Alt-click first to set a clone source');
         return;
       }
       if (!layer || layer.locked) return;

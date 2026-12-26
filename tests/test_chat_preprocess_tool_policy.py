@@ -14,10 +14,6 @@ class _UploadHandler:
 
 @pytest.mark.asyncio
 async def test_preprocess_can_skip_external_context_and_attachment_work(monkeypatch):
-    async def _fail_comments(*_args, **_kwargs):
-        raise AssertionError("YouTube comments must not be fetched")
-
-    monkeypatch.setattr("src.chat_handler.fetch_youtube_comments", _fail_comments)
     monkeypatch.setattr(
         "src.chat_handler.model_supports_vision",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(
@@ -35,8 +31,8 @@ async def test_preprocess_can_skip_external_context_and_attachment_work(monkeypa
     )
     sess = SimpleNamespace(model="text-only", endpoint_url="", owner="user", id="session")
 
-    enhanced, user_content, text_ctx, youtube, attachment_meta = await handler.preprocess_message(
-        "Do not use tools. https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+    enhanced, user_content, text_ctx, attachment_meta = await handler.preprocess_message(
+        "Do not use tools.",
         ["image-id"],
         sess,
         auto_opened_docs=[],
@@ -46,5 +42,4 @@ async def test_preprocess_can_skip_external_context_and_attachment_work(monkeypa
     assert enhanced.startswith("Do not use tools.")
     assert user_content == enhanced
     assert text_ctx == enhanced
-    assert youtube == []
     assert attachment_meta == []

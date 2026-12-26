@@ -344,11 +344,14 @@ try {
 
 WINDOW_CHECKS = r"""<output id="test-result"></output>
 <style>* {animation: none !important; transition: none !important}</style>
+<script>Object.defineProperty(navigator, 'maxTouchPoints', {value: 1});</script>
 <script type="module">
 import '/static/app.js';
 const result = document.querySelector('#test-result');
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
-const mouse = (target, type, x, y) => target.dispatchEvent(new MouseEvent(type, {
+// Synthetic pointer events have no OS pointer for setPointerCapture.
+const mouse = (target, type, x, y) => target.dispatchEvent(new PointerEvent(type.replace('mouse', 'pointer'), {
+  pointerId: 1, pointerType: 'mouse', isPrimary: true,
   bubbles:true, cancelable:true, clientX:x, clientY:y, buttons:type === 'mouseup' ? 0 : 1
 }));
 const failures = [];
@@ -376,8 +379,18 @@ try {
           button.offsetWidth < 30 || getComputedStyle(button).borderTopWidth !== '0px')
         failures.push(tool + ' ' + name + ' controls ' + controls.length + ' width ' + button?.offsetWidth);
     }
+    header.setPointerCapture = () => {};
     const rect = () => content.getBoundingClientRect();
     const before = rect();
+    const cx = before.left + before.width / 2, cy = before.top + before.height / 2;
+    for (const [ex,ey] of [[before.left+4,cy],[before.right-4,cy],[cx,before.top+4],[cx,before.bottom-4]]) {
+      const edge = document.elementFromPoint(ex,ey);
+      if (!edge?.closest('.window-resize-grips') || getComputedStyle(edge).touchAction !== 'none')
+        failures.push(tool + ' unprotected resize edge at ' + [ex,ey]);
+    }
+    if (document.elementFromPoint(cx,cy)?.closest('.window-resize-grips'))
+      failures.push(tool + ' resize grips block the window body');
+    const dx = before.right + 17 <= innerWidth ? 17 : -17;
     const x = Math.round(before.left + before.width/2), y = Math.round(header.getBoundingClientRect().top + 16);
     function check(dx,dy,label) {
       const r = rect();
@@ -392,12 +405,12 @@ try {
       check(0,0,'click');
     }
     mouse(header,'mousedown',x,y);
-    mouse(document,'mousemove',x+17,y+12);
-    mouse(document,'mouseup',x+17,y+12);
-    check(17,12,'drag');
-    mouse(header,'mousedown',x+17,y+12);
-    mouse(document,'mouseup',x+17,y+12);
-    check(17,12,'second click');
+    mouse(document,'mousemove',x+dx,y+12);
+    mouse(document,'mouseup',x+dx,y+12);
+    check(dx,12,'drag');
+    mouse(header,'mousedown',x+dx,y+12);
+    mouse(document,'mouseup',x+dx,y+12);
+    check(dx,12,'second click');
     if (tool === 'memory') {
       if (getComputedStyle(content).backgroundColor !== 'rgb(0, 0, 0)') failures.push('Brain background');
       content.querySelector('[data-memory-tab="settings"]').click();
@@ -415,6 +428,8 @@ try {
       if (document.activeElement.id !== 'new-memory-input') failures.push('memory action');
     }
     if (tool === 'research') {
+      if (getComputedStyle(content, '::after').backgroundImage !== 'none' ||
+          content.style.getPropertyValue('--research-orbit-angle')) failures.push('animated research border');
       const options = content.querySelector('#research-settings-toggle');
       const settings = content.querySelector('#research-settings-body');
       if (settings.offsetWidth || options.getAttribute('aria-expanded') !== 'false') failures.push('research defaults');
@@ -504,7 +519,7 @@ def test_slash_composer_browser(tmp_path, path):
     run_browser_checks(tmp_path, path)
 
 
-def run_browser_checks(tmp_path, path="/", fixture=ComposerFixture):
+def run_browser_checks(tmp_path, path="/", fixture=ComposerFixture, width=None):
     browser = os.getenv("CHROMIUM_BINARY") or shutil.which("chromium") or shutil.which("google-chrome")
     if not browser and os.name == "nt":
         edge = Path(os.environ.get("ProgramFiles(x86)", "")) / "Microsoft/Edge/Application/msedge.exe"
@@ -519,7 +534,7 @@ def run_browser_checks(tmp_path, path="/", fixture=ComposerFixture):
         try:
             run = subprocess.run([
                 browser, "--headless", "--disable-gpu", "--disable-background-networking",
-                *(["--window-size=1366,860"] if path == "/window-flow" else []),
+                *([f"--window-size={width or 1366},860"] if width or path == "/window-flow" else []),
                 "--no-first-run", f"--user-data-dir={tmp_path / 'profile'}",
                 "--dump-dom", "--virtual-time-budget=12000" if path == "/window-flow" else "--virtual-time-budget=7000", f"http://127.0.0.1:{server.server_port}{path}",
             ], capture_output=True, encoding="utf-8", errors="replace", timeout=45)

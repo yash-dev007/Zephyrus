@@ -14,7 +14,6 @@
  *   - right edge                  → right half
  *   - bottom edge                 → bottom half
  *
- * Mobile (≤768px) is excluded — the swipe-dismiss UX takes precedence.
  *
  * Each modal-content remembers its pre-snap geometry so dragging away restores
  * the original size.
@@ -27,7 +26,6 @@ let _ghost = null;
 let _activeZone = null;
 let _tracking = null; // { content, startRect }
 
-function _isDesktop() { return window.innerWidth > 768; }
 
 function _dockClassForSide(side) {
   return side === 'left' ? 'modal-left-docked' : 'modal-right-docked';
@@ -75,18 +73,18 @@ function _showGhost(rect) {
 }
 
 function _viewportSafeRect() {
-  // Account for the icon rail / sidebar on the left side of the viewport.
-  const sidebar = document.getElementById('sidebar');
-  const rail = document.querySelector('.icon-rail') || document.querySelector('#icon-rail');
-  let leftEdge = 0;
-  const sb = sidebar?.getBoundingClientRect();
-  if (sb && sb.right > 0 && !sidebar.classList.contains('hidden')) leftEdge = Math.max(leftEdge, sb.right);
-  const rr = rail?.getBoundingClientRect();
-  if (rr && rr.right > 0) leftEdge = Math.max(leftEdge, rr.right);
+  let left = 0, right = window.innerWidth;
+  for (const nav of [document.getElementById('sidebar'), document.querySelector('.icon-rail, #icon-rail')]) {
+    if (!nav || nav.classList.contains('hidden')) continue;
+    const r = nav.getBoundingClientRect();
+    if (!r.width) continue;
+    if (nav.classList.contains('right-side')) right = Math.min(right, r.left);
+    else left = Math.max(left, r.right);
+  }
   return {
-    left: leftEdge + 4,
+    left: left + 4,
     top: 4,
-    right: window.innerWidth - 4,
+    right: right - 4,
     bottom: window.innerHeight - 4,
   };
 }
@@ -126,6 +124,7 @@ function _zoneForContent(content, x, y) {
   const modal = content && content.closest && content.closest('.modal, .research-overlay');
   const zone = _zoneForPointer(x, y);
   if (!zone) return null;
+  if (modal?.id === 'doclib-modal' && ['fullscreen', 'maximize', 'top-half'].includes(zone.name)) return null;
   // Settings has a dense two-column layout; the full-height sidebar-style dock
   // crushes it. Let it tile only into the normal right half, where the nav can
   // flip to top tabs via CSS when the window gets narrow.
@@ -168,15 +167,7 @@ function _clearEdgeDockResidue(modal, content) {
 }
 
 function _applySnap(content, rect, zoneName) {
-  // A tile-snap supersedes any edge-dock on this same modal. The two
-  // systems (windowDrag→modalSnap edge-dock, and this tile manager) both
-  // fire on a left/right-edge drag-release. If we leave modalSnap's
-  // `left-dock-active` body class + `--left-dock-w` padding in place, it
-  // reserves a strip on the left AND this manager's safe-rect already
-  // accounts for the sidebar's (now padding-shifted) position — the two
-  // double-count and jam the window to the right behind a massive empty
-  // zone, which gets worse each time the sidebar is toggled. Clear the
-  // orphaned edge-dock state so only the tile-snap positions the window.
+  // A chip can be tiled while its window still owns a dock.
   const _modal = content.closest && content.closest('.modal, .research-overlay');
   const _fromRect = content.getBoundingClientRect();
   _clearEdgeDockResidue(_modal, content);
@@ -212,7 +203,7 @@ function _applySnap(content, rect, zoneName) {
   setTimeout(() => { content.style.transition = ''; }, 250);
 }
 
-function _unsnap(content) {
+export function unsnap(content) {
   const pre = content.dataset._tilePreSnap;
   if (!pre) return;
   // Clear the !important snap props first — Object.assign can't override them.
@@ -231,7 +222,7 @@ function _unsnap(content) {
 
 function _findDragTarget(e) {
   const header = e.target.closest('.modal-header');
-  if (!header) return null;
+  if (!header || header.closest('.window-grab, .window-resizable')) return null;
   // Skip clicks on header buttons (close, minimize, etc.)
   if (e.target.closest('button')) return null;
   const modal = header.closest('.modal, .research-overlay');
@@ -241,30 +232,22 @@ function _findDragTarget(e) {
 }
 
 document.addEventListener('pointerdown', (e) => {
-  if (!_isDesktop()) return;
+  if (!e.isPrimary || e.button !== 0 || _tracking) return;
   const content = _findDragTarget(e);
   if (!content) return;
-
-  // If we're already snapped, dragging away should unsnap immediately so the
-  // user can move freely.
-  if (content.dataset._tileZone) {
-    // Defer slightly so pointermove threshold is met before unsnap kicks in
-    _tracking = { content, startX: e.clientX, startY: e.clientY, willUnsnap: true };
-  } else {
-    _tracking = { content, startX: e.clientX, startY: e.clientY, willUnsnap: false };
-  }
+  _tracking = { content, pointerId: e.pointerId, startX: e.clientX, startY: e.clientY,
+    willUnsnap: !!content.dataset._tileZone };
 });
 
 document.addEventListener('pointermove', (e) => {
-  if (!_tracking) return;
-  if (!_isDesktop()) return;
+  if (!_tracking || e.pointerId !== _tracking.pointerId) return;
   const dx = e.clientX - _tracking.startX;
   const dy = e.clientY - _tracking.startY;
   if (Math.hypot(dx, dy) < 6) return;
 
   // Unsnap on first significant move
   if (_tracking.willUnsnap) {
-    _unsnap(_tracking.content);
+    unsnap(_tracking.content);
     _tracking.willUnsnap = false;
   }
 
@@ -279,12 +262,20 @@ document.addEventListener('pointermove', (e) => {
   }
 });
 
-document.addEventListener('pointerup', () => {
-  if (!_tracking) return;
+function cancelTracking(e) {
+  if (!_tracking || (e.pointerId !== undefined && e.pointerId !== _tracking.pointerId)) return;
+  _tracking = null;
+  clearPreview();
+}
+document.addEventListener('pointercancel', cancelTracking);
+window.addEventListener('blur', cancelTracking);
+
+document.addEventListener('pointerup', (e) => {
+  if (!_tracking || e.pointerId !== _tracking.pointerId) return;
   const t = _tracking;
   _tracking = null;
   _hideGhost();
-  if (_activeZone && _isDesktop()) {
+  if (_activeZone) {
     _applySnap(t.content, _activeZone.rect, _activeZone.name);
   }
   _activeZone = null;
@@ -357,12 +348,15 @@ if (document.readyState === 'loading') {
 // to a screen edge) to reuse the same snap zones + ghost preview + apply. ──
 
 // Show the snap-zone ghost for a point and return the zone (or null).
-export function previewZoneAt(x, y, target = null) {
-  if (!_isDesktop()) { _hideGhost(); _activeZone = null; return null; }
+export function previewZoneAt(x, y, target = null, sideDock = false) {
   const content = target && target.querySelector
     ? (target.querySelector('.modal-content, .research-pane') || target)
     : null;
   const zone = content ? _zoneForContent(content, x, y) : _zoneForPointer(x, y);
+  if (sideDock && target.id !== 'settings-modal' && (zone?.name === 'left-half' || zone?.name === 'right-half')) {
+    clearPreview();
+    return null;
+  }
   if (zone) { _showGhost(zone.rect); _activeZone = zone; }
   else { _hideGhost(); _activeZone = null; }
   return zone;

@@ -1,12 +1,4 @@
 ﻿// tourAutoplay.js — auto-fires the matching `/tour-<x>` slash command the
-// first time the user opens a tool modal. One-shot per modal: dismissed or
-// not, the marker is set so reopens never auto-trigger again.
-//
-// Pairs with the existing tourHints.js (which shows a single global "drag
-// title bar to snap" hint). Tours are richer per-feature walkthroughs.
-//
-// Mobile is excluded — tours position halos by rect math that doesn't fit
-// the bottom-sheet layout cleanly.
 
 import { handleSlashCommand } from './slashCommands.js';
 

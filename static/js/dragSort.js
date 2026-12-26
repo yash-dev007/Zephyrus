@@ -177,82 +177,11 @@ export function enable(containerId, itemSelector, options = {}) {
     endDrag();
   }
 
-  // --- Touch events (long-press to start) ---
-
-  let _touchTimer = null;
-  let _touchStartY = 0;
-  let _touchItem = null;
-
-  function onTouchStart(e) {
-    // Don't start on buttons/inputs.
-    if (e.target.closest('button, input, select, a')) return;
-    // Respect handleSelector on touch too — long-press anywhere was
-    // unintentionally letting users start a reorder from the whole row.
-    if (config.handleSelector && !e.target.closest(config.handleSelector)) return;
-    const item = e.target.closest(itemSelector);
-    if (!item || !container.contains(item)) return;
-    if (config.excludeSelector && item.matches(config.excludeSelector)) return;
-
-    _touchItem = item;
-    const startY = e.touches[0].clientY;
-    _touchStartY = startY;
-
-    // Long-press: 400ms hold to initiate drag
-    _touchTimer = setTimeout(() => {
-      _touchTimer = null;
-      if (!_touchItem) return;
-      // Haptic feedback if available
-      if (navigator.vibrate) navigator.vibrate(30);
-      startDrag(startY, _touchItem);
-      _touchItem.classList.add('touch-dragging');
-    }, 400);
-  }
-
-  function onTouchMove(e) {
-    // If long-press hasn't fired yet, cancel if finger moved too much
-    if (_touchTimer) {
-      const dy = Math.abs(e.touches[0].clientY - _touchStartY);
-      if (dy > 10) {
-        clearTimeout(_touchTimer);
-        _touchTimer = null;
-        _touchItem = null;
-      }
-      return;
-    }
-
-    // If dragging, prevent scroll and move
-    if (draggedEl) {
-      e.preventDefault();
-      moveDrag(e.touches[0].clientY);
-    }
-  }
-
-  function onTouchEnd() {
-    if (_touchTimer) {
-      clearTimeout(_touchTimer);
-      _touchTimer = null;
-      _touchItem = null;
-      return;
-    }
-    if (draggedEl) {
-      draggedEl.classList.remove('touch-dragging');
-      endDrag();
-    }
-  }
-
   container.addEventListener('mousedown', onMouseDown);
-  container.addEventListener('touchstart', onTouchStart, { passive: true });
-  container.addEventListener('touchmove', onTouchMove, { passive: false });
-  container.addEventListener('touchend', onTouchEnd);
-  container.addEventListener('touchcancel', onTouchEnd);
 
   const instance = {
     cleanup: () => {
       container.removeEventListener('mousedown', onMouseDown);
-      container.removeEventListener('touchstart', onTouchStart);
-      container.removeEventListener('touchmove', onTouchMove);
-      container.removeEventListener('touchend', onTouchEnd);
-      container.removeEventListener('touchcancel', onTouchEnd);
     },
     refresh: () => { items = getItems(); }
   };

@@ -1,6 +1,6 @@
 """Consolidated service health / degraded-state reporting.
 
-ROADMAP: "Better degraded-state reporting for ChromaDB, SearXNG, ntfy,
+ROADMAP: "Better degraded-state reporting for ChromaDB, SearXNG,
 and provider probes." There was no single readout of which subsystems are
 actually working — `/api/health` is only a liveness ping and each subsystem's
 signal lives in a different module. This collects them into one uniform,
@@ -251,48 +251,6 @@ def searxng_health(settings: Dict[str, Any],
                 instance=safe_instance, error=last_category)
 
 
-# ── ntfy ──
-
-def _ntfy_integration(integrations: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """First enabled ntfy integration with a base_url (matches note_routes)."""
-    for i in integrations or []:
-        if (i.get("preset") == "ntfy" and i.get("enabled", True)
-                and i.get("base_url")):
-            return i
-    return None
-
-
-def ntfy_health(integrations: List[Dict[str, Any]], settings: Dict[str, Any],
-                *, http_get: Callable = _http_get) -> Dict[str, Any]:
-    """Non-intrusive ntfy probe via the server's built-in `/v1/health` route.
-
-    No test notification is POSTed — `/v1/health` returns `{"healthy":true}`
-    without publishing to a topic. The request keeps whatever credentials the
-    configured base_url carries, but `meta.base` is sanitized.
-    """
-    channel = settings.get("reminder_channel") or "browser"
-    intg = _ntfy_integration(integrations)
-    if not intg:
-        return _svc("ntfy", DISABLED, "No ntfy integration configured.",
-                    reminder_channel=channel)
-    raw = (intg.get("base_url") or "").strip()
-    parsed = urlparse(raw)
-    probe_base = (f"{parsed.scheme}://{parsed.netloc}"
-                  if parsed.scheme and parsed.netloc else raw.rstrip("/"))
-    safe_base = _safe_url(raw)
-    try:
-        r = http_get(probe_base + "/v1/health", timeout=_PROBE_TIMEOUT)
-        code = getattr(r, "status_code", 0)
-        if code and code < 500:
-            return _svc("ntfy", OK, f"Reachable (HTTP {code}).",
-                        base=safe_base, reminder_channel=channel, http_status=code)
-        return _svc("ntfy", DOWN, "Server returned an error response.",
-                    base=safe_base, reminder_channel=channel, error="http_error")
-    except Exception as e:
-        category = _classify_error(e)
-        return _svc("ntfy", DOWN, f"Unreachable ({_detail_for(category)}).",
-                    base=safe_base, reminder_channel=channel, error=category)
-
 # ── Provider endpoints ──
 
 def providers_health(endpoints: List[Dict[str, Any]],
@@ -366,18 +324,12 @@ def _gather_inputs() -> Dict[str, Any]:
     single failure can't take down the whole health report.
     """
     settings: Dict[str, Any] = {}
-    integrations: List[Dict[str, Any]] = []
     endpoints: List[Dict[str, Any]] = []
     try:
         from src.settings import load_settings
         settings = load_settings() or {}
     except Exception as e:
         logger.debug(f"service_health: settings load failed: {e}")
-    try:
-        from src.integrations import load_integrations
-        integrations = load_integrations() or []
-    except Exception as e:
-        logger.debug(f"service_health: integrations load failed: {e}")
     try:
         from core.database import SessionLocal, ModelEndpoint
         db = SessionLocal()
@@ -390,8 +342,7 @@ def _gather_inputs() -> Dict[str, Any]:
             db.close()
     except Exception as e:
         logger.debug(f"service_health: endpoint load failed: {e}")
-    return {"settings": settings, "integrations": integrations,
-            "endpoints": endpoints}
+    return {"settings": settings, "endpoints": endpoints}
 
 
 async def _run_subsystem(name: str, fn: Callable, *args: Any) -> Dict[str, Any]:
@@ -415,7 +366,7 @@ async def collect_service_health(rag_manager: Any = None,
     """Run every probe and return {overall, services, timestamp}.
 
     Bounded end-to-end: in-process ChromaDB flags are read synchronously; the
-    four network subsystems run concurrently, each under `_SUBSYSTEM_DEADLINE`,
+    two network subsystems run concurrently, each under `_SUBSYSTEM_DEADLINE`,
     with an overall `_AGGREGATE_DEADLINE` backstop. Per-item probes inside
     providers are themselves bounded by `_FANOUT_BUDGET`.
     """
@@ -427,10 +378,9 @@ async def collect_service_health(rag_manager: Any = None,
     # ChromaDB is in-process and synchronous (just reads flags).
     chroma = chromadb_health(rag_manager, memory_vector)
 
-    names = ["searxng", "ntfy", "providers"]
+    names = ["searxng", "providers"]
     coros = [
         _run_subsystem("searxng", searxng_health, settings),
-        _run_subsystem("ntfy", ntfy_health, inputs["integrations"], settings),
         _run_subsystem("providers", providers_health, inputs["endpoints"]),
     ]
     try:

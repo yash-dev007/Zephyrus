@@ -7,7 +7,6 @@ import uiModule from './ui.js';
 import * as Modals from './modalManager.js';
 import { attachColorPicker } from './colorPicker.js';
 import { makeWindowDraggable } from './windowDrag.js';
-import { snapModalToZone } from './tileManager.js';
 import { applyEdgeDock, clearDockSide } from './modalSnap.js';
 import { topToolWindowZ, topPortalZ } from './toolWindowZOrder.js';
 import { bindMenuDismiss, dismissOrRemove } from './escMenuStack.js';
@@ -82,7 +81,6 @@ function _forceCloseNotesPanel() {
   _open = false;
   _editingId = null;
   try { _commitOpenInPlaceEditor(); } catch {}
-  try { _closeMobileFullscreenEdit({ save: true }); } catch {}
   try { _clearViewedReminderGlows(); } catch {}
   if (_notesKeydownHandler) {
     document.removeEventListener('keydown', _notesKeydownHandler);
@@ -96,7 +94,7 @@ function _forceCloseNotesPanel() {
     clearInterval(_reminderTimer);
     _reminderTimer = null;
   }
-  document.body.classList.remove('notes-view', 'notes-mobile-mode', 'notes-drag-mode');
+  document.body.classList.remove('notes-view');
   document.getElementById('tool-notes-btn')?.classList.remove('active');
   try { Modals.unregister('notes-panel'); } catch {}
   try { document.getElementById('notes-pane')?.remove(); } catch {}
@@ -116,70 +114,13 @@ function _showNotesFirstOpenHint(pane) {
   document.getElementById('notes-first-open-hint')?.remove();
   const hint = document.createElement('div');
   hint.id = 'notes-first-open-hint';
-  hint.className = 'tour-hint';
+  hint.className = 'notes-intro';
   hint.innerHTML = `
-    <div class="tour-hint-text"><b>Notes</b> is your basic todo list, and also where reminders are managed.</div>
-    <button type="button" class="tour-hint-dismiss">OK</button>
+    <span>Keep to-dos and reminders together in Notes.</span>
+    <button type="button" class="memory-toolbar-btn">Got it</button>
   `;
-  document.body.appendChild(hint);
-
-  const place = () => {
-    const r = pane.getBoundingClientRect();
-    const hw = hint.offsetWidth || 260;
-    hint.style.top = Math.max(12, r.top + 58) + 'px';
-    hint.style.left = Math.min(window.innerWidth - hw - 12, Math.max(12, r.left + 18)) + 'px';
-  };
-  const close = () => {
-    window.removeEventListener('resize', place);
-    hint.classList.add('tour-hint-out');
-    setTimeout(() => hint.remove(), 180);
-  };
-
-  requestAnimationFrame(() => {
-    place();
-    hint.classList.add('tour-hint-in');
-  });
-  window.addEventListener('resize', place);
-  hint.querySelector('.tour-hint-dismiss')?.addEventListener('click', close);
-  setTimeout(close, 6500);
-}
-
-function _notesFullscreenSafeRect() {
-  const vw = window.innerWidth || document.documentElement.clientWidth || 0;
-  const vh = window.innerHeight || document.documentElement.clientHeight || 0;
-  let left = 0;
-  let right = vw;
-
-  const sidebar = document.getElementById('sidebar');
-  const rail = document.getElementById('icon-rail');
-  const hamburgerRight = document.body.classList.contains('hamburger-right')
-    || sidebar?.classList.contains('right-side')
-    || rail?.classList.contains('right-side');
-
-  const reserve = (el) => {
-    if (!el || getComputedStyle(el).display === 'none') return;
-    const rect = el.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    if (hamburgerRight) right = Math.min(right, rect.left);
-    else left = Math.max(left, rect.right);
-  };
-
-  if (sidebar && !sidebar.classList.contains('hidden')) reserve(sidebar);
-  reserve(rail);
-
-  // The fixed hamburger can remain visible even when the rail/sidebar is
-  // collapsed. Reserve its strip too so fullscreen Notes does not sit beneath it.
-  const hamburger = document.getElementById('hamburger-btn');
-  if (hamburger && getComputedStyle(hamburger).display !== 'none') {
-    const rect = hamburger.getBoundingClientRect();
-    const pad = 8;
-    if (hamburgerRight) right = Math.min(right, rect.left - pad);
-    else left = Math.max(left, rect.right + pad);
-  }
-
-  left = Math.max(0, Math.min(left, vw - 80));
-  right = Math.max(left + 80, Math.min(right, vw));
-  return { left, top: 0, width: right - left, height: vh };
+  pane.querySelector('.notes-pane-body').after(hint);
+  hint.querySelector('button').addEventListener('click', () => hint.remove());
 }
 
 function _wireNotesWindow(pane) {
@@ -191,16 +132,9 @@ function _wireNotesWindow(pane) {
     content: pane,
     header,
     fsClass: 'notes-window-fullscreen',
-    skipSelector: 'button, input, select, textarea, label, .notes-mobile-grabber',
+    skipSelector: 'button, input, select, textarea, label',
     enableDock: true,
     enableLeftDock: true,
-    onEnterFullscreen: () => {
-      pane.classList.add('notes-window-fullscreen');
-      snapModalToZone(pane, {
-        name: 'fullscreen',
-        rect: _notesFullscreenSafeRect(),
-      });
-    },
     onExitFullscreen: () => {
       _restoreNotesSidebarDock(pane);
     },
@@ -225,7 +159,7 @@ function _clearNotesSnapStyles(pane) {
 }
 
 function _restoreNotesSidebarDock(pane) {
-  if (!pane || window.innerWidth <= 768) return;
+  if (!pane) return;
   _clearNotesSnapStyles(pane);
   if (!pane.isConnected) return;
   applyEdgeDock(pane, 'right');
@@ -538,64 +472,6 @@ function _linkify(s) {
 }
 function _uid() { return Math.random().toString(36).slice(2, 10); }
 
-// Mobile swipe-to-dismiss for the notes sheet. Mirrors the document panel
-// gesture (finger-following, velocity-based dismiss, rubber-band, snap-back)
-// so both sheets feel identical; dismisses via the notes closePanel('down').
-function _wireNotesSwipeDismiss(el, pane) {
-  if (!el || !pane) return;
-  const DISMISS_THRESHOLD = 50, VELOCITY_THRESHOLD = 0.3, RUBBER = 0.35;
-  let startY = 0, startX = 0, lastY = 0, lastT = 0, velocity = 0;
-  let dragging = false, cancelled = false;
-
-  el.addEventListener('touchstart', (e) => {
-    if (window.innerWidth > 768 || e.touches.length !== 1) return;
-    if (e.target.closest('button, input, select, label, textarea')) return;
-    const t = e.touches[0];
-    startY = t.clientY; startX = t.clientX; lastY = startY; lastT = e.timeStamp;
-    velocity = 0; dragging = false; cancelled = false;
-  }, { passive: true });
-
-  el.addEventListener('touchmove', (e) => {
-    if (cancelled || window.innerWidth > 768) return;
-    const t = e.touches[0];
-    const dx = Math.abs(t.clientX - startX);
-    const dy = t.clientY - startY;
-    if (!dragging) {
-      if (dx > 40 && dx > Math.abs(dy) * 2) { cancelled = true; return; }
-      if (Math.abs(dy) > 8) {
-        dragging = true;
-        pane.style.animation = 'none';
-        pane.style.transition = 'none';
-        pane.style.willChange = 'transform';
-      } else return;
-    }
-    const dt = e.timeStamp - lastT;
-    if (dt > 0) velocity = velocity * 0.6 + ((t.clientY - lastY) / dt) * 0.4;
-    lastY = t.clientY; lastT = e.timeStamp;
-    e.preventDefault();
-    pane.style.transform = dy > 0 ? `translateY(${dy}px)` : `translateY(${dy * RUBBER}px)`;
-  }, { passive: false });
-
-  const endSwipe = () => {
-    if (!dragging) return;
-    dragging = false;
-    pane.style.willChange = '';
-    const dy = lastY - startY;
-    if (dy > DISMISS_THRESHOLD || (dy > 20 && velocity > VELOCITY_THRESHOLD)) {
-      // Slide fully off-screen, then minimise. Keep it translated down (don't
-      // reset) so it doesn't flash back before closePanel removes it.
-      pane.style.transition = 'transform 0.2s cubic-bezier(0.2, 0, 0.4, 1)';
-      pane.style.transform = 'translateY(100%)';
-      setTimeout(() => closePanel('down'), 200);
-    } else {
-      pane.style.transition = 'transform 0.25s cubic-bezier(0.2, 0.9, 0.3, 1.05)';
-      pane.style.transform = '';
-      setTimeout(() => { pane.style.transition = ''; }, 260);
-    }
-  };
-  el.addEventListener('touchend', endSwipe, { passive: true });
-  el.addEventListener('touchcancel', endSwipe, { passive: true });
-}
 
 function _hasTimeComponent(dateStr) {
   return typeof dateStr === 'string' && /T\d{2}:\d{2}/.test(dateStr);
@@ -1168,18 +1044,6 @@ export function openPanel() {
 
   document.body.classList.add('notes-view');
 
-  // On mobile the notes panel takes the whole screen — auto-close the
-  // sidebar so the panel isn't cropped underneath it.
-  if (window.innerWidth <= 768) {
-    const sb = document.getElementById('sidebar');
-    if (sb) sb.classList.add('hidden');
-    document.body.classList.add('sidebar-collapsed');
-  }
-  // Mobile mode: tiles become read-only previews (no inline checkbox /
-  // edit / archive / etc.), tap opens a fullscreen edit overlay,
-  // long-press enters drag-to-reorder mode. See _bindCardEvents +
-  // .notes-mobile-mode CSS rules.
-  if (_isNotesMobileMode()) document.body.classList.add('notes-mobile-mode');
 
   // Toggle button state
   const btn = document.getElementById('tool-notes-btn');
@@ -1190,7 +1054,6 @@ export function openPanel() {
   pane.id = 'notes-pane';
   pane.className = 'notes-pane';
   pane.innerHTML = `
-    <div class="notes-mobile-grabber" id="notes-mobile-grabber" aria-hidden="true"></div>
     <div class="notes-pane-header">
       <h4 class="notes-pane-title"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2.5px;margin-right:6px"><path d="M5 3h10l4 4v14H5z"/><path d="M15 3v5h5"/><path d="M8 17.5 15.5 10l2.5 2.5L10.5 20H8z"/></svg>Notes</h4>
       <span style="flex:1"></span>
@@ -1223,20 +1086,6 @@ export function openPanel() {
     <div class="notes-pane-body"></div>
   `;
 
-  // On mobile open as a full-screen bottom sheet (slide up), not the desktop
-  // side panel. Set inline so it wins over the base .notes-pane rule regardless
-  // of cascade specifics (the CSS @media override wasn't reliably applying,
-  // which left it as a side panel squeezing the chat).
-  if (window.innerWidth <= 768) {
-    pane.style.position = 'fixed';
-    pane.style.inset = '0';
-    pane.style.width = '100%';
-    pane.style.maxWidth = '100%';
-    pane.style.zIndex = '170';
-    pane.style.borderRadius = '14px 14px 0 0';
-    pane.style.animation = 'sheet-enter 0.25s cubic-bezier(0.2, 0.8, 0.2, 1) both';
-    pane.style.transformOrigin = 'bottom center';
-  }
 
   // Mount on body so Notes can behave like the other draggable windows. On
   // desktop it is immediately docked to the right by _restoreNotesSidebarDock.
@@ -1252,14 +1101,7 @@ export function openPanel() {
   _restoreNotesSidebarDock(pane);
   _bringNotesToFront(pane);
 
-  // Events
-  // (Close chevron removed — swipe down on mobile, tool-rail toggle on desktop.)
 
-  // Mobile: swipe the grab handle / header down to dismiss (minimise to chip).
-  // Mirrors the document sheet gesture — finger-following, velocity-based
-  // dismiss, rubber-band on up-drag, spring snap-back.
-  _wireNotesSwipeDismiss(pane.querySelector('.notes-mobile-grabber'), pane);
-  _wireNotesSwipeDismiss(pane.querySelector('.notes-pane-header'), pane);
 
   pane.addEventListener('pointerdown', () => _bringNotesToFront(pane), true);
   pane.addEventListener('focusin', () => _bringNotesToFront(pane), true);
@@ -1641,9 +1483,6 @@ function _ensureNotesChipRegistered() {
   });
 }
 
-// `direction === 'down'` (mobile swipe-down) MINIMIZES the panel to a
-// dock chip instead of fully closing — tapping the chip reopens it.
-// Any other call (close button, programmatic) is a full close.
 export function closePanel(direction) {
   if (!_open) return;
   _open = false;
@@ -1672,13 +1511,8 @@ export function closePanel(direction) {
   }
 
   document.body.classList.remove('notes-view');
-  document.body.classList.remove('notes-mobile-mode');
   document.body.classList.remove('notes-drag-mode');
-  // Closing the panel should PRESERVE in-progress edits, not drop them.
-  // Commit any open in-place editor, and close the mobile fullscreen
-  // overlay with save=true so the note is persisted.
   try { _commitOpenInPlaceEditor(); } catch {}
-  _closeMobileFullscreenEdit({ save: true });
   // /notes route may have collapsed the wide sidebar to a rail; restore.
   try { window._restoreSidebarIfRouteCollapsed?.(); } catch (_) {}
 
@@ -1702,7 +1536,6 @@ export function closePanel(direction) {
   } else if (backdrop) {
     backdrop.remove();
   }
-  // Show the dock chip for a swipe-down minimize (tap it to reopen).
   if (_minimize) { try { Modals.minimize('notes-panel'); } catch {} }
 }
 
@@ -1917,7 +1750,7 @@ function _renderNotes() {
           Goal${_goalProgress(note)}
         </span>`
       : '';
-    html += `<div class="note-card${note.pinned ? ' note-card-pinned' : ''}${cc}${sel}${goalClass}${reminderGlowClass}${_selectMode ? ' note-card-selectmode' : ''}" draggable="${(_selectMode || _isNotesMobileMode()) ? 'false' : 'true'}" data-note-id="${note.id}"${cardStyle}>
+    html += `<div class="note-card${note.pinned ? ' note-card-pinned' : ''}${cc}${sel}${goalClass}${reminderGlowClass}${_selectMode ? ' note-card-selectmode' : ''}" draggable="${_selectMode ? 'false' : 'true'}" data-note-id="${note.id}"${cardStyle}>
       ${_selectMode ? `<input type="checkbox" class="memory-select-cb note-card-cb" data-note-id="${note.id}" ${_selectedIds.has(note.id) ? 'checked' : ''} />` : ''}
       ${goalPill}
       <button class="note-card-pin${note.pinned ? ' active' : ''}" data-note-id="${note.id}" title="${note.pinned ? 'Unpin' : 'Pin'}">
@@ -2027,7 +1860,6 @@ function _applyMasonry(body) {
   if (!body) return;
   const pane = body.closest('.notes-pane');
   const isGrid = pane?.classList.contains('notes-view-grid');
-  const isMobileGrid = isGrid && window.matchMedia('(max-width: 768px)').matches;
   // Tear down any prior observer (defensive — _renderNotes wipes body.innerHTML).
   if (_masonryObserver) { try { _masonryObserver.disconnect(); } catch {} _masonryObserver = null; }
   if (!isGrid) {
@@ -2041,28 +1873,23 @@ function _applyMasonry(body) {
     const quickAdd = body.querySelector('.notes-quick-add');
     const labelsBar = body.querySelector('.notes-labels-bar');
     if (labelsBar && getComputedStyle(labelsBar).display !== 'none') {
-      const shave = isMobileGrid ? 4 : 0;
-      labelsBar.style.gridRowEnd = `span ${Math.max(1, spanForHeight(labelsBar.scrollHeight) - shave)}`;
+      labelsBar.style.gridRowEnd = `span ${spanForHeight(labelsBar.scrollHeight)}`;
     }
     if (quickAdd) {
-      const shave = isMobileGrid ? 4 : 0;
-      quickAdd.style.gridRowEnd = `span ${Math.max(1, spanForHeight(quickAdd.scrollHeight + 10) - shave)}`;
+      quickAdd.style.gridRowEnd = `span ${spanForHeight(quickAdd.scrollHeight + 10)}`;
     }
     body.querySelectorAll('.note-form').forEach(form => {
       form.style.gridColumn = '1 / -1';
-      const isDrawForm = !!form.querySelector('.note-form-type-seg.is-draw');
-      const minSpan = isMobileGrid ? (isDrawForm ? 104 : 64) : 1;
       const renderedHeight = form.getBoundingClientRect?.().height || 0;
-      const drawReserve = isDrawForm && isMobileGrid ? 12 : 12;
-      const measuredHeight = Math.max(form.scrollHeight, renderedHeight) + drawReserve;
-      form.style.gridRowEnd = `span ${Math.max(minSpan, spanForHeight(measuredHeight))}`;
+      const measuredHeight = Math.max(form.scrollHeight, renderedHeight) + 12;
+      form.style.gridRowEnd = `span ${spanForHeight(measuredHeight)}`;
     });
   };
   const recompute = (card) => {
     // scrollHeight returns the natural content height — card.getBoundingClientRect()
     // would return the grid cell height (collapsed to 4px until the span is set,
     // which is the value we're trying to compute).
-    const h = card.scrollHeight + (isMobileGrid ? 6 : 8);
+    const h = card.scrollHeight + 8;
     if (h <= 0) return;
     card.style.gridRowEnd = `span ${spanForHeight(h)}`;
   };
@@ -2179,12 +2006,6 @@ function _renderQuickAdd(body) {
       const titleEl = form.querySelector('.note-form-title');
       if (titleEl) titleEl.value = initialText;
     }
-    const mobileGrid = body.closest('.notes-pane')?.classList.contains('notes-view-grid')
-      && window.matchMedia('(max-width: 768px)').matches;
-    if (mobileGrid) {
-      form.style.gridColumn = '1 / -1';
-      form.style.gridRowEnd = 'span 64';
-    }
     wrap.replaceWith(form);
     _applyMasonry(body);
     requestAnimationFrame(() => _applyMasonry(body));
@@ -2217,20 +2038,10 @@ function _bindCardEvents(body) {
         cb.checked = !cb.checked;
         cb.dispatchEvent(new Event('change'));
       }
-    } else if (_isNotesMobileMode()) {
-      // Mobile: open the per-note fullscreen edit overlay instead of the
-      // in-place form. Tiles on mobile are read-only previews.
-      _openMobileFullscreenEdit(id, cardEl);
     } else {
       _editNote(id);
     }
   };
-  // Mobile: long-press anywhere on a note card → enter drag-to-reorder mode.
-  // Cancelled by movement (so it doesn't interfere with vertical scrolling)
-  // or by lifting the finger before the timer fires.
-  if (_isNotesMobileMode()) {
-    body.querySelectorAll('.note-card').forEach(card => _bindLongPressDrag(card));
-  }
   body.querySelectorAll('.note-card.note-card-reminder-fired-sticky').forEach(card => {
     card.addEventListener('click', () => _setReminderCardGlow(card.dataset.noteId, false), true);
   });
@@ -2265,22 +2076,6 @@ function _bindCardEvents(body) {
       });
     });
   }
-  // Mobile, non-select: tapping anywhere on the card body (not on an
-  // interactive child — buttons, pin, checkbox, color dot, reminder pill,
-  // agent tag, links) opens the fullscreen editor. Previously only the
-  // title / content preview triggered edit, so padding + empty gutters were
-  // dead zones that felt broken on mobile.
-  if (_isNotesMobileMode() && !_selectMode) {
-    const _INTERACTIVE = 'button, a, input, label, .note-card-color-dot, .note-checkbox, .note-checkbox-rm, .note-checkbox-agent, .note-cl-quickadd, .note-agent-tag, .note-card-pin, .note-card-corner-trash, .note-card-corner-menu, .note-card-corner-unarchive, .note-card-edit-corner, .note-card-reminder, .note-card-cb';
-    body.querySelectorAll('.note-card').forEach(card => {
-      card.addEventListener('click', (e) => {
-        if (e.target.closest(_INTERACTIVE)) return;
-        e.stopPropagation();
-        tapToEditOrSelect(card);
-      });
-    });
-  }
-  // Multi-select checkbox (only in select mode)
   body.querySelectorAll('.note-card-cb').forEach(cb => {
     cb.addEventListener('click', (e) => e.stopPropagation());
     cb.addEventListener('change', () => {
@@ -2729,31 +2524,26 @@ function _bindCardEvents(body) {
     });
   });
 
-  // Drag-reorder notes on pointer/mouse devices. Mobile uses the custom
-  // placeholder sorter below `_bindLongPressDrag`; native HTML5 dragging is
-  // unreliable on touch browsers and can compete with the long-press flow.
-  if (!_isNotesMobileMode()) {
-    body.querySelectorAll('.note-card').forEach(card => {
-      card.addEventListener('dragstart', (e) => {
-        if (e.target.closest('.note-checkbox, .note-card-x, .note-card-select, .note-card-pin, .note-card-action, .note-card-color-dot, .note-card-title, .note-card-edit, .note-card-edit-corner, .note-card-done, .note-card-corner-menu, .note-agent-tag, .note-card-label-chip')) {
-          e.preventDefault();
-          return;
-        }
-        card.classList.add('dragging');
-        body.classList.add('drag-active');
-        e.dataTransfer.effectAllowed = 'move';
-        try { e.dataTransfer.setData('text/plain', card.dataset.noteId); } catch {}
-      });
-      card.addEventListener('dragend', async () => {
-        card.classList.remove('dragging');
-        body.classList.remove('drag-active');
-        body.querySelectorAll('.drop-before, .drop-after').forEach(el => el.classList.remove('drop-before', 'drop-after'));
-        const ids = [...body.querySelectorAll('.note-card')].map(c => c.dataset.noteId);
-        try { await fetch(`${API_BASE}/api/notes/reorder`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids }) }); }
-        catch {}
-      });
+  body.querySelectorAll('.note-card').forEach(card => {
+    card.addEventListener('dragstart', (e) => {
+      if (e.target.closest('.note-checkbox, .note-card-x, .note-card-select, .note-card-pin, .note-card-action, .note-card-color-dot, .note-card-title, .note-card-edit, .note-card-edit-corner, .note-card-done, .note-card-corner-menu, .note-agent-tag, .note-card-label-chip')) {
+        e.preventDefault();
+        return;
+      }
+      card.classList.add('dragging');
+      body.classList.add('drag-active');
+      e.dataTransfer.effectAllowed = 'move';
+      try { e.dataTransfer.setData('text/plain', card.dataset.noteId); } catch {}
     });
-  }
+    card.addEventListener('dragend', async () => {
+      card.classList.remove('dragging');
+      body.classList.remove('drag-active');
+      body.querySelectorAll('.drop-before, .drop-after').forEach(el => el.classList.remove('drop-before', 'drop-after'));
+      const ids = [...body.querySelectorAll('.note-card')].map(c => c.dataset.noteId);
+      try { await fetch(`${API_BASE}/api/notes/reorder`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids }) }); }
+      catch {}
+    });
+  });
   // Track which card we last swapped with so a single hover-over triggers
   // one swap, not a jitter as the pointer keeps moving inside the same card.
   let _lastSwapId = null;
@@ -2796,107 +2586,6 @@ function _bindCardEvents(body) {
   });
   body.addEventListener('dragend', () => { _lastSwapId = null; });
 
-  // Legacy touch drag for larger touch devices only. Phone-sized Notes uses
-  // the placeholder sorter wired by `_bindLongPressDrag`; running both flows
-  // makes one press start two independent drag sessions.
-  if (!_isNotesMobileMode() && 'ontouchstart' in window && !body.dataset.touchDragBound) {
-    body.dataset.touchDragBound = '1';
-    let dragCard = null;
-    let isDragging = false;
-    let longPressTimer = null;
-    let startX = 0, startY = 0;
-    const LONG_PRESS_MS = 350;
-    const MOVE_THRESHOLD_PX = 8;
-    const _selectorSkip = '.note-checkbox, .note-card-x, .note-card-select, .note-card-pin, .note-card-action, .note-card-color-dot, .note-card-title, .note-card-edit, .note-card-edit-corner, .note-card-done, .note-card-corner-menu, .note-agent-tag, .note-card-label-chip, input, textarea, button, a';
-
-    // Anchor for the finger-follow transform. Recomputed after every swap so
-    // the card stays under the finger across reorderings.
-    let anchorX = 0, anchorY = 0;
-    const _follow = (clientX, clientY) => {
-      if (!dragCard) return;
-      const dx = clientX - anchorX;
-      const dy = clientY - anchorY;
-      // Compose with the CSS .dragging transform (scale + rotate).
-      dragCard.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(1.03) rotate(-0.6deg)`;
-    };
-    const _reanchor = (clientX, clientY) => {
-      if (!dragCard) return;
-      // Clear any prior translate so the card resettles in its natural slot,
-      // then anchor at the finger's current position. Subsequent _follow calls
-      // translate by (finger - anchor), keeping the finger at the same relative
-      // spot on the card it had when we re-anchored.
-      dragCard.style.transform = '';
-      anchorX = clientX;
-      anchorY = clientY;
-    };
-
-    const _endDrag = (committed) => {
-      clearTimeout(longPressTimer);
-      longPressTimer = null;
-      if (dragCard) {
-        dragCard.classList.remove('dragging');
-        dragCard.style.transform = '';
-      }
-      body.classList.remove('drag-active');
-      _lastSwapId = null;
-      if (isDragging) {
-        document.documentElement.style.touchAction = '';
-        if (committed) {
-          const ids = [...body.querySelectorAll('.note-card')].map(c => c.dataset.noteId);
-          fetch(`${API_BASE}/api/notes/reorder`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids }) }).catch(() => {});
-        }
-      }
-      dragCard = null;
-      isDragging = false;
-    };
-
-    body.addEventListener('touchstart', (e) => {
-      if (_selectMode) return;
-      const card = e.target.closest('.note-card');
-      if (!card) return;
-      if (e.target.closest(_selectorSkip)) return;
-      const t = e.touches[0];
-      startX = t.clientX; startY = t.clientY;
-      dragCard = card;
-      longPressTimer = setTimeout(() => {
-        if (!dragCard) return;
-        isDragging = true;
-        dragCard.classList.add('dragging');
-        body.classList.add('drag-active');
-        document.documentElement.style.touchAction = 'none';
-        _reanchor(startX, startY);
-        try { if (navigator.vibrate) navigator.vibrate(15); } catch {}
-      }, LONG_PRESS_MS);
-    }, { passive: true });
-
-    body.addEventListener('touchmove', (e) => {
-      if (!dragCard) return;
-      const t = e.touches[0];
-      if (!isDragging) {
-        // Movement before long-press fires = user is scrolling; cancel pickup.
-        if (Math.abs(t.clientX - startX) > MOVE_THRESHOLD_PX || Math.abs(t.clientY - startY) > MOVE_THRESHOLD_PX) {
-          clearTimeout(longPressTimer);
-          longPressTimer = null;
-          dragCard = null;
-        }
-        return;
-      }
-      e.preventDefault();
-      // Live-follow the finger first, then check for a swap. After a swap the
-      // card's natural slot moves, so we re-anchor and re-apply the offset.
-      _follow(t.clientX, t.clientY);
-      const before = dragCard.parentNode && [...dragCard.parentNode.children].indexOf(dragCard);
-      _maybeSwap(dragCard, t.clientX, t.clientY);
-      const after = dragCard.parentNode && [...dragCard.parentNode.children].indexOf(dragCard);
-      if (before !== after) {
-        _reanchor(t.clientX, t.clientY);
-        _follow(t.clientX, t.clientY);
-      }
-    }, { passive: false });
-
-    body.addEventListener('touchend', () => _endDrag(true));
-    body.addEventListener('touchcancel', () => _endDrag(false));
-  }
 }
 
 // ── Draft autosave ──────────────────────────────────────────────────
@@ -3021,7 +2710,7 @@ function _buildForm(note = null) {
       <button class="note-form-photo-btn" title="Attach photo">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
       </button>
-      <input type="file" class="note-form-photo-input" accept="image/*" capture="environment" style="display:none" />
+      <input type="file" class="note-form-photo-input" accept="image/*" style="display:none" />
       <div class="note-color-picker">
         ${COLORS.map(c => `<span class="note-color-dot${_dotIsActive(c.value, color) ? ' active' : ''}" data-color="${c.value}" style="background:${_dotBg(c.value, color)}" title="${c.name || 'default'}"></span>`).join('')}
       </div>
@@ -3153,32 +2842,9 @@ function _buildForm(note = null) {
       // for a drawn note (the canvas image IS the card content), so hide them.
       const bgPicker = form.querySelector('.note-color-picker');
       if (bgPicker) bgPicker.style.display = (newType === 'draw') ? 'none' : '';
-      if (form.closest('.notes-pane.notes-view-grid') && window.matchMedia('(max-width: 768px)').matches) {
-        form.style.gridColumn = '1 / -1';
-        form.style.gridRowEnd = newType === 'draw' ? 'span 152' : 'span 64';
-      }
       _refreshFormLayout();
     });
   });
-
-  // Slide a finger across the Note/Todo/Draw control to switch modes (mobile).
-  // On touchmove we find the pill under the finger and click it — reusing the
-  // pill click handler above, so the body re-renders + content stashing all
-  // work. Only fires when crossing into a *different* pill.
-  const _typeSeg = form.querySelector('.note-form-type-seg');
-  if (_typeSeg) {
-    let _sliding = false;
-    const _activateAt = (x, y) => {
-      const pill = document.elementFromPoint(x, y)?.closest?.('.note-form-type-pill');
-      if (pill && !pill.classList.contains('active')) pill.click();
-    };
-    _typeSeg.addEventListener('touchstart', () => { _sliding = true; }, { passive: true });
-    _typeSeg.addEventListener('touchmove', (e) => {
-      if (_sliding && e.touches[0]) _activateAt(e.touches[0].clientX, e.touches[0].clientY);
-    }, { passive: true });
-    _typeSeg.addEventListener('touchend', () => { _sliding = false; });
-    _typeSeg.addEventListener('touchcancel', () => { _sliding = false; });
-  }
 
   // Color dots — apply to entire form immediately
   const _applyFormColor = (newColor) => {
@@ -3221,20 +2887,11 @@ function _buildForm(note = null) {
   if (_contentTa) {
     const _grow = () => {
       _contentTa.style.height = 'auto';
-      // Inline form: cap at ~50vh so a huge note doesn't push the action
-      // buttons off-screen. Fullscreen mobile overlay: the body scrolls and
-      // there are no inline buttons crowding, so allow nearly the full height
-      // — capping at 50vh there clipped longer notes ("part disappears").
-      const inFullscreen = !!_contentTa.closest('.note-fullscreen-overlay');
-      const max = Math.round(window.innerHeight * (inFullscreen ? 0.9 : 0.5));
+      const max = Math.round(window.innerHeight * 0.5);
       _contentTa.style.height = Math.min(_contentTa.scrollHeight, max) + 'px';
     };
     _contentTa.addEventListener('input', _grow);
-    // Grow on open so existing content is fully visible. Run again after the
-    // fullscreen overlay's open animation settles — measuring mid-animation
-    // (the overlay starts scaled/transitioning) can under-size the box.
     setTimeout(_grow, 0);
-    setTimeout(_grow, 360);
   }
 
   // Reminder bell — opens dropdown menu
@@ -3660,11 +3317,6 @@ function _buildForm(note = null) {
     }
   });
 
-  // Save. Prevent the button from stealing focus on press: on mobile, the
-  // first tap would otherwise just blur the focused textarea/input (closing
-  // the keyboard and shifting layout), so the tap never reached the button and
-  // you had to tap "Done" twice. mousedown preventDefault keeps focus put while
-  // still letting the click fire.
   const _saveBtnEl0 = form.querySelector('.note-form-save');
   _saveBtnEl0.addEventListener('mousedown', (e) => e.preventDefault());
   _saveBtnEl0.addEventListener('click', async () => {
@@ -3673,14 +3325,6 @@ function _buildForm(note = null) {
     // let repeated clicks create duplicate notes.
     const _saveBtn = form.querySelector('.note-form-save');
     if (_saveBtn._saving) return;
-    // Mobile: when an existing note is opened and closed without edits, the
-    // Update (✓) button morphs into Archive (set up below). Route the click
-    // to the hidden archive button so the existing archive flow + undo toast
-    // run unchanged.
-    if (_saveBtn.classList.contains('archive-mode')) {
-      form.querySelector('.note-form-archive-btn')?.click();
-      return;
-    }
     _saveBtn._saving = true; _saveBtn.disabled = true; _saveBtn.style.opacity = '0.5';
     try {
     const title = form.querySelector('.note-form-title').value.trim();
@@ -3775,27 +3419,6 @@ function _buildForm(note = null) {
     }
   });
 
-  // Mobile-only: when editing an existing note, the Update (✓) button starts in
-  // archive-mode (visually + behaviorally) and flips to Update on the first
-  // edit. Lets the user tap a note to skim, then tap ✓ to archive without ever
-  // touching a separate Archive button.
-  if (isEdit && window.innerWidth <= 768) {
-    const _saveLabelEl = _saveBtnEl0.querySelector('.nft-label');
-    const _enterArchive = () => {
-      _saveBtnEl0.classList.add('archive-mode');
-      if (_saveLabelEl) _saveLabelEl.textContent = 'Archive';
-      _saveBtnEl0.title = 'Archive';
-    };
-    const _enterUpdate = () => {
-      if (!_saveBtnEl0.classList.contains('archive-mode')) return;
-      _saveBtnEl0.classList.remove('archive-mode');
-      if (_saveLabelEl) _saveLabelEl.textContent = 'Update';
-      _saveBtnEl0.title = 'Update';
-    };
-    _enterArchive();
-    form.addEventListener('input', _enterUpdate, true);
-    form.addEventListener('change', _enterUpdate, true);
-  }
 
   // Cancel
   form.querySelector('.note-form-cancel').addEventListener('click', () => { _clearDraft(isEdit ? note.id : '__new__'); _editingId = null; _renderNotes(); });
@@ -3903,9 +3526,6 @@ function _buildChecklistHtml(items) {
       <button type="button" class="note-cl-rm">&times;</button>
     </div>`;
   }
-  // `type="button"` matters on mobile — without it some browsers treat
-  // bare <button> as form-submit and the click handler never fires inside
-  // certain containers. Also bumped tap target so fingers don't miss.
   html += `<button type="button" class="note-cl-add">+ Add</button></div>`;
   return html;
 }
@@ -3960,10 +3580,6 @@ function _wireRow(row, container) {
 
 function _wireChecklist(container) {
   if (!container) return;
-  // Delegate the + Add click off the container so re-renders + mobile
-  // touch quirks don't leave the button dead. The previous direct
-  // `addEventListener` on the button silently broke on mobile when
-  // _wireChecklist ran more than once (or before the button was in DOM).
   if (!container._addDelegated) {
     container._addDelegated = true;
     container.addEventListener('click', (ev) => {
@@ -4180,7 +3796,7 @@ function _wireCanvas(container, initialImageUrl) {
     const r = canvas.getBoundingClientRect();
     const sx = cssW / r.width;
     const sy = cssH / r.height;
-    const t = e.touches ? e.touches[0] : e;
+    const t = e;
     return { x: (t.clientX - r.left) * sx, y: (t.clientY - r.top) * sy };
   };
   const _begin = (e) => {
@@ -4214,7 +3830,7 @@ function _wireCanvas(container, initialImageUrl) {
     // the first click leaves an orphaned input the user thinks "didn't work".
     if (_activeTextInput) { try { _activeTextInput.blur(); } catch {} }
     const r = canvas.getBoundingClientRect();
-    const t = e.touches ? e.touches[0] : e;
+    const t = e;
     // Position is anchored to the wrap, not the canvas; since the canvas is
     // the first child of the wrap and the wrap has no padding, they share an
     // origin, so we offset from the canvas rect directly.
@@ -4253,9 +3869,6 @@ function _wireCanvas(container, initialImageUrl) {
     ].join(';');
     wrap.appendChild(input);
     _activeTextInput = input;
-    // Focus synchronously so the call still counts as inside the user gesture
-    // on iOS / Android, then re-focus on the next frame in case a competing
-    // synthetic event (touch → click) moved focus away.
     input.focus();
     requestAnimationFrame(() => { if (document.activeElement !== input) input.focus(); });
     let committed = false;
@@ -4330,13 +3943,6 @@ function _wireCanvas(container, initialImageUrl) {
   canvas.addEventListener('mousedown', _begin);
   canvas.addEventListener('mousemove', _move);
   window.addEventListener('mouseup', _end);
-  // Non-passive so text mode can preventDefault — otherwise the synthetic
-  // mousedown/click that follows a touch can blur the freshly-created text
-  // input on iOS Safari, making T look like a no-op.
-  canvas.addEventListener('touchstart', (e) => { if (mode.startsWith('text-')) e.preventDefault(); _begin(e); }, { passive: false });
-  canvas.addEventListener('touchmove', _move, { passive: false });
-  canvas.addEventListener('touchend', _end);
-  canvas.addEventListener('touchcancel', _end);
 
   // Single mode setter — keeps the toolbar, swatch, and cursor in sync, and
   // makes sure exiting the eraser restores the user's chosen color whether
@@ -4601,7 +4207,7 @@ async function _agentSolveNote(id) {
       })
       .catch(() => {});
 
-    uiModule.showToast('Agent working in background — tap the Agent tag when ready');
+    uiModule.showToast('Agent working in background — click the Agent tag when ready');
   } catch (e) {
     uiModule.showError('Agent failed: ' + (e.message || e));
   }
@@ -4681,7 +4287,7 @@ async function _agentSolveTodoItem(noteId, idx) {
       })
       .catch(() => {});
 
-    uiModule.showToast('Agent working on this item — tap the Agent tag when ready');
+    uiModule.showToast('Agent working on this item — click the Agent tag when ready');
   } catch (e) {
     uiModule.showError('Agent failed: ' + (e.message || e));
   }
@@ -4788,581 +4394,6 @@ async function _deleteNote(id) {
   try { await _deleteNoteApi(id); await _fetchNotes(); _renderNotes(); uiModule.showToast('Deleted'); }
   catch (err) { uiModule.showError(err.message); }
 }
-
-// ────────────────────────────────────────────────────────────────────
-// MOBILE NOTES UX — fullscreen tap-to-edit + long-press drag-to-reorder.
-// On a touch device ≤768px wide, note tiles become read-only previews;
-// a single tap opens the note in a full-bleed overlay (where all real
-// editing happens), and a long-press flips the whole grid into
-// rearrange mode where tiles can be dragged to a new sort_order.
-// ────────────────────────────────────────────────────────────────────
-
-function _isNotesMobileMode() {
-  return ('ontouchstart' in window) && window.innerWidth <= 768;
-}
-
-// ── Fullscreen single-note edit overlay ──────────────────────────────
-let _mobileFsOverlay = null;
-let _mobileFsNoteId = null;
-
-function _openMobileFullscreenEdit(id, fromCard) {
-  const note = _notes.find(n => n.id === id);
-  if (!note) return;
-  // Tear down any previous overlay (defensive).
-  _closeMobileFullscreenEdit({ save: false });
-  _mobileFsNoteId = id;
-  _editingId = id;
-
-  const overlay = document.createElement('div');
-  overlay.className = 'note-fullscreen-overlay';
-  overlay.innerHTML = `
-    <div class="note-fullscreen-header">
-      <button type="button" class="note-fullscreen-back" title="Back">
-        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"></polyline></svg>
-      </button>
-      <div class="note-fullscreen-actions"></div>
-    </div>
-    <div class="note-fullscreen-body"></div>
-  `;
-  const body = overlay.querySelector('.note-fullscreen-body');
-  // Reuse the same edit form the in-place flow builds. Save buttons,
-  // checklist toggles, etc. all work as-is. Restore any unsaved draft.
-  const { note: _n, restored } = _applyDraftToNote(note, id);
-  const form = _buildForm(_n);
-  body.appendChild(form);
-  if (restored) uiModule.showToast('Restored unsaved changes');
-  document.body.appendChild(overlay);
-  _mobileFsOverlay = overlay;
-
-  // Animate up from the tapped tile's position so the transition reads
-  // as a zoom rather than a hard cut.
-  if (fromCard) {
-    const r = fromCard.getBoundingClientRect();
-    const vw = window.innerWidth, vh = window.innerHeight;
-    overlay.style.transformOrigin =
-      `${((r.left + r.width / 2) / vw) * 100}% ${((r.top + r.height / 2) / vh) * 100}%`;
-  }
-  overlay.classList.add('opening');
-  requestAnimationFrame(() => overlay.classList.add('open'));
-
-  // Wire the back button — saves whatever the form has and closes.
-  // mousedown preventDefault so it doesn't blur the input on first tap (which
-  // would eat the tap and require a second one).
-  const _backBtn = overlay.querySelector('.note-fullscreen-back');
-  _backBtn.addEventListener('mousedown', (e) => e.preventDefault());
-  _backBtn.addEventListener('click', () => {
-    _closeMobileFullscreenEdit({ save: true });
-  });
-
-  // The form's built-in Cancel only resets the in-place edit state; in
-  // the overlay context it does nothing visible. Replace its handler so
-  // Cancel actually dismisses the overlay without saving.
-  const cancelBtn = form.querySelector('.note-form-cancel');
-  if (cancelBtn) {
-    const fresh = cancelBtn.cloneNode(true);
-    cancelBtn.parentNode.replaceChild(fresh, cancelBtn);
-    fresh.addEventListener('mousedown', (e) => e.preventDefault());
-    fresh.addEventListener('click', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      _closeMobileFullscreenEdit({ save: false });
-    });
-  }
-  // The built-in Save handler does the API call + refresh, but doesn't
-  // dismiss our overlay. Augment it (do NOT replace — the original is
-  // async and we'd lose the API call) to schedule a close once the
-  // save+render has had time to complete.
-  const saveBtn = form.querySelector('.note-form-save');
-  if (saveBtn) {
-    saveBtn.addEventListener('click', () => {
-      setTimeout(() => _closeMobileFullscreenEdit({ save: false }), 350);
-    });
-  }
-  // Make the checklist row drag handle (⋮⋮) actually work on touch.
-  // The form's default uses HTML5 native draggable which never fires
-  // on iOS/Android. Wire touch-based reorder for any row inside the
-  // overlay's checklist.
-  _wireChecklistTouchReorder(form);
-
-  // For each todo row whose text contains a URL, swap the bare <input>
-  // for a linkified <span> so URLs are tappable. Tapping anywhere that
-  // ISN'T a link flips back to the input for editing.
-  form.querySelectorAll('.note-cl-row').forEach(_addRowReadMode);
-
-  // Move Archive + Delete from the form's footer actions row up into
-  // the header bar (to the right of the back chevron) so they're
-  // always reachable without scrolling and free up the footer for
-  // Cancel/Save only. Handlers stay attached when nodes move.
-  const headerActions = overlay.querySelector('.note-fullscreen-actions');
-  const archiveBtn = form.querySelector('.note-form-archive-btn');
-  const deleteBtn  = form.querySelector('.note-form-delete-btn');
-  if (headerActions && archiveBtn) {
-    archiveBtn.classList.remove('note-form-collapsible');
-    headerActions.appendChild(archiveBtn);
-  }
-  if (headerActions && deleteBtn) {
-    deleteBtn.classList.remove('note-form-collapsible');
-    headerActions.appendChild(deleteBtn);
-  }
-  // The built-in archive/delete handlers re-render the notes grid but
-  // leave THIS overlay sitting in front of it — looks like nothing
-  // happened. Add follow-up listeners that close the overlay so the
-  // user sees the action take effect.
-  if (archiveBtn) {
-    archiveBtn.addEventListener('click', () => {
-      setTimeout(() => _closeMobileFullscreenEdit({ save: false }), 200);
-    });
-  }
-  if (deleteBtn) {
-    deleteBtn.addEventListener('click', () => {
-      // Delete shows a styled confirm — give it room to resolve before
-      // we try to dismiss the overlay.
-      setTimeout(() => _closeMobileFullscreenEdit({ save: false }), 500);
-    });
-  }
-
-  // Tuck the tags input into the bottom actions row (Cancel / Update),
-  // pinned to the LEFT. Frees the meta row of an extra wrapping line
-  // and groups all the "exit" controls together.
-  const actionsGroup = form.querySelector('.note-form-actions-group');
-  const tagsInput    = form.querySelector('.note-form-label');
-  if (actionsGroup && tagsInput) {
-    actionsGroup.insertBefore(tagsInput, actionsGroup.firstChild);
-  }
-
-  // For checklist-type notes, move the photo (attach image) button into
-  // the same row as the + Add button (right side) — keeps the meta row
-  // tidy and puts the camera within thumb-reach of the active edit.
-  const addBtn   = form.querySelector('.note-cl-add');
-  const photoBtn = form.querySelector('.note-form-photo-btn');
-  if (addBtn && photoBtn) {
-    const addRow = document.createElement('div');
-    addRow.className = 'note-cl-add-row';
-    addBtn.parentNode.insertBefore(addRow, addBtn);
-    addRow.appendChild(addBtn);
-    addRow.appendChild(photoBtn);
-    // Tapping anywhere on the row (the empty gap, the dashed border,
-    // the "+ Add" label) triggers add. The photo button keeps its own
-    // click target so attach-image isn't ambushed.
-    addRow.addEventListener('click', (e) => {
-      if (e.target.closest('.note-form-photo-btn')) return;
-      if (e.target === addBtn || addBtn.contains(e.target)) return;
-      addBtn.click();
-    });
-    // The form's delegated "+ Add" handler does
-    //   inputs.insertBefore(newRow, addBtn)
-    // — but addBtn is no longer a direct child of `.note-checklist-inputs`
-    // now that we wrapped it. Bind a fresh handler that does the same
-    // thing but inserts before the WRAPPING row, and stop propagation
-    // so the broken delegate never runs.
-    addBtn.addEventListener('click', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      const inputs = form.querySelector('.note-checklist-inputs');
-      if (!inputs) return;
-      const newRow = document.createElement('div');
-      newRow.className = 'note-cl-row';
-      newRow.draggable = true;
-      newRow.dataset.itemId = _uid();
-      newRow.dataset.indent = '0';
-      newRow.innerHTML = '<span class="note-cl-grip" title="Drag">⋮⋮</span><span class="note-cl-dot"></span><input type="text" class="note-cl-text" placeholder="Item..." /><button type="button" class="note-cl-rm">&times;</button>';
-      inputs.insertBefore(newRow, addRow);
-      _wireRow(newRow, inputs);
-      // Touch reorder on the freshly-added row's grip.
-      _wireChecklistTouchReorder(form);
-      newRow.querySelector('.note-cl-text')?.focus();
-    }, { capture: true });
-  }
-
-  // Read-mode overlay for plain notes: render the content as a div with
-  // clickable hyperlinks, layered above the textarea. Tapping anywhere
-  // in the overlay that ISN'T a link hides the overlay and focuses the
-  // textarea so the user can start editing. Tapping a link opens it.
-  const ta = form.querySelector('.note-form-content');
-  if (ta && (note.content || '').trim()) {
-    const reader = document.createElement('div');
-    reader.className = 'note-form-content-reader';
-    reader.innerHTML = _linkify(note.content || '');
-    ta.style.display = 'none';
-    ta.insertAdjacentElement('beforebegin', reader);
-    reader.addEventListener('click', (e) => {
-      if (e.target.closest('a')) return;  // let links open normally
-      reader.remove();
-      ta.style.display = '';
-      // Let the browser place the cursor naturally — forcing
-      // setSelectionRange right after focus() raced with the underlying
-      // tap event and produced inconsistent cursor positions on mobile.
-      ta.focus({ preventScroll: true });
-    });
-  }
-
-  // Opening an EXISTING note → read mode, no keyboard pop. Only a
-  // brand-new note (created via the + button) should auto-focus an
-  // input field. The user can tap the content to switch to edit.
-  // (New-note creation flows through _createNote, not this function.)
-}
-
-function _closeMobileFullscreenEdit(opts = {}) {
-  if (!_mobileFsOverlay) return;
-  const overlay = _mobileFsOverlay;
-  _mobileFsOverlay = null;
-  // If the form has a Save button, click it on close so edits aren't lost
-  // when the user uses the back arrow instead of an explicit Save.
-  if (opts.save) {
-    const saveBtn = overlay.querySelector('.note-form-save, [data-action="save"]');
-    if (saveBtn) try { saveBtn.click(); } catch {}
-  }
-  overlay.classList.remove('open');
-  overlay.classList.add('closing');
-  setTimeout(() => {
-    if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
-    _mobileFsNoteId = null;
-    _editingId = null;
-    // Refresh the grid so any save the user made is reflected.
-    if (opts.save !== false) { _fetchNotes().then(_renderNotes).catch(() => {}); }
-  }, 220);
-}
-
-// ── Long-press drag-to-reorder ───────────────────────────────────────
-function _bindLongPressDrag(card) {
-  let pressTimer = null;
-  let startX = 0, startY = 0;
-  let armed = false;
-  const CANCEL_PX = 8;
-  const HOLD_MS = 450;
-
-  card.addEventListener('touchstart', (e) => {
-    // Don't fight scroll on touchpoints over real interactive children
-    // (in mobile-mode they're CSS-hidden anyway, but be defensive).
-    if (e.target.closest('button, input, a, .note-form')) return;
-    if (e.touches.length !== 1) return;
-    armed = true;
-    startX = e.touches[0].clientX;
-    startY = e.touches[0].clientY;
-    // Capture the touch object so the timer callback can pass it to
-    // _enterDragMode → _beginGrab. The finger is still held down, so
-    // the drag starts the instant the timer fires.
-    const heldTouch = { clientX: startX, clientY: startY };
-    pressTimer = setTimeout(() => {
-      if (!armed) return;
-      try { navigator.vibrate?.(15); } catch {}
-      _enterDragMode(card, heldTouch);
-    }, HOLD_MS);
-  }, { passive: true });
-  card.addEventListener('touchmove', (e) => {
-    if (!armed) return;
-    const t = e.touches[0];
-    if (Math.abs(t.clientX - startX) > CANCEL_PX || Math.abs(t.clientY - startY) > CANCEL_PX) {
-      armed = false;
-      if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; }
-    }
-  }, { passive: true });
-  const cancel = () => {
-    armed = false;
-    if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; }
-  };
-  card.addEventListener('touchend', cancel, { passive: true });
-  card.addEventListener('touchcancel', cancel, { passive: true });
-}
-
-// Lift-and-placeholder drag implementation. The dragged card detaches
-// from the grid (position:fixed, anchored to the finger) while a same-
-// sized placeholder takes its slot. Only the PLACEHOLDER moves between
-// siblings as the finger crosses midpoints — the card never re-parents
-// during the drag, which eliminates the oscillation/jumping the
-// previous swap-on-every-frame implementation had.
-
-let _dragState = null;          // { card, placeholder, grabOffsetX, grabOffsetY, grid, prevStyle }
-let _docDragHandlersBound = false;
-
-function _enterDragMode(initialCard, initialTouch) {
-  document.body.classList.add('notes-drag-mode');
-  document.querySelectorAll('.note-card').forEach(_setupDragForCard);
-  if (!_docDragHandlersBound) {
-    document.addEventListener('touchmove', _onDocTouchMove, { passive: false });
-    document.addEventListener('touchend',  _onDocTouchEnd,  { passive: true });
-    document.addEventListener('touchcancel', _onDocTouchEnd, { passive: true });
-    _docDragHandlersBound = true;
-  }
-  // Auto-grab the card the user long-pressed — they're already holding
-  // their finger on it, so begin the drag straight away. Releasing
-  // (touchend) commits the reorder AND exits drag mode in one motion.
-  if (initialCard && initialTouch) {
-    _beginGrab(initialCard, initialTouch);
-  }
-}
-
-function _exitDragMode() {
-  document.body.classList.remove('notes-drag-mode');
-  if (_dragState) {
-    // Defensive: if exit fires while a drag is in flight, snap the card back.
-    _onDocTouchEnd();
-  }
-  // Leave _docDragHandlersBound true so re-entering drag mode reuses them.
-}
-
-function _setupDragForCard(card) {
-  if (card.dataset.dragBound === '1') return;
-  card.dataset.dragBound = '1';
-  card.addEventListener('touchstart', (e) => {
-    if (!document.body.classList.contains('notes-drag-mode')) return;
-    if (e.touches.length !== 1) return;
-    if (_dragState) return;
-    e.preventDefault();
-    e.stopPropagation();
-    _beginGrab(card, e.touches[0]);
-  }, { passive: false });
-}
-
-function _beginGrab(card, touch) {
-  const rect = card.getBoundingClientRect();
-  const prevStyle = card.getAttribute('style') || '';
-  // Placeholder fills the card's old slot so the grid layout doesn't reflow.
-  const placeholder = document.createElement('div');
-  placeholder.className = 'note-card-placeholder';
-  placeholder.style.width = rect.width + 'px';
-  placeholder.style.height = rect.height + 'px';
-  placeholder.style.margin = getComputedStyle(card).margin;
-  if (card.style.gridRowEnd) placeholder.style.gridRowEnd = card.style.gridRowEnd;
-  const grid = card.parentNode;
-  grid.insertBefore(placeholder, card);
-
-  // Detach the card visually — fixed-position, anchored to the finger.
-  card.classList.add('note-card-dragging');
-  card.style.position = 'fixed';
-  card.style.left = rect.left + 'px';
-  card.style.top  = rect.top + 'px';
-  card.style.width  = rect.width + 'px';
-  card.style.height = rect.height + 'px';
-  card.style.margin = '0';
-  card.style.zIndex = '10001';
-  // pointer-events:none so elementFromPoint sees the card BENEATH the finger
-  card.style.pointerEvents = 'none';
-
-  _dragState = {
-    card, placeholder, grid, prevStyle,
-    grabOffsetX: touch.clientX - rect.left,
-    grabOffsetY: touch.clientY - rect.top,
-  };
-  try { navigator.vibrate?.(8); } catch {}
-}
-
-function _onDocTouchMove(e) {
-  if (!_dragState) return;
-  if (e.touches.length !== 1) return;
-  e.preventDefault();
-  const touch = e.touches[0];
-  const { card, placeholder, grid } = _dragState;
-  card.style.left = (touch.clientX - _dragState.grabOffsetX) + 'px';
-  const quickAdd = grid.querySelector('.notes-quick-add');
-  const minTop = quickAdd ? quickAdd.getBoundingClientRect().bottom + 4 : grid.getBoundingClientRect().top;
-  const maxTop = Math.max(minTop, window.innerHeight - card.getBoundingClientRect().height - 8);
-  const nextTop = Math.max(minTop, Math.min(maxTop, touch.clientY - _dragState.grabOffsetY));
-  card.style.top = nextTop + 'px';
-
-  const hitY = Math.max(minTop + 1, Math.min(window.innerHeight - 1, touch.clientY));
-  const under = document.elementFromPoint(touch.clientX, hitY);
-  const target = under && under.closest
-    ? under.closest('.note-card:not(.note-card-dragging)')
-    : null;
-  if (!target || target === card) return;
-  if (target.parentNode !== grid) return;
-
-  // Move the PLACEHOLDER (not the card) above or below the target depending
-  // on which half of the target the finger is in. This is the hysteresis
-  // that stops the oscillation — once the placeholder moves past a card,
-  // the cursor has to cross THAT card's midpoint in the other direction
-  // to swap back.
-  const tRect = target.getBoundingClientRect();
-  const targetMidY = tRect.top + tRect.height / 2;
-  if (touch.clientY < targetMidY) {
-    if (placeholder.nextElementSibling !== target) {
-      grid.insertBefore(placeholder, target);
-    }
-  } else {
-    if (target.nextElementSibling !== placeholder) {
-      grid.insertBefore(placeholder, target.nextElementSibling);
-    }
-  }
-}
-
-function _onDocTouchEnd() {
-  if (!_dragState) return;
-  const { card, placeholder, grid, prevStyle } = _dragState;
-  _dragState = null;
-  // Animate the card from its current fixed position to where the
-  // placeholder sits, then re-parent and clear inline styles. Drag
-  // mode auto-exits once the snap finishes — release = done.
-  const phRect = placeholder.getBoundingClientRect();
-  card.style.transition = 'left 0.2s ease, top 0.2s ease';
-  card.style.left = phRect.left + 'px';
-  card.style.top  = phRect.top + 'px';
-  setTimeout(() => {
-    placeholder.parentNode.insertBefore(card, placeholder);
-    placeholder.remove();
-    card.classList.remove('note-card-dragging');
-    // Restore the card's pre-drag inline styles. Mobile masonry stores
-    // grid-row-end inline, and custom backgrounds use inline style too; wiping
-    // cssText made dropped cards collapse into neighboring notes in grid view.
-    if (prevStyle) card.setAttribute('style', prevStyle);
-    else card.removeAttribute('style');
-    _applyMasonry(grid);
-    _commitNoteReorder();
-    // One drag, one exit — release ends the rearrange session entirely.
-    if (document.body.classList.contains('notes-drag-mode')) {
-      document.body.classList.remove('notes-drag-mode');
-    }
-  }, 210);
-}
-
-// Per-row read mode for todo items — replaces the plain <input> with
-// a linkified <span> when the value contains a URL, so tapping a link
-// opens it instead of just placing the caret. Tapping non-link area
-// restores the input for editing.
-function _addRowReadMode(row) {
-  const txt = row.querySelector('.note-cl-text');
-  if (!txt) return;
-  const val = txt.value || '';
-  if (!/(https?:\/\/|www\.)/i.test(val)) return;
-  if (row.querySelector('.note-cl-text-reader')) return;  // already wired
-  const span = document.createElement('span');
-  span.className = 'note-cl-text-reader';
-  span.innerHTML = _linkify(val);
-  txt.style.display = 'none';
-  txt.insertAdjacentElement('beforebegin', span);
-  span.addEventListener('click', (e) => {
-    if (e.target.closest('a')) return;  // let the link open
-    span.remove();
-    txt.style.display = '';
-    txt.focus({ preventScroll: true });
-  });
-}
-
-// ── Checklist row reorder via touch (inside fullscreen edit) ────────
-// The default checklist drag uses HTML5 `draggable="true"`, which is
-// desktop-mouse-only. Wire touch handlers on each `.note-cl-grip` so
-// the user can long-grab a row and drag it to a new position in the
-// checklist. Uses the same lift-and-placeholder pattern as the card
-// drag (no oscillation when hovering between siblings).
-
-let _clDrag = null;          // { row, placeholder, container, grabOffsetX, grabOffsetY }
-let _clDocBound = false;
-
-function _wireChecklistTouchReorder(form) {
-  const container = form.querySelector('.note-checklist-inputs');
-  if (!container) return;
-  container.querySelectorAll('.note-cl-grip').forEach(grip => {
-    if (grip.dataset.touchBound === '1') return;
-    grip.dataset.touchBound = '1';
-    grip.addEventListener('touchstart', (e) => {
-      if (e.touches.length !== 1) return;
-      e.preventDefault();
-      const row = grip.closest('.note-cl-row');
-      if (!row) return;
-      _beginChecklistGrab(row, container, e.touches[0]);
-    }, { passive: false });
-  });
-  if (!_clDocBound) {
-    document.addEventListener('touchmove', _onClTouchMove, { passive: false });
-    document.addEventListener('touchend',  _onClTouchEnd,  { passive: true });
-    document.addEventListener('touchcancel', _onClTouchEnd, { passive: true });
-    _clDocBound = true;
-  }
-}
-
-function _beginChecklistGrab(row, container, touch) {
-  if (_clDrag) return;
-  const rect = row.getBoundingClientRect();
-  const placeholder = document.createElement('div');
-  placeholder.className = 'note-cl-row-placeholder';
-  placeholder.style.height = rect.height + 'px';
-  container.insertBefore(placeholder, row);
-
-  row.classList.add('note-cl-row-dragging');
-  row.style.position = 'fixed';
-  row.style.left = rect.left + 'px';
-  row.style.top  = rect.top + 'px';
-  row.style.width = rect.width + 'px';
-  row.style.zIndex = '10002';
-  row.style.pointerEvents = 'none';
-
-  _clDrag = {
-    row, placeholder, container,
-    grabOffsetX: touch.clientX - rect.left,
-    grabOffsetY: touch.clientY - rect.top,
-  };
-  try { navigator.vibrate?.(8); } catch {}
-}
-
-function _onClTouchMove(e) {
-  if (!_clDrag) return;
-  if (e.touches.length !== 1) return;
-  e.preventDefault();
-  const t = e.touches[0];
-  const { row, placeholder, container } = _clDrag;
-  row.style.left = (t.clientX - _clDrag.grabOffsetX) + 'px';
-  row.style.top  = (t.clientY - _clDrag.grabOffsetY) + 'px';
-
-  const under = document.elementFromPoint(t.clientX, t.clientY);
-  const target = under && under.closest
-    ? under.closest('.note-cl-row:not(.note-cl-row-dragging)')
-    : null;
-  if (!target || target === row) return;
-  if (target.parentNode !== container) return;
-
-  const tRect = target.getBoundingClientRect();
-  const targetMidY = tRect.top + tRect.height / 2;
-  if (t.clientY < targetMidY) {
-    if (placeholder.nextElementSibling !== target) {
-      container.insertBefore(placeholder, target);
-    }
-  } else {
-    if (target.nextElementSibling !== placeholder) {
-      container.insertBefore(placeholder, target.nextElementSibling);
-    }
-  }
-}
-
-function _onClTouchEnd() {
-  if (!_clDrag) return;
-  const { row, placeholder } = _clDrag;
-  _clDrag = null;
-  const phRect = placeholder.getBoundingClientRect();
-  row.style.transition = 'left 0.18s ease, top 0.18s ease';
-  row.style.left = phRect.left + 'px';
-  row.style.top  = phRect.top + 'px';
-  setTimeout(() => {
-    placeholder.parentNode.insertBefore(row, placeholder);
-    placeholder.remove();
-    row.classList.remove('note-cl-row-dragging');
-    row.style.cssText = '';
-    // Order is persisted as part of the form's normal save (rows are
-    // re-serialized in DOM order via _collectItems).
-  }, 200);
-}
-
-async function _commitNoteReorder() {
-  const grid = document.querySelector('#notes-pane .notes-pane-body');
-  if (!grid) return;
-  const ids = Array.from(grid.querySelectorAll('.note-card')).map(c => c.dataset.noteId).filter(Boolean);
-  if (!ids.length) return;
-  try {
-    await fetch(`${API_BASE}/api/notes/reorder`, {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ids }),
-    });
-    // Update local sort_order so subsequent renders agree with the server.
-    ids.forEach((nid, i) => {
-      const n = _notes.find(nn => nn.id === nid);
-      if (n) n.sort_order = i;
-    });
-  } catch (e) {
-    console.warn('reorder failed', e);
-  }
-}
-
 
 // Background reminder loop — runs whether panel is open or not
 async function _initReminders() {

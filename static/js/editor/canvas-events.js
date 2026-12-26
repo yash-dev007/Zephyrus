@@ -1,42 +1,6 @@
-/**
- * Canvas event wiring — mouse, touch (including pinch-zoom on two
- * fingers), and the canvas-area pan handler.
- *
- *   Mouse:
- *     mousedown on canvas    → beginDraw
- *     mousemove on window    → continueDraw (window so a drag can
- *                              continue past the canvas edge)
- *     mouseup on window      → endDraw
- *     mouseenter/mouseleave  → show/hide the brush-cursor overlay
- *     mousedown on canvas-area (NOT on the canvas itself, lasso only)
- *                            → beginDraw (lasso starts outside canvas)
- *
- *   Touch:
- *     touchstart 1 finger    → beginDraw
- *     touchmove  1 finger    → continueDraw
- *     touchend / touchcancel → endDraw
- *     touchstart 2 fingers   → pinch-zoom + 2-finger pan
- *
- *   Pan (any free space around the canvas):
- *     pointerdown / pointermove / pointerup on canvas-area, skipping
- *     the canvas + transform overlay + UI elements above them. Sets
- *     canvasArea.dataset.panX/Y + CSS transform on both canvases.
- *
- *   Exposes `canvasArea._resetPan()` so the zoom/fit reset can clear
- *   the pan offset.
- *
- * @param {{
- *   canvasArea:        HTMLDivElement,
- *   beginDraw:         (e: Event) => void,
- *   continueDraw:      (e: Event) => void,
- *   endDraw:           (e?: Event) => void,
- *   updateBrushCursor: (e: Event) => void,
- *   syncZoomControls?: () => void,
- * }} ctx
- */
 import { state } from './state.js';
 
-export function wireCanvasEvents({ canvasArea, beginDraw, continueDraw, endDraw, updateBrushCursor, syncZoomControls }) {
+export function wireCanvasEvents({ canvasArea, beginDraw, continueDraw, endDraw, updateBrushCursor }) {
   // Mouse — mousedown stays on the canvas; mousemove/up are bound to
   // the WINDOW so a drag can continue (and end) past the canvas edge.
   // Critical for the Resize tool where users overshoot.
@@ -60,79 +24,6 @@ export function wireCanvasEvents({ canvasArea, beginDraw, continueDraw, endDraw,
     if (state.cursorEl) state.cursorEl.style.display = 'none';
   });
 
-  // Touch — single finger draws; two fingers pan + pinch-zoom.
-  let multiActive = false;
-  let multiStartDist = 0;
-  let multiStartZoom = 1;
-  let multiStartCenter = { x: 0, y: 0 };
-  let multiStartPan = { x: 0, y: 0 };
-  const touchInfo = (e) => {
-    const t1 = e.touches[0], t2 = e.touches[1];
-    const cx = (t1.clientX + t2.clientX) / 2;
-    const cy = (t1.clientY + t2.clientY) / 2;
-    const dx = t2.clientX - t1.clientX;
-    const dy = t2.clientY - t1.clientY;
-    return { cx, cy, dist: Math.hypot(dx, dy) };
-  };
-  const applyCanvasOffset = (x, y) => {
-    canvasArea.dataset.panX = String(x);
-    canvasArea.dataset.panY = String(y);
-    const t = `translate3d(${x}px, ${y}px, 0)`;
-    state.mainCanvas.style.transform = t;
-    if (state.transformOverlay) state.transformOverlay.style.transform = t;
-  };
-  state.mainCanvas.addEventListener('touchstart', (e) => {
-    e.preventDefault();
-    if (e.touches.length >= 2) {
-      // End any in-progress single-finger draw before switching modes.
-      if (!multiActive) endDraw();
-      multiActive = true;
-      const info = touchInfo(e);
-      multiStartDist = info.dist;
-      multiStartZoom = state.zoom;
-      multiStartCenter = { x: info.cx, y: info.cy };
-      multiStartPan = {
-        x: parseFloat(canvasArea.dataset.panX || '0') || 0,
-        y: parseFloat(canvasArea.dataset.panY || '0') || 0,
-      };
-      return;
-    }
-    if (multiActive) return;
-    beginDraw(e);
-  }, { passive: false });
-  state.mainCanvas.addEventListener('touchmove', (e) => {
-    e.preventDefault();
-    if (multiActive && e.touches.length >= 2) {
-      const info = touchInfo(e);
-      const ratio = info.dist / Math.max(1, multiStartDist);
-      const newZoom = Math.max(0.1, Math.min(5, multiStartZoom * ratio));
-      if (Math.abs(newZoom - state.zoom) > 0.001) {
-        state.zoom = newZoom;
-        state.mainCanvas.style.width = (state.imgWidth * state.zoom) + 'px';
-        state.mainCanvas.style.height = (state.imgHeight * state.zoom) + 'px';
-        const label = state.container.querySelector('.ge-zoom-label');
-        if (label) label.textContent = Math.round(state.zoom * 100) + '%';
-        syncZoomControls?.();
-      }
-      const dx = info.cx - multiStartCenter.x;
-      const dy = info.cy - multiStartCenter.y;
-      applyCanvasOffset(multiStartPan.x + dx, multiStartPan.y + dy);
-      return;
-    }
-    if (multiActive) return;
-    continueDraw(e);
-  }, { passive: false });
-  state.mainCanvas.addEventListener('touchend', (e) => {
-    if (multiActive) {
-      if (e.touches.length < 2) multiActive = false;
-      return;
-    }
-    endDraw(e);
-  });
-  state.mainCanvas.addEventListener('touchcancel', () => {
-    multiActive = false;
-    endDraw();
-  });
 
   // Press-and-drag in the empty space AROUND the canvas pans the
   // canvas + overlay via CSS transform. Works even when the image

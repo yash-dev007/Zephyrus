@@ -386,7 +386,7 @@ export function capture(opts = {}) {
           <button class="sig-close modal-close" title="Close">×</button>
         </div>
         <div class="modal-body">
-          <canvas class="sig-canvas" width="900" height="280" data-no-swipe-dismiss></canvas>
+          <canvas class="sig-canvas" width="900" height="280"></canvas>
           <div style="margin-top:10px;display:flex;align-items:center;gap:10px;font-size:0.78rem;">
             <label for="sig-smoothness" style="white-space:nowrap;opacity:0.8;">Smoothness</label>
             <input id="sig-smoothness" class="sig-smoothness" type="range" min="0" max="10" step="1" value="${initialSmooth}" style="flex:1;">

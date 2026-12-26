@@ -1172,7 +1172,7 @@ def setup_cookbook_routes() -> APIRouter:
             )
 
         elif remote:
-            # ── Linux/Termux remote: create tmux session ON the remote host ──
+            # ── Linux remote: create tmux session ON the remote host ──
             remote_runner = f".{session_id}_run.sh"
             runner_lines = ["#!/bin/bash"]
             runner_lines.extend(_user_shell_path_bootstrap())
@@ -2048,7 +2048,7 @@ def setup_cookbook_routes() -> APIRouter:
                 f'ssh {_pf}{remote} "powershell -Command \\"{launch_ps}\\""'
             )
         else:
-            # ── Linux/Termux: bash + tmux (existing flow) ──
+            # ── Linux: bash + tmux (existing flow) ──
             runner_lines = ["#!/bin/bash"]
             # Mirror every line of stdout+stderr into a persistent log file
             # on the host running the serve. This is the file tail_serve_output
@@ -2103,14 +2103,7 @@ def setup_cookbook_routes() -> APIRouter:
                 # ollama is found (otherwise macOS falls back to a slow source build).
                 # /opt/homebrew = Apple Silicon, /usr/local = Intel; harmless on Linux.
                 runner_lines.append('export PATH="$HOME/.local/bin:$HOME/bin:$HOME/llama.cpp/build/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"')
-                runner_lines.append('if [ -d /data/data/com.termux ]; then')
-                runner_lines.append('  # Termux: no native build — use the Python bindings (CPU).')
-                runner_lines.append('  if ! python3 -c "import llama_cpp" 2>/dev/null; then')
-                runner_lines.append('    pkg install -y cmake 2>/dev/null')
-                runner_lines.append('    pip install numpy diskcache jinja2 2>/dev/null')
-                runner_lines.append('    CMAKE_ARGS="-DGGML_BLAS=OFF -DGGML_LLAMAFILE=OFF" pip install \'llama-cpp-python[server]\' --no-build-isolation --no-cache-dir 2>&1 || true')
-                runner_lines.append('  fi')
-                runner_lines.append('elif ! command -v llama-server &>/dev/null; then')
+                runner_lines.append('if ! command -v llama-server &>/dev/null; then')
                 runner_lines.append('  echo "Native llama-server not found — building from source (one-time, may take a few minutes)..."')
                 runner_lines.append('  mkdir -p ~/bin')
                 runner_lines.append('  cd ~ && [ -d llama.cpp ] || git clone --depth 1 https://github.com/ggml-org/llama.cpp')
@@ -2645,7 +2638,7 @@ def setup_cookbook_routes() -> APIRouter:
         port = validate_ssh_port(port)
         pf = f"-p {port} " if port and port != "22" else ""
 
-        # Detect platform: Windows first (echo %OS% → Windows_NT), then Termux, then Linux
+        # Detect platform: Windows first (echo %OS% → Windows_NT), then Linux
         detect_cmd = f'ssh {pf}{host} "echo %OS%"'
         platform = "linux"
         try:
@@ -2657,13 +2650,7 @@ def setup_cookbook_routes() -> APIRouter:
             if "Windows_NT" in out:
                 platform = "windows"
             else:
-                # Check for Termux
-                detect_cmd2 = f"ssh {pf}{host} 'test -d /data/data/com.termux && echo termux || echo linux'"
-                proc2 = await asyncio.create_subprocess_shell(
-                    detect_cmd2, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
-                )
-                stdout2, _ = await asyncio.wait_for(proc2.communicate(), timeout=10)
-                platform = stdout2.decode().strip()
+                platform = "linux"
         except Exception:
             platform = "linux"
 
@@ -2679,14 +2666,6 @@ def setup_cookbook_routes() -> APIRouter:
                 '"'
             )
             cmd = f'ssh {pf}{host} {setup_script}'
-        elif platform == "termux":
-            setup_script = (
-                "pkg install -y python tmux 2>/dev/null; "
-                "pip install --no-deps -q huggingface-hub 2>/dev/null; "
-                "pip install -q filelock fsspec packaging pyyaml tqdm typer httpx requests 2>/dev/null; "
-                "python3 -c 'from huggingface_hub import snapshot_download; print(\"OK\")'"
-            )
-            cmd = f"ssh {pf}{host} '{setup_script}'"
         else:
             # Linux: auto-install tmux (via whichever package manager is available)
             # and huggingface_hub + hf_transfer (falling back to --user/--break-system-packages

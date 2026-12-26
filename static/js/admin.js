@@ -2798,7 +2798,15 @@ function initBackup() {
 function initDangerZone() {
   // Per-category Danger Zone wipes. Each button declares its target
   // via data-wipe-kind; one delegated handler handles double-confirm,
-  // POSTs to /api/admin/wipe/{kind}, and writes the result.
+  // DELETEs /api/admin/wipe/{kind}, and writes the result.
+  async function wipeCategory(kind) {
+    const res = await fetch(`/api/admin/wipe/${kind}`, { method: 'DELETE', credentials: 'same-origin' });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && kind === 'chats' && data.status === 'deleted') {
+      window.sessionModule.clearDeletedChats();
+    }
+    return { res, data };
+  }
   const _LABELS = {
     chats: 'chats', memory: 'memory entries', skills: 'skills',
     notes: 'notes', tasks: 'tasks', documents: 'documents',
@@ -2824,8 +2832,7 @@ function initDangerZone() {
           const results = [];
           for (const k of kinds) {
             try {
-              const r = await fetch(`/api/admin/wipe/${k}`, { method: 'DELETE', credentials: 'same-origin' });
-              const d = await r.json().catch(() => ({}));
+              const { res: r, data: d } = await wipeCategory(k);
               results.push({ k, ok: r.ok, count: d.count ?? 0, error: r.ok ? null : (d.detail || 'failed') });
             } catch (e) {
               results.push({ k, ok: false, count: 0, error: e.message });
@@ -2844,8 +2851,7 @@ function initDangerZone() {
             }
           }
         } else {
-          const res = await fetch(`/api/admin/wipe/${kind}`, { method: 'DELETE', credentials: 'same-origin' });
-          const data = await res.json().catch(() => ({}));
+          const { res, data } = await wipeCategory(kind);
           if (res.ok) {
             if (_wipeMsg) { _wipeMsg.textContent = `Deleted ${data.count ?? 0} ${label}.`; _wipeMsg.className = 'admin-success'; }
           } else {

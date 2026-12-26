@@ -154,7 +154,7 @@ async def dispatch_reminder(
     queue_browser: bool = True,
     settings_override: dict | None = None,
 ) -> dict:
-    """Fire a reminder via the configured channel (browser/ntfy/webhook).
+    """Fire a reminder via the configured channel (browser/webhook).
 
     Args:
         title: short headline shown to the user
@@ -162,14 +162,14 @@ async def dispatch_reminder(
         note_id: stable id (used as tag/dedupe in browser notifications)
         owner: the user this reminder belongs to
 
-    Returns: {synthesis, ntfy_sent, webhook_sent, browser_sent}. Browser channel is wired via
+    Returns: {synthesis, webhook_sent, browser_sent}. Browser channel is wired via
     the in-memory notification queue picked up by the frontend poller, so
     nothing is "sent" synchronously for it — the channel just routes there.
     """
     from src.settings import load_settings
     settings = {**load_settings(), **(settings_override or {})}
     channel = settings.get("reminder_channel", "browser")
-    if channel == "email":
+    if channel not in ("browser", "webhook"):
         channel = "browser"
     llm_on = bool(settings.get("reminder_llm_synthesis", False))
     title = (title or "").strip()
@@ -200,12 +200,11 @@ async def dispatch_reminder(
                 # Treat those as browser-only dedupe so remote reminders can be
                 # retried by the backend scanner.
                 should_skip = last_dt >= _dt.now(_tz.utc) - _td(minutes=25)
-                if should_skip and channel in ("ntfy", "webhook"):
+                if should_skip and channel == "webhook":
                     should_skip = last_channel == channel
                 if should_skip:
                     return {
                         "synthesis": None,
-                        "ntfy_sent": False,
                         "webhook_sent": False,
                         "browser_sent": True,
                         "skipped": True,
@@ -376,54 +375,11 @@ async def dispatch_reminder(
             webhook_error = str(e) or e.__class__.__name__
             logger.warning(f"Reminder webhook send failed: {e}")
 
-    ntfy_sent = False
-    ntfy_error = ""
-    if channel == "ntfy":
-        try:
-            from src.integrations import load_integrations
-            import httpx
-            intg = next(
-                (i for i in load_integrations()
-                 if i.get("preset") == "ntfy" and i.get("enabled", True) and i.get("base_url")),
-                None,
-            )
-            if intg:
-                base = intg["base_url"].rstrip("/")
-                topic = settings.get("reminder_ntfy_topic") or "reminders"
-                ntfy_body = synthesis or note_body or title
-                # ntfy Title is an ASCII HTTP header; sanitize Unicode and cap its length.
-                _clean_title = (title or "Reminder").encode("ascii", "replace").decode("ascii")[:200]
-                hdrs = {"Title": _clean_title, "Priority": "high", "Tags": "bell"}
-                api_key = intg.get("api_key", "")
-                if api_key:
-                    hdrs["Authorization"] = f"Bearer {api_key}"
-                # SSRF guard — same check (and env knob) as the webhook branch
-                # above: link-local / metadata addresses are always rejected;
-                # REMINDER_WEBHOOK_BLOCK_PRIVATE_IPS=true also blocks RFC-1918
-                # so a ntfy base_url can't be pointed at internal services.
-                import os as _os
-                from src.url_safety import check_outbound_url as _chk
-                _block = _os.getenv("REMINDER_WEBHOOK_BLOCK_PRIVATE_IPS", "false").lower() == "true"
-                _ok, _reason = _chk(f"{base}/{topic}", block_private=_block)
-                if not _ok:
-                    ntfy_error = f"ntfy URL rejected: {_reason}"
-                else:
-                    async with httpx.AsyncClient(timeout=10.0) as client:
-                        resp = await client.post(f"{base}/{topic}", content=ntfy_body, headers=hdrs)
-                        ntfy_sent = resp.is_success
-                        if not ntfy_sent:
-                            ntfy_error = f"ntfy returned HTTP {resp.status_code}"
-            else:
-                ntfy_error = "No enabled ntfy integration"
-        except Exception as e:
-            ntfy_error = str(e) or e.__class__.__name__
-            logger.warning(f"Reminder ntfy send failed: {e}")
-
     # In-app browser notification ALWAYS fires (regardless of channel). The
     # frontend polls `/api/tasks/notifications` and turns any entry with a
     # `body` into a real `Notification(...)` — same surface as task-success
     # popups. Lets the user see reminders inside the app even when the
-    # primary channel is ntfy/webhook and the tab is open.
+    # primary channel is webhook and the tab is open.
     browser_sent = False
     local_browser_sent = (not queue_browser and channel == "browser")
     if queue_browser and _scheduler_ref is not None:
@@ -444,7 +400,7 @@ async def dispatch_reminder(
     # second send for the same note within 25 min. Without this, a note
     # whose due_date fires while the user has the app open got two notifications
     # (frontend-fired here + background-fired by ping_notes 0–5 min later).
-    if (ntfy_sent or webhook_sent or browser_sent or local_browser_sent) and note_id:
+    if (webhook_sent or browser_sent or local_browser_sent) and note_id:
         try:
             import json as _json
             from datetime import datetime as _dt, timezone as _tz
@@ -460,7 +416,7 @@ async def dispatch_reminder(
                 _cache = cache or (_json.loads(_STATE.read_text(encoding="utf-8")) if _STATE.exists() else {})
             except Exception:
                 _cache = {}
-            sent_channel = "ntfy" if ntfy_sent else "webhook" if webhook_sent else "browser"
+            sent_channel = "webhook" if webhook_sent else "browser"
             _cache[cache_key or str(note_id)] = {
                 "at": _dt.now(_tz.utc).isoformat(),
                 "channel": sent_channel,
@@ -472,8 +428,6 @@ async def dispatch_reminder(
     return {
         "channel": channel,
         "synthesis": synthesis,
-        "ntfy_sent": ntfy_sent,
-        "ntfy_error": ntfy_error,
         "webhook_sent": webhook_sent,
         "webhook_error": webhook_error,
         "browser_sent": browser_sent or local_browser_sent,

@@ -20,7 +20,7 @@ CACHE_TTL = 24 * 3600  # 24 h — hardware probes are user-initiated via the Res
 
 _remote_host = None  # set by detect_system(host=...)
 _remote_port = None  # set by detect_system(ssh_port=...)
-_remote_platform = None  # set by detect_system(platform=...): "windows", "linux", "termux"
+_remote_platform = None  # set by detect_system(platform=...): "windows", "linux"
 _last_gpu_error = None  # set by _detect_nvidia() when nvidia-smi errors (driver mismatch, etc.)
 
 
@@ -558,10 +558,6 @@ def _probe_remote_platform():
     if uname == "darwin":
         # Mac uses the linux detection path (_detect_apple_silicon over SSH).
         return "linux"
-    if uname == "linux":
-        out = _run("test -d /data/data/com.termux && echo termux || echo linux")
-        if out and "termux" in out:
-            return "termux"
     return "linux"
 
 
@@ -794,7 +790,7 @@ def detect_system(host="", ssh_port="", platform="", fresh=False):
     changes, and probing a remote host over SSH is slow). Pass fresh=True to
     bypass the cache and re-probe (the "Rescan" button).
     If host is set (e.g. 'user@server'), runs detection commands over SSH.
-    platform: "windows", "linux", "termux", or "" (auto-detect).
+    platform: "windows", "linux", or "" (auto-detect).
     """
     global _remote_host, _remote_port, _remote_platform
 
@@ -845,7 +841,7 @@ def detect_system(host="", ssh_port="", platform="", fresh=False):
         # PowerShell probe failed entirely — fall through to the generic path
         # below so we at least return a well-shaped dict rather than crashing.
 
-    # Linux/Termux: existing multi-command detection
+    # Linux: existing multi-command detection
     total_ram = round(_get_ram_gb(), 1)
     # If remote host returns 0 RAM, connection likely failed
     if _remote_host and total_ram <= 0:

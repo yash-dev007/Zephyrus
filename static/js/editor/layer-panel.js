@@ -69,8 +69,6 @@ export function createLayerPanelRenderer(deps) {
     try { syncFxPanelToActiveLayerIfPresent(); } catch {}
     const list = document.getElementById('ge-layers-list');
     if (!list) return;
-    // Mobile bottom-sheet peek height — header + N rows, capped so a
-    // 20-layer document doesn't get a peek that eats the canvas.
     const panel = document.querySelector('.ge-right-panel');
     if (panel) {
       requestAnimationFrame(() => {
@@ -209,7 +207,7 @@ export function createLayerPanelRenderer(deps) {
       });
       fxBtn.addEventListener('pointerup', (e) => {
         lastFxPointerOpenAt = Date.now();
-        const delay = e.pointerType === 'touch' || e.pointerType === 'pen' ? 120 : 0;
+        const delay = e.pointerType === 'pen' ? 120 : 0;
         openLayerFx(e, delay);
       });
       fxBtn.addEventListener('click', (e) => {

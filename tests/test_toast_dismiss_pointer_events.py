@@ -57,16 +57,6 @@ try {
   check(!el.querySelector('.toast-action'), 'stale action');
   await wait(220);
   hidden();
-  function touch(type, clientX) {
-    const event = new Event(type);
-    event.touches = [{clientX}];
-    el.dispatchEvent(event);
-  }
-  showToast('First');
-  touch('touchstart', 50);
-  touch('touchmove', 150);
-  touch('touchend', 150);
-  hidden();
   showError('x'.repeat(200));
   await wait(300);
   check(el.classList.contains('show') && el.scrollWidth <= el.clientWidth, 'replacement lost or overflowing');

@@ -700,7 +700,7 @@ class TaskScheduler:
 
         Scheduled tasks used to be the only owner source. Calendar reminders
         are stored as Notes, though, so an account with due notes but no task
-        rows could get the browser reminder while the backend email/ntfy
+        rows could get the browser reminder while the backend webhook
         scanner never ran for that owner.
         """
         from core.database import SessionLocal, ScheduledTask, Note

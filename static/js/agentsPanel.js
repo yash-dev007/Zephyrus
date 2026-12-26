@@ -9,7 +9,6 @@ import { agentDestination, isTerminal, taskStatus, taskSummary } from './agentSt
 import { buildGraph, renderGraph } from './agentGraph.js';
 import * as Modals from './modalManager.js';
 import { makeWindowDraggable } from './windowDrag.js';
-import { makeWindowResizable } from './windowResize.js';
 
 const API_BASE = window.location.origin;
 const VIEWS = [
@@ -1432,8 +1431,7 @@ export function openPanel(agentId = null) {
   const content = modal.querySelector('.modal-content');
   const header = modal.querySelector('.modal-header');
   if (content && header) {
-    makeWindowDraggable(modal, { content, header });
-    makeWindowResizable(content, { modal, storageKey: 'zephyrus-agents-size' });
+    makeWindowDraggable(modal, { content, header, resizeStorageKey: 'zephyrus-agents-size' });
   }
   Modals.register('agents-modal', {
     railBtnId: 'rail-agents',

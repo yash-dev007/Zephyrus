@@ -7,7 +7,6 @@ from collections import Counter
 from typing import List, Dict, Any, Optional, Tuple
 from src.chat_helpers import extract_urls
 from src.action_intents import requests_no_web
-from src.youtube_handler import is_youtube_url
 from src.search import comprehensive_web_search, fetch_webpage_content
 from src.prompt_security import UNTRUSTED_CONTEXT_POLICY, untrusted_context_message
 
@@ -407,23 +406,21 @@ class ChatProcessor:
             if not web_sources:
                 preface.append({"role": "system", "content": PRESEARCH_FAILED})
 
-        # Process non-YouTube URLs in message (YouTube handled by preprocess_message)
         # Skip auto-fetch for long pastes (the user already pasted the content —
         # fetching every embedded link buries the actual question under
         # hundreds of KB of duplicate page HTML and confuses the model) or for
         # link-heavy pastes (>3 URLs typically means it's a boilerplate-laden
         # blog post, not a "summarize this URL" request).
         urls = [] if no_web else extract_urls(query_message)
-        non_yt_urls = [u for u in urls if not is_youtube_url(u)]
-        skip_url_fetch = len(message) > 2000 or len(non_yt_urls) > 3
-        if not skip_url_fetch and non_yt_urls:
+        skip_url_fetch = len(message) > 2000 or len(urls) > 3
+        if not skip_url_fetch and urls:
             # Page fetches are blocking sync I/O: run them concurrently in a
             # small bounded pool instead of stalling serially on each site's
             # TTFB. executor.map preserves order, so preface order is stable.
             from concurrent.futures import ThreadPoolExecutor
-            with ThreadPoolExecutor(max_workers=min(3, len(non_yt_urls))) as _pool:
-                _fetched = list(_pool.map(fetch_webpage_content, non_yt_urls))
-            for url, result in zip(non_yt_urls, _fetched):
+            with ThreadPoolExecutor(max_workers=min(3, len(urls))) as _pool:
+                _fetched = list(_pool.map(fetch_webpage_content, urls))
+            for url, result in zip(urls, _fetched):
                 try:
                     if result.get('success'):
                         content = result.get('content', '')[:10000]

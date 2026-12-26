@@ -9,15 +9,11 @@
 :is(.memory-search-input, .gallery-search, .hwfit-search, .cookbook-dl-repo) {
   min-height: 34px;
   border: 1px solid var(--border-subtle);
-  border-radius: 7px;
+  border-radius: var(--radius-sm);
   background: var(--surface-2);
   color: var(--fg);
-  padding-inline: 11px;
+  padding-inline: 12px;
   font: 13px var(--font-ui);
-}
-:is(#cookbook-modal, #doclib-modal, #tasks-modal, #gallery-modal, #notes-pane)
-:is(.memory-search-input, .gallery-search, .hwfit-search, .cookbook-dl-repo):focus {
-  border-color: var(--fg-muted);
 }
 :is(#cookbook-modal, #doclib-modal, #gallery-modal, #tasks-modal)
 :is(.cookbook-tabs, .lib-tabs, .gallery-tabs, .tasks-tabs) {
@@ -93,14 +89,14 @@
   min-height: 30px;
   font: 12px var(--font-ui);
   border-color: var(--border-subtle);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
 }
 #cookbook-modal .hwfit-toolbar { gap: 8px; align-items: center; }
 #cookbook-modal .hwfit-toolbar .cookbook-field-input {
   min-height: 32px;
   font-family: var(--font-ui);
   border-color: var(--border-subtle);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
 }
 #cookbook-modal .hwfit-loading, #gallery-modal .gallery-empty {
   font: 13px/1.5 var(--font-ui);
@@ -129,12 +125,11 @@
 #research-pane .research-library-link:hover { color: var(--fg-strong); text-decoration: underline; }
 #research-pane .research-query {
   background: var(--surface-2);
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   border-color: var(--border-subtle);
-  padding: 12px;
+  padding: 12px 16px;
   font: 14px/1.5 var(--font-ui);
 }
-#research-pane .research-query:focus { border-color: var(--fg-muted); box-shadow: none; }
 #research-pane .research-settings-toggle {
   margin: 8px 0 0;
   min-height: 32px;
@@ -142,7 +137,7 @@
   border: 0;
   font-size: 13px;
 }
-#research-pane .research-settings-row { border: 0; gap: 12px; padding: 8px 0; }
+#research-pane .research-settings-row { border: 0; gap: 16px; padding: 12px 0; }
 #research-pane .research-setting { top: 0; min-width: min(145px, 100%); }
 #research-pane .research-setting-label {
   color: var(--fg-muted);
@@ -189,13 +184,96 @@
 #notes-pane .notes-quick-add::before { content: none; }
 #notes-pane .notes-quick-add { background: var(--bg); box-shadow: none; border-color: var(--border); }
 #notes-pane .notes-empty-msg { font: 13px var(--font-ui); color: var(--fg-muted); opacity: 1; }
-@media (max-width: 768px) {
-  #notes-pane .notes-quick-add { top: 0; margin-top: 0; }
-  #notes-pane.notes-view-grid .notes-labels-bar { grid-row: span 12; }
-  #notes-pane.notes-view-grid .notes-quick-add { grid-row: span 17; }
-}
 
 #cookbook-modal .hwfit-search::placeholder { opacity: 1; color: var(--fg-muted); }
 #notes-pane .notes-empty-msg { text-align: center; padding: 22px 8px; grid-column: 1 / -1; }
 #notes-pane .notes-empty-msg button { margin-left: 8px; }
 #gallery-modal .gallery-tab:not(.active) { opacity: 1; }
+
+/* The window stays black while fields use the neutral surface ramp. */
+.modal > .modal-content, #settings-modal .settings-modal-content,
+#settings-modal .settings-layout, #settings-modal .settings-panels,
+#settings-modal .settings-sidebar, #memory-modal .memory-modal-content,
+#cookbook-modal .modal-content, #gallery-modal .modal-content,
+#tasks-modal .modal-content, #doclib-modal .modal-content,
+#research-overlay .modal-content, #calendar-modal .modal-content,
+#notes-pane, #notes-pane .notes-pane-header, #notes-pane .notes-pane-body,
+.search-overlay .search-popup, .workbench-drawer, #model-picker-menu,
+#export-dropdown-menu, #overflow-menu, #slash-autocomplete {
+  background-color: var(--bg);
+}
+.modal-content :is(.modal-header, .modal-body, .admin-card, .settings-panel) {
+  background-color: transparent;
+}
+.modal-content :is(input[type="text"], input[type="password"], input[type="search"], textarea, select),
+#research-pane .research-query, #notes-pane .notes-quick-add,
+#settings-modal :is(.settings-input, .settings-select) {
+  background-color: var(--surface-3);
+  border-color: var(--border-control);
+}
+:is(.modal-content, #notes-pane, #app-topbar, .chat-input-bar, #welcome-screen)
+:is(button, summary, a):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.chat-input-bar textarea#message:focus::placeholder,
+:is(#model-picker-search, .model-search-input):focus::placeholder { color: var(--fg); }
+.modal-content :is(input, textarea)::placeholder { color: var(--fg-subtle); opacity: 1; }
+.modal-content :is(.memory-desc, .admin-toggle-sub, .settings-desc),
+#workspace-modal #workspace-status { color: var(--fg-muted); opacity: 1; line-height: 1.5; }
+#settings-modal .admin-card + .admin-card { margin-top: 16px; }
+#settings-modal .settings-sidebar-label { color: var(--accent-ink); }
+#settings-modal .settings-row { gap: 12px; }
+#settings-modal .settings-panels .admin-danger-card {
+  margin-top: 24px;
+  padding: 18px;
+  border: 1px solid color-mix(in srgb, var(--danger) 42%, transparent);
+  background: color-mix(in srgb, var(--danger) 5%, var(--bg));
+}
+details.tool-options {
+  min-width: 0;
+  margin-block: 6px;
+  border: 0;
+  background: transparent;
+  overflow: visible;
+}
+details.tool-options > summary::before { content: none; }
+details.tool-options > summary::after { content: "+"; margin-left: auto; }
+details.tool-options[open] > summary::after { content: "\2212"; }
+details.tool-options > summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  list-style: none;
+  border: 0;
+  cursor: pointer;
+  color: var(--accent-ink);
+  font: 500 13px/1.5 var(--font-ui);
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+}
+.tool-options[open] > summary { margin-bottom: 4px; }
+.tool-options .settings-row + .settings-row { margin-top: 12px; }
+#cookbook-modal .tool-options .hwfit-toolbar { flex-wrap: wrap; }
+#tasks-modal .task-card .memory-desc { margin: 4px 0 0 20px; }
+#notes-pane .notes-intro {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+  color: var(--fg-muted);
+  font: 13px/1.5 var(--font-ui);
+}
+#notes-pane .notes-intro button { margin-left: auto; flex: none; }
+#gallery-modal:has(#gallery-grid .gallery-empty) :is(#gallery-sort, #gallery-select-btn),
+#doclib-modal:has(#doclib-grid:empty, #doclib-grid .doclib-empty) :is(#doclib-select-btn, #doclib-tidy-btn),
+#doclib-modal:has(#doclib-chats-grid .doclib-empty) :is(#doclib-chats-select-btn, #doclib-chats-tidy-btn) {
+  display: none;
+}
+
+#calendar-modal .cal-empty-state div:has(> #cal-empty-caldav) { opacity: 1 !important; }
+#calendar-modal #cal-empty-caldav { display: inline-flex; align-items: center; min-height: 44px; font-size: 13px; }
+#research-pane .research-query::placeholder { color: var(--fg-subtle); opacity: 1; }
+#workspace-modal .modal-content p { color: var(--fg-muted); opacity: 1; }

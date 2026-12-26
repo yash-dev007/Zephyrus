@@ -92,17 +92,6 @@ INTEGRATION_PRESETS: Dict[str, Dict[str, Any]] = {
             "  GET /api/config — get configuration"
         ),
     },
-    "ntfy": {
-        "name": "ntfy",
-        "auth_type": "none",
-        "description": (
-            "ntfy push notification service. Key endpoints:\n"
-            "  POST /{topic} — send notification. Body is the message text.\n"
-            "    Headers: Title (notification title), Priority (1-5), Tags (comma-separated emoji tags)\n"
-            "  POST / — send JSON notification {\"topic\": \"...\", \"message\": \"...\", \"title\": \"...\", \"priority\": N}\n"
-            "  GET /{topic}/json?poll=1 — poll for messages"
-        ),
-    },
     "discord_webhook": {
         "name": "Discord Webhook",
         "auth_type": "none",
@@ -407,7 +396,7 @@ async def execute_api_call(
     # addresses (169.254.x.x — the cloud credential-exfil vector) are always
     # rejected; INTEGRATION_API_BLOCK_PRIVATE_IPS=true also blocks RFC-1918 /
     # loopback for locked-down deployments. Private stays allowed by default
-    # because LAN integrations (Home Assistant, Miniflux, ntfy) are the
+    # because LAN integrations (Home Assistant, Miniflux) are the
     # primary use case.
     from src.url_safety import check_outbound_url
     block_private = os.getenv(

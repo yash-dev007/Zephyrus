@@ -312,7 +312,6 @@ function _initGroupTab() {
           _mode = g.mode || 'parallel';
           _render();
         });
-        // Long-press / right-click to delete
         chip.addEventListener('contextmenu', async (e) => {
           e.preventDefault();
           if (await window.styledConfirm('Delete preset "' + (g.name || 'Group') + '"?', { confirmText: 'Delete', danger: true })) {

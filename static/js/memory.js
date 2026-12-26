@@ -5,7 +5,6 @@ import uiModule from './ui.js';
 import sessionModule from './sessions.js';
 import spinnerModule from './spinner.js';
 import { makeWindowDraggable } from './windowDrag.js';
-import { snapModalToZone } from './tileManager.js';
 import { topPortalZ } from './toolWindowZOrder.js';
 
 var escapeHtml = uiModule.esc;
@@ -127,17 +126,6 @@ function _wireMemoryDrag() {
     skipSelector: 'button, input, select, label',
     enableDock: true,
     enableLeftDock: true,
-    onEnterFullscreen: () => {
-      snapModalToZone(modal, {
-        name: 'fullscreen',
-        rect: {
-          left: 0,
-          top: 0,
-          width: window.innerWidth || document.documentElement.clientWidth || 0,
-          height: window.innerHeight || document.documentElement.clientHeight || 0,
-        },
-      });
-    },
   });
 }
 
@@ -834,19 +822,10 @@ export function renderMemoryList() {
         renderMemoryList();
       });
 
-      // Mobile-only Cancel — mirrors the documents popup pattern. CSS hides
-      // `.dropdown-cancel-mobile` on desktop where outside-click already
-      // dismisses cleanly.
-      const cancelItem = document.createElement('div');
-      cancelItem.className = 'dropdown-item-compact dropdown-cancel-mobile';
-      cancelItem.textContent = '✕ Cancel';
-      cancelItem.addEventListener('click', (e) => { e.stopPropagation(); if (dropdown.parentNode) dropdown.remove(); });
-
       dropdown.appendChild(pinItem);
       dropdown.appendChild(selectItem);
       dropdown.appendChild(editItem);
       dropdown.appendChild(deleteItem);
-      dropdown.appendChild(cancelItem);
 
       menuBtn.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -866,8 +845,6 @@ export function renderMemoryList() {
         dropdown.style.zIndex = String(topPortalZ());
         dropdown.style.display = 'block';
         document.body.appendChild(dropdown);
-        // Keep on-screen (mobile): flip above the button if it overflows the
-        // bottom, clamp the left edge, cap height as a last resort.
         const dr = dropdown.getBoundingClientRect();
         if (dr.bottom > window.innerHeight - 6) {
           dropdown.style.top = Math.max(6, rect.top - dr.height - 2) + 'px';
@@ -881,74 +858,10 @@ export function renderMemoryList() {
           dropdown.style.overflowY = 'auto';
         }
 
-        // Swipe-down-to-dismiss — mirrors the documents library popup gesture.
-        // Drag the popup down past ~60px and release to close; release earlier
-        // and it snaps back. Vertical-only; horizontal flicks fall through.
-        let _sw = null;
-        let _swDy = 0;
-        const _onTS = (ev) => {
-          if (ev.touches.length !== 1) return;
-          _sw = { x: ev.touches[0].clientX, y: ev.touches[0].clientY };
-          _swDy = 0;
-          dropdown.style.transition = '';
-        };
-        const _onTM = (ev) => {
-          if (!_sw || ev.touches.length !== 1) return;
-          const dx = ev.touches[0].clientX - _sw.x;
-          const dy = ev.touches[0].clientY - _sw.y;
-          if (Math.abs(dy) < Math.abs(dx)) { _sw = null; return; }
-          if (dy > 0) {
-            _swDy = dy;
-            dropdown.style.transform = 'translateY(' + dy + 'px)';
-            dropdown.style.opacity = String(Math.max(0.3, 1 - dy / 240));
-          }
-        };
-        const _onTE = () => {
-          if (!_sw) return;
-          _sw = null;
-          if (_swDy > 60) {
-            dropdown.style.transition = 'transform 0.15s ease, opacity 0.15s ease';
-            dropdown.style.transform = 'translateY(120px)';
-            dropdown.style.opacity = '0';
-            setTimeout(() => { if (dropdown.parentNode) dropdown.remove(); }, 160);
-          } else {
-            dropdown.style.transition = 'transform 0.18s ease, opacity 0.18s ease';
-            dropdown.style.transform = '';
-            dropdown.style.opacity = '';
-          }
-        };
-        dropdown.addEventListener('touchstart', _onTS, { passive: true });
-        dropdown.addEventListener('touchmove', _onTM, { passive: true });
-        dropdown.addEventListener('touchend', _onTE);
       });
 
       item.appendChild(menuBtn);
 
-      // Long-press anywhere on the card opens the same dropdown — mirrors the
-      // documents library pattern. Skip when the touch starts on the kebab,
-      // checkbox, or another button (those have their own click handlers).
-      {
-        let hold = null;
-        let start = null;
-        const _lpCancel = () => { if (hold) { clearTimeout(hold); hold = null; } start = null; };
-        item.addEventListener('pointerdown', (e) => {
-          if (e.target.closest('.memory-menu-btn, .memory-select-cb, button, input')) return;
-          start = { x: e.clientX, y: e.clientY };
-          hold = setTimeout(() => {
-            hold = null;
-            item._suppressNextClick = true;
-            setTimeout(() => { item._suppressNextClick = false; }, 400);
-            if (navigator.vibrate) try { navigator.vibrate(15); } catch {}
-            menuBtn.click();
-          }, 500);
-        });
-        item.addEventListener('pointermove', (e) => {
-          if (!start) return;
-          if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 10) _lpCancel();
-        });
-        item.addEventListener('pointerup', _lpCancel);
-        item.addEventListener('pointercancel', _lpCancel);
-      }
 
       // Close dropdown on outside click
       document.addEventListener('click', () => { if (dropdown.parentNode) dropdown.remove(); }, { once: false });

@@ -102,19 +102,6 @@ export function initTopbar() {
 
   initChanges();
 
-  document.getElementById('topbar-activity-btn')?.addEventListener('click', () => {
-    const workbenchActivity = document.querySelector('.workbench-activity');
-    if (workbenchActivity) {
-      workbenchActivity.click();
-      return;
-    }
-    if (window.tasksModule && typeof window.tasksModule.openTasks === 'function') {
-      window.tasksModule.openTasks();
-      return;
-    }
-    document.getElementById('tool-tasks-btn')?.click();
-  });
-
   const toggleSidebar = () => {
     const hamburger = document.getElementById('hamburger-btn');
     if (hamburger) hamburger.click();

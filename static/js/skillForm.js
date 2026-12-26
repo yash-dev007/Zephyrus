@@ -2,6 +2,7 @@ import ui from './ui.js';
 
 export function startSkill() {
   document.querySelector('[data-memory-tab="add"]').click();
+  document.getElementById('skill-entry').open = true;
   document.getElementById('new-skill-title').focus();
 }
 

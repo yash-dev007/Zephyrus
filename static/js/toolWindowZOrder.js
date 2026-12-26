@@ -28,10 +28,6 @@ export function nextToolWindowZ(options = {}) {
   return top + 1;
 }
 
-// Dock chips pinned by the minimized-dock drag interactions reach z 10030
-// (free-drag) / 10020 (mobile rest) — see modalManager.js. A body-portaled
-// dropdown has to clear those too, not just the open tool-window stack, so this
-// floor keeps it above a chip even when no modal is currently raised.
 const DOCK_OVERLAY_FLOOR = 10030;
 
 // The z a body-portaled dropdown/menu needs so it always sits just above every

@@ -1154,12 +1154,7 @@ function _wireUploadTile() {
     input.multiple = true;
     input.addEventListener('change', async () => {
       if (!input.files.length) return;
-      const files = [];
-      for (const file of [...input.files]) {
-        const nextFile = await fileHandlerModule.cropForMobileUpload(file);
-        if (nextFile) files.push(nextFile);
-      }
-      if (files.length) _bulkUpload(files, _activeAlbum);
+      _bulkUpload([...input.files], _activeAlbum);
     });
     input.click();
   });
@@ -1682,34 +1677,6 @@ function _openDetail(img) {
     if (curIdx >= 0 && curIdx < _items.length - 1) _openDetail(_items[curIdx + 1]);
   });
 
-  // Mobile swipe — horizontal one-finger swipe across the image wrap moves
-  // between photos. Skips multi-touch (pinch-zoom) and lets the video
-  // controls handle their own touches.
-  const wrap = document.getElementById('gallery-detail-image-wrap');
-  if (wrap) {
-    let sx = 0, sy = 0, st = 0, tracking = false;
-    wrap.addEventListener('touchstart', (e) => {
-      if (e.touches.length !== 1) { tracking = false; return; }
-      if (e.target.closest('video, button')) { tracking = false; return; }
-      const t = e.touches[0];
-      sx = t.clientX; sy = t.clientY; st = Date.now();
-      tracking = true;
-    }, { passive: true });
-    wrap.addEventListener('touchend', (e) => {
-      if (!tracking) return;
-      tracking = false;
-      const t = e.changedTouches[0];
-      const dx = t.clientX - sx;
-      const dy = t.clientY - sy;
-      const dt = Date.now() - st;
-      // Horizontal flick: > 40px, dominantly horizontal, under 800ms.
-      if (dt > 800) return;
-      if (Math.abs(dx) < 40) return;
-      if (Math.abs(dx) < Math.abs(dy) * 1.2) return;
-      if (dx < 0 && curIdx < _items.length - 1) _openDetail(_items[curIdx + 1]);
-      else if (dx > 0 && curIdx > 0) _openDetail(_items[curIdx - 1]);
-    }, { passive: true });
-  }
 
   const _openInEditor = () => {
     try {
@@ -1914,7 +1881,6 @@ function _openDetail(img) {
     _tagInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') { e.preventDefault(); _addTags(); }
     });
-    // Tap-away on mobile still adds whatever's typed.
     _tagInput.addEventListener('blur', () => { if (_tagInput.value.trim()) _addTags(); });
   }
 
@@ -2232,12 +2198,6 @@ export function openGallery() {
     _fetchLibrary(true);
   });
 
-  // Infinite scroll: auto-load the next page when the Load-more button nears the
-  // bottom of the gallery's scroll area. The button stays as a manual fallback.
-  // Infinite scroll. A capture-phase scroll listener on document catches scroll
-  // from WHICHEVER element actually scrolls (desktop modal-body or the mobile
-  // scroll wrapper — IntersectionObserver's root was unreliable across the two).
-  // We just test the Load-more button against the viewport bottom.
   let _loadingMore = false;
   let _scrollTick = false;
   const _maybeAutoLoad = () => {
@@ -2490,53 +2450,6 @@ export function openGallery() {
     if (dot) { dot.classList.toggle('selected'); _updateBulkCount(); }
   });
 
-  // Mobile: long-press on a thumbnail enters select mode and marks that
-  // thumbnail as the first selection. Cancelled by movement (so vertical
-  // scrolling still works) or by lifting before the timer fires.
-  if ('ontouchstart' in window) {
-    const gridEl = document.getElementById('gallery-grid');
-    let lpTimer = null;
-    let lpCard = null;
-    let lpStartX = 0, lpStartY = 0;
-    let lpFired = false;
-    const LONG_PRESS_MS = 380;
-    const MOVE_CANCEL_PX = 10;
-    const cancel = () => { clearTimeout(lpTimer); lpTimer = null; lpCard = null; };
-    gridEl.addEventListener('touchstart', (e) => {
-      const card = e.target.closest('.gallery-card');
-      if (!card) return;
-      const t = e.touches[0];
-      lpCard = card;
-      lpStartX = t.clientX; lpStartY = t.clientY;
-      lpFired = false;
-      lpTimer = setTimeout(() => {
-        if (!lpCard) return;
-        lpFired = true;
-        try { if (navigator.vibrate) navigator.vibrate(15); } catch {}
-        if (!_selectMode) _setSelectMode(true);
-        const dot = lpCard.querySelector('.gallery-select-dot');
-        if (dot && !dot.classList.contains('selected')) {
-          dot.classList.add('selected');
-          _updateBulkCount();
-        }
-      }, LONG_PRESS_MS);
-    }, { passive: true });
-    gridEl.addEventListener('touchmove', (e) => {
-      if (!lpCard) return;
-      const t = e.touches[0];
-      if (Math.abs(t.clientX - lpStartX) > MOVE_CANCEL_PX
-        || Math.abs(t.clientY - lpStartY) > MOVE_CANCEL_PX) cancel();
-    }, { passive: true });
-    gridEl.addEventListener('touchend', (e) => {
-      if (lpFired) {
-        // Swallow the synthesized click that follows the long-press so the
-        // tap doesn't immediately toggle the same dot back off.
-        e.preventDefault();
-      }
-      cancel();
-    });
-    gridEl.addEventListener('touchcancel', cancel);
-  }
 
   // Drag-and-drop import
   const grid = document.getElementById('gallery-grid');
@@ -2587,8 +2500,6 @@ export function openGallery() {
     dropdown.className = 'dropdown gallery-bulk-menu';
     const rect = anchor.getBoundingClientRect();
     const left = Math.min(rect.left, window.innerWidth - 200);
-    // Inline the standard dropdown look so it renders correctly even where the
-    // `.dropdown` rule is scoped out (e.g. hover-only media queries on mobile).
     dropdown.style.cssText = `position:fixed;display:block;z-index:${topPortalZ()};top:${rect.bottom + 6}px;left:${Math.max(8, left)}px;right:auto;min-width:180px;background:var(--panel,var(--bg));border:1px solid var(--border);border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,0.3);padding:6px;font-size:11px;`;
     const _favIco = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M12 21s-6.7-4.35-9.33-8.04C.9 10.3 1.4 6.9 4.1 5.6c1.9-.9 4 .03 5 1.7 1-1.67 3.1-2.6 5-1.7 2.7 1.3 3.2 4.7 1.43 7.36C18.7 16.65 12 21 12 21z"/></svg>';
     const _tagIco = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.59 13.41 13.42 20.58a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>';
@@ -2741,7 +2652,6 @@ export function openGallery() {
   }
 
   modal.addEventListener('click', (e) => {
-    if (uiModule.isTouchInsideModal()) return;
     if (e.target === modal) closeGallery();
   });
 

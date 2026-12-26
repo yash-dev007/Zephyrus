@@ -5,15 +5,7 @@
   <title>Zephyrus</title>
   <link rel="preload" href="/static/fonts/Bubbledot.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="icon" type="image/png" sizes="32x32" href="/static/icons/favicon-32x32.png">
-  <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
-  <link rel="manifest" href="/static/manifest.json">
   <meta name="theme-color" content="#000000">
-  <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <!-- Disable iOS / Android auto-linkifying of numbers (phone/date/address)
-       in email bodies — was wrapping random digits in <a href="tel:..."> with
-       browser-default styling that didn't match the Zephyrus theme. -->
-  <meta name="format-detection" content="telephone=no, date=no, address=no, email=no">
   <script nonce="{{CSP_NONCE}}">
   window._zephyrusLoadTime = Date.now();
   (function(){
@@ -55,6 +47,7 @@
     } catch(e){}
   })();
   </script>
+  <script defer src="/static/js/focusMode.js"></script>
   <script defer src="/static/lib/highlight.min.js"></script>
   <!-- Inter font — self-hosted, no Google dependencies -->
   <style>
@@ -89,7 +82,7 @@
   <link rel="modulepreload" href="/static/js/ui.js?v=20261127shell3">
   <link rel="modulepreload" href="/static/js/sessions.js">
   <link rel="modulepreload" href="/static/js/markdown.js">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content, viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 </head>
 <body>
   <!-- Loading overlay — hides all flashing until app is ready -->
@@ -117,7 +110,7 @@
   <style>
     #boot-chip svg { display:block; width:100%; height:auto; }
     #boot-chip .t-bg { stroke:var(--border,#373737); stroke-width:1.8; fill:none; }
-    #boot-chip .t-flow { stroke:var(--fg,#d2d2d2); color:var(--fg,#d2d2d2); stroke-width:1.8; fill:none; stroke-dasharray:40 400; stroke-dashoffset:438; filter:drop-shadow(0 0 6px currentColor); animation:boot-chip-flow 3s cubic-bezier(0.5,0,0.9,1) infinite; }
+    #boot-chip .t-flow { stroke:var(--fg,#d2d2d2); color:var(--fg,#d2d2d2); stroke-width:1.8; fill:none; stroke-dasharray:40 400; stroke-dashoffset:438; animation:boot-chip-flow 3s cubic-bezier(0.5,0,0.9,1) infinite; }
     #boot-chip circle { fill:var(--fg-muted,#a3a3a3); }
     @keyframes boot-chip-flow { to { stroke-dashoffset:0; } }
     @media (prefers-reduced-motion: reduce) { #boot-chip .t-flow { animation:none; stroke-dashoffset:0; } }
@@ -202,10 +195,8 @@
               <select id="new-memory-category" class="memory-edit-cat-select" aria-label="Memory category"></select>
             </div>
           </div>
-          <div class="admin-card">
-            <div style="display:flex;align-items:baseline;gap:8px;margin-bottom:2px;">
-              <h2 style="margin:0;padding:0;line-height:1;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:6px;color:var(--accent, var(--red));"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>Add Skill</h2>
-            </div>
+          <details class="admin-card tool-options" id="skill-entry">
+            <summary>Add or import a skill</summary>
             <form id="skill-create">
               <p>Save instructions for a task you repeat. Review your draft before publishing it for chat.</p>
               <label>Skill name
@@ -231,7 +222,7 @@
               </div>
               <div id="skill-import-status" role="status" aria-live="polite"></div>
             </details>
-          </div>
+          </details>
         </div>
         <!-- ── Skills tab ── -->
         <div class="memory-tab-panel hidden" data-memory-panel="skills">
@@ -327,10 +318,16 @@
 
   <!-- Theme Popup (floating panel) -->
 
-  <div id="mobile-backdrop"></div>
-  <button id="mobile-menu-btn" aria-label="Toggle sidebar"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="15" y2="17"/></svg></button>
 
-  <button class="hamburger-btn" id="hamburger-btn" title="Toggle sidebar" aria-label="Zephyrus — toggle sidebar"><img src="/static/icons/Zephyrus-Mark.png" width="125" height="138" alt=""></button>
+  <svg width="0" height="0" aria-hidden="true" style="position:absolute">
+    <symbol id="sidebar-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.3">
+      <rect x="1" y="1" width="18" height="18" rx="2.8"/>
+      <path d="M7 1v18"/>
+    </symbol>
+  </svg>
+  <button type="button" class="hamburger-btn" id="hamburger-btn" title="Open sidebar" aria-label="Open sidebar" aria-controls="sidebar">
+    <svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true"><use href="#sidebar-icon"/></svg>
+  </button>
   <!-- new session button removed — use + in send button instead -->
   <div class="icon-rail" id="icon-rail">
     <div class="rail-resize-handle" id="rail-resize-handle"></div>
@@ -362,7 +359,7 @@
     <div class="sidebar-resize-handle" id="sidebar-resize-handle"></div>
     <div class="sidebar-header">
       <div class="sidebar-brand" id="sidebar-brand-btn"><img class="sidebar-logo" src="/static/icons/Zephyrus-Mark.png" width="125" height="138" alt=""><span class="brand-word">Zephyrus</span></div>
-      <button class="sidebar-hamburger sidebar-collapse-btn" id="sidebar-toggle-btn" title="Collapse sidebar" aria-label="Collapse sidebar"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="m16 15-3-3 3-3"/></svg></button>
+      <button class="sidebar-hamburger sidebar-collapse-btn" id="sidebar-toggle-btn" title="Collapse sidebar" aria-label="Collapse sidebar"><svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true"><use href="#sidebar-icon"/></svg></button>
     </div>
     <div class="sidebar-inner">
       <button type="button" class="list-item" id="sidebar-new-chat-btn" title="New chat">
@@ -590,8 +587,8 @@
          so the page always exposes a single level-1 heading. -->
     <h1 class="a11y-visually-hidden">Zephyrus</h1>
     <header class="app-topbar chat-top-bar" id="app-topbar">
-      <button type="button" class="topbar-menu" id="topbar-menu-btn" aria-label="Open sidebar">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="m14 9 3 3-3 3"/></svg>
+      <button type="button" class="topbar-menu" id="topbar-menu-btn" aria-label="Open sidebar" aria-controls="sidebar">
+        <svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true"><use href="#sidebar-icon"/></svg>
       </button>
       <div class="crumb">
         <button type="button" class="crumb-project" id="topbar-project-btn" title="Choose a project folder">
@@ -599,7 +596,7 @@
           <span id="topbar-project-name">No project</span>
         </button>
       </div>
-      <div class="topbar-pill" id="topbar-session-pill"><span class="pill-dot" aria-hidden="true"></span><button type="button" class="pill-title" id="current-meta">Zephyrus Chat</button><span id="current-meta-count" class="chat-meta-count pill-meta" aria-hidden="true"></span><span id="session-cost-display" class="session-cost-display pill-cost" style="display:none;"></span><span class="export-dropdown-wrap" id="export-dropdown-wrap"><button type="button" class="export-dl-btn" id="export-dl-btn" title="More"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></button><div class="export-dropdown-menu" id="export-dropdown-menu"><div class="export-dropdown-item" id="export-rename-btn"><span class="dropdown-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/></svg></span><span>Rename</span></div><div class="export-dropdown-item" id="export-copy-btn"><span class="dropdown-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg></span><span>Copy Chat</span></div><div class="export-dropdown-item" id="export-pdf-btn"><span class="dropdown-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M9 15v-2h2a1.5 1.5 0 0 1 0 3H9Z"/></svg></span><span>PDF</span></div><div class="export-dropdown-item" id="export-doc-btn"><span class="dropdown-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/></svg></span><span>Save to Documents</span></div></div></span></div>
+      <div class="topbar-pill" id="topbar-session-pill"><span class="pill-dot" aria-hidden="true"></span><button type="button" class="pill-title" id="current-meta">Zephyrus Chat</button><span id="current-meta-count" class="chat-meta-count pill-meta" aria-hidden="true"></span><span id="session-cost-display" class="session-cost-display pill-cost" style="display:none;"></span><span class="export-dropdown-wrap" id="export-dropdown-wrap"><button type="button" class="export-dl-btn" id="export-dl-btn" title="Chat actions and export" aria-label="Chat actions and export"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></button><div class="export-dropdown-menu" id="export-dropdown-menu"><div class="export-dropdown-item" id="export-rename-btn"><span class="dropdown-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/></svg></span><span>Rename</span></div><div class="export-dropdown-item" id="export-copy-btn"><span class="dropdown-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg></span><span>Copy Chat</span></div><div class="export-dropdown-item" id="export-pdf-btn"><span class="dropdown-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M9 15v-2h2a1.5 1.5 0 0 1 0 3H9Z"/></svg></span><span>PDF</span></div><div class="export-dropdown-item" id="export-doc-btn"><span class="dropdown-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/></svg></span><span>Save to Documents</span></div></div></span></div>
       <div class="topbar-right">
         <span role="img" aria-label="Incognito chat" class="incognito-indicator" id="incognito-indicator" title="Incognito chat. Start a new chat to change this setting." style="display:none;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/></svg></span>
         <button type="button" class="incognito-btn" id="incognito-btn" aria-pressed="false" aria-label="Incognito" title="Enable Incognito — no memory, no history saved">
@@ -615,7 +612,7 @@
           <span class="ready-dot" id="topbar-ready-dot" aria-hidden="true"></span>
           <span class="ready" id="topbar-status-label">Ready</span>
         </span>
-        <button type="button" class="activity" id="topbar-activity-btn" title="Open tasks and activity">
+        <button type="button" class="activity" id="topbar-activity-btn" title="Session activity" aria-controls="activity-panel" aria-expanded="false">
           Activity
           <span class="activity-badge" id="topbar-activity-count" style="display:none;">0</span>
         </button>
@@ -629,27 +626,19 @@
         <p>Explore a codebase, work through a bug, or ship a change. Keep the work and its results in one conversation.</p>
         <div class="workbench-start"><button type="button" id="workbench-choose-folder">Choose project folder</button><span>Give the agent a place to work</span></div>
       </section>
-      <div class="welcome-sub" id="welcome-sub">Welcome, <span class="setup-trigger-link" style="color:var(--accent,var(--red));font-weight:600;cursor:pointer;text-decoration:underline;" title="Click to launch setup">type /setup</span> to get started.</div>
+      <div class="welcome-sub" id="welcome-sub"><button type="button" class="setup-trigger-link">Set up a model</button> <span>or type /setup</span></div>
       <div class="welcome-tip" id="welcome-tip"></div>
       <div id="welcome-setup" style="display:none"></div>
     </div>
     <script nonce="{{CSP_NONCE}}">
     (function(){
-      var mobile = window.matchMedia('(max-width: 768px)').matches;
-      var desktop = [
+      var tips = [
         'Tip: Press Ctrl+K to search across all your conversations.',
         'Tip: Press Ctrl+B to quickly toggle the sidebar.',
         'Tip: Shift-click the sidebar toggle to swap it to the other side.',
         'Tip: Drag and drop files onto the chat to attach them.',
         'Tip: Right-click a session for rename, delete, and memory options.',
       ];
-      var phone = [
-        'Tip: Long-press a session for rename, delete, and memory options.',
-        'Tip: Tap the eye icon for Incognito — no history saved.',
-        'Tip: Switch to Agent mode for web search and code execution.',
-        'Tip: Attach images or files using the + button next to the input.',
-      ];
-      var tips = mobile ? phone : desktop;
       var el = document.getElementById('welcome-tip');
       if (el) {
         el.textContent = 'Type /setup, then choose Local models or API.';
@@ -690,6 +679,7 @@
                 </button>
               </div>
               <button type="button" class="model-picker-action-btn primary" id="model-picker-add-models-btn" title="Add model endpoints" aria-label="Add model endpoints">
+                <span>Connect model</span>
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
               </button>
             </div>
@@ -835,21 +825,23 @@
               <textarea id="inject-prefix" rows="2" placeholder="Added before your message" style="margin-bottom:8px"></textarea>
               <label for="inject-suffix">Suffix</label>
               <textarea id="inject-suffix" rows="2" placeholder="Added after your message" style="margin-bottom:12px"></textarea>
-              <div class="preset-slider-row">
-                <label>Temperature <span class="preset-hint-icon" title="Controls randomness. Lower values give focused, deterministic answers (good for code). Higher values give more creative, varied responses.">?</span></label>
-                <span class="preset-slider-value" id="temp-value">1.0</span>
-              </div>
-              <input type="range" class="preset-range" id="custom-temperature" min="0" max="2" step="0.1" value="1.0">
-              <div class="preset-temp-hints">
-                <span>Precise / Code</span>
-                <span>Balanced</span>
-                <span>Creative</span>
-              </div>
-              <div class="preset-slider-row">
-                <label>Max Tokens <span class="preset-hint-icon" title="Maximum length of the AI response. 'No limit' lets the model decide when to stop.">?</span></label>
-                <span class="preset-slider-value" id="tokens-value">No limit</span>
-              </div>
-              <input type="range" class="preset-range" id="custom-max-tokens" min="256" max="8448" step="256" value="8448">
+              <details class="tool-options"><summary>Temperature and token limit</summary>
+                <div class="preset-slider-row">
+                  <label>Temperature <span class="preset-hint-icon" title="Controls randomness. Lower values give focused, deterministic answers (good for code). Higher values give more creative, varied responses.">?</span></label>
+                  <span class="preset-slider-value" id="temp-value">1.0</span>
+                </div>
+                <input type="range" class="preset-range" id="custom-temperature" min="0" max="2" step="0.1" value="1.0">
+                <div class="preset-temp-hints">
+                  <span>Precise / Code</span>
+                  <span>Balanced</span>
+                  <span>Creative</span>
+                </div>
+                <div class="preset-slider-row">
+                  <label>Max Tokens <span class="preset-hint-icon" title="Maximum length of the AI response. 'No limit' lets the model decide when to stop.">?</span></label>
+                  <span class="preset-slider-value" id="tokens-value">No limit</span>
+                </div>
+                <input type="range" class="preset-range" id="custom-max-tokens" min="256" max="8448" step="256" value="8448">
+              </details>
             </div>
             <!-- Prompt (character/persona) tab -->
             <div class="preset-chartab" data-chartab-panel="character" style="display:none">
@@ -1025,13 +1017,12 @@
                 <span class="adm-model-logo" id="set-defaultModelSelect-logo" style="display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;flex-shrink:0;opacity:0.9;color:var(--fg);"></span>
                 <select id="set-defaultModelSelect" class="settings-select"></select>
               </div>
-              <div class="settings-row" style="align-items:flex-start;">
-                <label class="settings-label" style="margin-top:6px;">Fallbacks</label>
+              <details class="tool-options"><summary>Fallbacks</summary>
                 <div style="flex:1;display:flex;flex-direction:column;gap:6px;">
                   <div id="set-defaultFallbacks" class="settings-fallbacks"></div>
                   <button type="button" class="settings-fallback-add" id="set-defaultAddFallback" title="Add a model to try if the one above fails">+ Add fallback</button>
                 </div>
-              </div>
+              </details>
               <div id="set-defaultChatMsg" style="font-size:11px;color:color-mix(in srgb, var(--fg) 45%, transparent);"></div>
             </div>
           </div>
@@ -1049,13 +1040,12 @@
                 <span class="adm-model-logo" id="set-utilityModelSelect-logo" style="display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;flex-shrink:0;opacity:0.9;color:var(--fg);"></span>
                 <select id="set-utilityModelSelect" class="settings-select"><option value="">—</option></select>
               </div>
-              <div class="settings-row" style="align-items:flex-start;">
-                <label class="settings-label" style="margin-top:6px;">Fallbacks</label>
+              <details class="tool-options"><summary>Fallbacks</summary>
                 <div style="flex:1;display:flex;flex-direction:column;gap:6px;">
                   <div id="set-utilityFallbacks" class="settings-fallbacks"></div>
                   <button type="button" class="settings-fallback-add" id="set-utilityAddFallback" title="Add a model to try if the utility model fails">+ Add fallback</button>
                 </div>
-              </div>
+              </details>
               <div id="set-utilityChatMsg" style="font-size:11px;color:color-mix(in srgb, var(--fg) 45%, transparent);"></div>
             </div>
           </div>
@@ -1068,13 +1058,12 @@
                 <span class="adm-model-logo" id="set-vlModelSelect-logo" style="display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;flex-shrink:0;opacity:0.9;color:var(--fg);"></span>
                 <select id="set-vlModelSelect" class="settings-select"><option value="">Auto-detect</option></select>
               </div>
-              <div class="settings-row" style="align-items:flex-start;">
-                <label class="settings-label" style="margin-top:6px;">Fallbacks</label>
+              <details class="tool-options"><summary>Fallbacks</summary>
                 <div style="flex:1;display:flex;flex-direction:column;gap:6px;">
                   <div id="set-visionFallbacks" class="settings-fallbacks"></div>
                   <button type="button" class="settings-fallback-add" id="set-visionAddFallback" title="Add a vision model to try if the one above fails">+ Add fallback</button>
                 </div>
-              </div>
+              </details>
               <div id="set-visionSettingsMsg" style="font-size:11px;color:color-mix(in srgb, var(--fg) 45%, transparent);"></div>
             </div>
           </div>
@@ -1186,13 +1175,12 @@
                 <label class="settings-label">CX ID</label>
                 <input id="set-searchCx" type="text" placeholder="Google PSE engine ID" class="settings-select">
               </div>
-              <div class="settings-row" style="align-items:flex-start;">
-                <label class="settings-label" style="margin-top:6px;" title="Providers tried in order when the primary fails or hits a rate limit">Fallbacks</label>
+              <details class="tool-options"><summary title="Providers tried in order when the primary fails or hits a rate limit">Fallbacks</summary>
                 <div style="flex:1;display:flex;flex-direction:column;gap:6px;">
                   <div class="settings-fallbacks" id="set-searchFallbackChain"></div>
                   <button type="button" class="settings-fallback-add" id="set-searchAddFallback" title="Add a search provider to try if the primary fails">+ Add fallback</button>
                 </div>
-              </div>
+              </details>
               <div id="set-searchHint" class="admin-toggle-sub"></div>
               <div id="set-searchMsg" style="font-size:11px;"></div>
             </div>
@@ -1215,28 +1203,30 @@
                   <option value="serper" data-search-logo="serper">Serper</option>
                 </select>
               </div>
-              <div class="settings-row">
-                <label class="settings-label">Max Tokens</label>
-                <input id="set-researchMaxTokens" type="text" inputmode="numeric" placeholder="8192 (default)" class="settings-select">
-              </div>
-              <div class="settings-row">
-                <label class="settings-label">Extract Timeout</label>
-                <div style="position:relative;flex:1;min-width:0;">
-                  <input id="set-researchExtractTimeout" type="text" inputmode="numeric" placeholder="90 sec" class="settings-select" style="width:100%;padding-right:30px;">
-                  <span title="How long the researcher waits for a single URL to fetch and extract before giving up on it. Slow sites get skipped. Default 90 seconds." style="position:absolute;right:8px;top:50%;transform:translateY(-50%);width:16px;height:16px;border-radius:50%;border:1px solid var(--border);display:inline-flex;align-items:center;justify-content:center;font-size:10px;font-weight:600;opacity:0.55;cursor:help;user-select:none;">?</span>
+              <details class="tool-options"><summary>Research limits and timeouts</summary>
+                <div class="settings-row">
+                  <label class="settings-label">Max Tokens</label>
+                  <input id="set-researchMaxTokens" type="text" inputmode="numeric" placeholder="8192 (default)" class="settings-select">
                 </div>
-              </div>
-              <div class="settings-row">
-                <label class="settings-label">Extract Parallel</label>
-                <div style="position:relative;flex:1;min-width:0;">
-                  <input id="set-researchExtractConcurrency" type="text" inputmode="numeric" placeholder="3" class="settings-select" style="width:100%;padding-right:30px;">
-                  <span title="How many URLs the researcher fetches and extracts in parallel. Higher is faster but uses more memory/CPU. Default 3." style="position:absolute;right:8px;top:50%;transform:translateY(-50%);width:16px;height:16px;border-radius:50%;border:1px solid var(--border);display:inline-flex;align-items:center;justify-content:center;font-size:10px;font-weight:600;opacity:0.55;cursor:help;user-select:none;">?</span>
+                <div class="settings-row">
+                  <label class="settings-label">Extract Timeout</label>
+                  <div style="position:relative;flex:1;min-width:0;">
+                    <input id="set-researchExtractTimeout" type="text" inputmode="numeric" placeholder="90 sec" class="settings-select" style="width:100%;padding-right:30px;">
+                    <span title="How long the researcher waits for a single URL to fetch and extract before giving up on it. Slow sites get skipped. Default 90 seconds." style="position:absolute;right:8px;top:50%;transform:translateY(-50%);width:16px;height:16px;border-radius:50%;border:1px solid var(--border);display:inline-flex;align-items:center;justify-content:center;font-size:10px;font-weight:600;opacity:0.55;cursor:help;user-select:none;">?</span>
+                  </div>
                 </div>
-              </div>
-              <div class="settings-row">
-                <label class="settings-label">Timeout</label>
-                <input id="set-researchRunTimeout" type="text" inputmode="numeric" placeholder="1800 sec (0 = no limit)" class="settings-select">
-              </div>
+                <div class="settings-row">
+                  <label class="settings-label">Extract Parallel</label>
+                  <div style="position:relative;flex:1;min-width:0;">
+                    <input id="set-researchExtractConcurrency" type="text" inputmode="numeric" placeholder="3" class="settings-select" style="width:100%;padding-right:30px;">
+                    <span title="How many URLs the researcher fetches and extracts in parallel. Higher is faster but uses more memory/CPU. Default 3." style="position:absolute;right:8px;top:50%;transform:translateY(-50%);width:16px;height:16px;border-radius:50%;border:1px solid var(--border);display:inline-flex;align-items:center;justify-content:center;font-size:10px;font-weight:600;opacity:0.55;cursor:help;user-select:none;">?</span>
+                  </div>
+                </div>
+                <div class="settings-row">
+                  <label class="settings-label">Timeout</label>
+                  <input id="set-researchRunTimeout" type="text" inputmode="numeric" placeholder="1800 sec (0 = no limit)" class="settings-select">
+                </div>
+              </details>
             </div>
           </div>
         </div>
@@ -1501,16 +1491,11 @@
                 <select id="set-reminder-channel" class="settings-select">
                   <option value="browser">Browser notification (default)</option>
                   
-                  <option value="ntfy" id="set-reminder-channel-ntfy-opt">ntfy</option>
                   <option value="webhook" id="set-reminder-channel-webhook-opt">Webhook</option>
                 </select>
               </div>
               
               
-              <div id="set-reminder-ntfy-topic-row" class="settings-row" style="display:none">
-                <label class="settings-label">ntfy topic</label>
-                <input id="set-reminder-ntfy-topic" class="settings-select" type="text" placeholder="reminders" />
-              </div>
               <div id="set-reminder-webhook-intg-row" class="settings-row" style="display:none">
                 <label class="settings-label">Integration</label>
                 <select id="set-reminder-webhook-intg" class="settings-select"></select>
@@ -1520,12 +1505,12 @@
                 <textarea id="set-reminder-webhook-template" class="settings-select" rows="3" style="font-family:inherit;resize:vertical;flex:1" placeholder='{"content": "{{title}}: {{message}}"}'></textarea>
               </div>
               <div id="set-reminder-channel-hint" style="font-size:11px;opacity:0.6;"></div>
-              <div style="font-size:11px;opacity:0.6;margin-top:4px;">Configure ntfy servers and webhooks in <a href="#" id="set-reminders-open-integrations" style="color:var(--accent, var(--red));text-decoration:none;font-weight:600;">Integrations</a>.</div>
+              <div style="font-size:11px;opacity:0.6;margin-top:4px;">Configure webhooks in <a href="#" id="set-reminders-open-integrations" style="color:var(--accent, var(--red));text-decoration:none;font-weight:600;">Integrations</a>.</div>
             </div>
           </div>
           <div class="admin-card">
             <h2 style="display:flex;align-items:center;gap:6px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right:1px;opacity:0.6;flex-shrink:0"><path d="M12 0L14.59 8.41L23 12L14.59 15.59L12 24L9.41 15.59L1 12L9.41 8.41Z"/></svg>AI Synthesis<span style="flex:1"></span><label class="admin-switch" title="Use the utility model to write reminder messages"><input type="checkbox" id="set-reminder-llm-toggle"><span class="admin-slider"></span></label></h2>
-            <div class="admin-toggle-sub" style="margin-bottom:8px">When on, the utility model writes a short, warm one-line reminder for browser, ntfy, and webhook reminders instead of just the raw note content.</div>
+            <div class="admin-toggle-sub" style="margin-bottom:8px">When on, the utility model writes a short, warm one-line reminder for browser and webhook reminders instead of just the raw note content.</div>
             <div class="settings-col">
               <div class="settings-row">
                 <label class="settings-label" title="Optional — write the reminder in the voice of a saved character">Persona</label>

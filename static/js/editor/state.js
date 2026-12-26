@@ -101,11 +101,6 @@ export const state = {
   // original, not the in-progress stamp ring.
   cloneSourceSnapshot: null,
   cloneSourceLayerId: null,
-  // Mobile: double-tap detection for "set source" since Alt-click
-  // isn't an option without a keyboard.
-  cloneLastTapTime: 0,
-  cloneLastTapX: 0,
-  cloneLastTapY: 0,
 
   // ── Inpaint + mask ──
   // Active mask canvas + its 2D context. Re-pointed to the active

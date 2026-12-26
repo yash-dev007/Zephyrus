@@ -951,10 +951,6 @@ export function _showDiagnosis(panel, diagnosis, sourceText) {
   copyBtn.addEventListener('click', async (e) => {
     e.stopPropagation();
     const bundle = _diagnosisCopyBundle(task, diagnosis, sourceText, suggestionText);
-    // Use the shared helper which falls back to execCommand('copy') on
-    // non-HTTPS origins (Tailscale IPs, LAN IPs, etc.) — navigator.clipboard
-    // is silently a no-op on those, which is why the button appeared dead
-    // for users on http://100.113.161.2:7011 over Tailscale/mobile.
     const ok = await _copyText(bundle);
     if (ok) {
       copyBtn.classList.add('copied');

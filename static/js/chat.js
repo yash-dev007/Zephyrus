@@ -1017,35 +1017,6 @@ import agentsModule from './agentsPanel.js';
       messageInput.value = '';
       messageInput.style.height = '';
       messageInput.dispatchEvent(new Event('input'));
-      // Mobile: dismiss the on-screen keyboard after sending. iOS in
-      // particular ignores a bare blur() in some cases (or some other
-      // listener refocuses straight after), so we temporarily mark the
-      // input readonly which forces the keyboard to retract, then blur,
-      // then drop the readonly attribute after the keyboard is gone so
-      // typing still works for the next message.
-      if (window.innerWidth <= 768) {
-        try {
-          messageInput.setAttribute('readonly', 'readonly');
-          messageInput.blur();
-          const _dropReadonly = () => { try { messageInput.removeAttribute('readonly'); } catch {} };
-          setTimeout(() => {
-            // If the blur stuck, the input is no longer the active element —
-            // safe to drop readonly now so the next message can be typed.
-            // If it did NOT stick (some mobile browsers keep the textarea
-            // focused after a programmatic blur), removing readonly here would
-            // re-summon the keyboard mid-stream — the "bounce up" that then
-            // lingers until the end-of-stream blur. In that case keep readonly
-            // on (keyboard stays down) and drop it the moment the user taps to
-            // type again, so typing still works without the bounce.
-            if (document.activeElement === messageInput) {
-              messageInput.addEventListener('pointerdown', _dropReadonly, { once: true });
-              messageInput.addEventListener('focus', _dropReadonly, { once: true });
-            } else {
-              _dropReadonly();
-            }
-          }, 120);
-        } catch {}
-      }
 
       let ids = [];
       try {
@@ -2091,7 +2062,7 @@ import agentsModule from './agentsPanel.js';
                   if (_liveHdr2) {
                     _liveHdr2.dataset.thinkingId = _thinkId2;
                     _liveHdr2.setAttribute('aria-controls', _thinkId2);
-                    _liveHdr2.setAttribute('aria-expanded', String(_liveThinkContent?.classList.contains('expanded') || false));
+                    _liveHdr2.setAttribute('aria-expanded', String(_liveThinkContent?.classList.contains('expanded')));
                   }
                   if (_liveThinkContent) _liveThinkContent.id = _thinkId2;
                   if (_liveThinkToggle) _liveThinkToggle.id = _thinkId2 + '-toggle';
@@ -3126,7 +3097,7 @@ import agentsModule from './agentsPanel.js';
         // Leave focus alone while the reader is navigating the transcript.
         if (messageInput) {
           messageInput.disabled = false;
-          if (window.innerWidth > 768 && document.activeElement === document.body && uiModule.getAutoScroll()) {
+          if (document.activeElement === document.body && uiModule.getAutoScroll()) {
             messageInput.focus({ preventScroll: true });
           }
         }
@@ -3830,18 +3801,10 @@ import agentsModule from './agentsPanel.js';
         btn.title = 'Edit';
         btn.classList.remove('active');
       } else {
-        // Enter edit mode. Firefox (especially on mobile) historically lacks
-        // contentEditable="plaintext-only" — setting it there leaves the block
-        // non-editable, so the tap "just gets a checkmark" with no way to type.
-        // Fall back to "true" when plaintext-only didn't take.
         try { codeEl.contentEditable = 'plaintext-only'; } catch (_) { /* unsupported value */ }
         if (codeEl.contentEditable !== 'plaintext-only') codeEl.contentEditable = 'true';
         codeEl.classList.add('editing');
         pre.classList.add('editing');
-        // preventScroll keeps the page from jumping to the codeblock when
-        // focusing the editable on mobile — the browser would otherwise
-        // scroll it into view above the keyboard, which reads as "auto-
-        // scroll triggered by clicking Edit".
         try { codeEl.focus({ preventScroll: true }); } catch (_) { codeEl.focus(); }
         // Swap icon to checkmark
         btn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
@@ -3850,8 +3813,6 @@ import agentsModule from './agentsPanel.js';
       }
     });
 
-    // Tapping a code block body (not its buttons) toggles the overlay
-    // copy/edit/run buttons, which otherwise cover the text on mobile.
     document.addEventListener('click', (e) => {
       if (e.target.closest('.copy-code, .edit-code, .run-code')) return;
       const pre = e.target.closest('pre');
@@ -3861,13 +3822,7 @@ import agentsModule from './agentsPanel.js';
       pre.classList.toggle('buttons-hidden');
     });
 
-    // Position copy/run buttons top or bottom based on viewport position
-    // — DESKTOP ONLY. On mobile this was constantly retriggering on tap
-    // (synthetic mouseenter) and made the buttons jump, so the user's
-    // finger landed on the moved target. Keep them pinned at the top on
-    // touch — no auto-repositioning.
     document.addEventListener('mouseenter', (e) => {
-      if (window.matchMedia('(max-width: 768px)').matches) return;
       const pre = e.target.closest ? e.target.closest('pre') : null;
       if (!pre || pre.dataset.btnPosComputed) return;
       const rect = pre.getBoundingClientRect();
@@ -3924,36 +3879,6 @@ import agentsModule from './agentsPanel.js';
       }, 2000); // 2 second grace period
     });
 
-    // On mobile, fade out welcome text when keyboard opens to prevent overlap
-    if (window.innerWidth <= 768) {
-      const msgInput = document.getElementById('message');
-      if (msgInput) {
-        msgInput.addEventListener('focus', () => {
-          const ws = document.getElementById('welcome-screen');
-          if (ws && !ws.classList.contains('hidden')) {
-            ws.classList.add('kb-hidden');
-          }
-        });
-        msgInput.addEventListener('blur', () => {
-          const ws = document.getElementById('welcome-screen');
-          if (ws && !ws.classList.contains('hidden')) {
-            // Delay re-show so tapping within chatbox doesn't flash
-            setTimeout(() => {
-              if (document.activeElement !== msgInput) {
-                ws.classList.remove('kb-hidden');
-              }
-            }, 200);
-          }
-        });
-      }
-      // Smooth viewport resize when keyboard opens/closes
-      if (window.visualViewport) {
-        window.visualViewport.addEventListener('resize', () => {
-          document.documentElement.style.setProperty('--vh', window.visualViewport.height + 'px');
-        });
-        document.documentElement.style.setProperty('--vh', window.visualViewport.height + 'px');
-      }
-    }
 
     // If the browser discarded and restored this tab, reload the current session
     // so the user sees the server-saved partial response instead of a blank page
@@ -4053,9 +3978,8 @@ import agentsModule from './agentsPanel.js';
 
     // Also submit on Enter (without shift)
     editor.addEventListener('keydown', (e) => {
-      const isMobile = window.innerWidth <= 768
 
-      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !isMobile) {
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
         e.preventDefault();
         saveBtn.click();
       }

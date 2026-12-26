@@ -29,7 +29,6 @@ _SENSITIVE_KEY_EXACT = (
     # to unauthenticated or non-admin callers via /api/auth/settings.
     "tool_path_extra_roots",
     "reminder_email_to",
-    "reminder_ntfy_topic",
     "search_url",
 )
 
@@ -46,7 +45,7 @@ def is_secret_key(name: str) -> bool:
     n = _canonical_key_name(name)
     if n in _SECRET_KEY_ALLOW:
         return False
-    if n in _SENSITIVE_KEY_EXACT:
+    if n in _SENSITIVE_KEY_EXACT or (n.startswith("reminder_") and n.endswith("_topic")):
         return True
     return any(n.endswith(p) or n == p.lstrip("_") for p in _SECRET_KEY_PATTERNS)
 

@@ -2,7 +2,7 @@
  * Build the editor's right-panel controls innerHTML.
  *
  * Returns the string — caller creates the wrapper element, attaches its
- * own touch / swipe-to-dismiss listeners, then sets innerHTML. Per-tool
+ * own listeners, then sets innerHTML. Per-tool
  * sections are all toggled `display:none` here; the tool-switch handler
  * in galleryEditor.js shows the section matching the active tool.
  *
@@ -191,9 +191,9 @@ export function controlsHTML({ color, brushSize, wandTolerance }) {
       </div>
     </div>
     <div class="ge-eraser-section" id="ge-clone-section" style="display:none;">
-      <div class="ge-section-title ge-section-title-with-help"><span>Clone</span><span class="ge-section-help" tabindex="0" role="img" aria-label="How clone works" title="Alt-click (desktop) or double-tap (mobile) somewhere on the canvas to set the sample source. Then drag elsewhere to clone those pixels onto the active layer. The source point moves with your brush so the offset stays constant. Size / Opacity / Flow / Softness come from the Brush panel.">?</span></div>
+      <div class="ge-section-title ge-section-title-with-help"><span>Clone</span><span class="ge-section-help" tabindex="0" role="img" aria-label="How clone works" title="Alt-click somewhere on the canvas to set the sample source. Then drag elsewhere to clone those pixels onto the active layer. The source point moves with your brush so the offset stays constant. Size / Opacity / Flow / Softness come from the Brush panel.">?</span></div>
       <p class="ge-section-hint" style="margin-top:0;">
-        <strong class="ge-clone-hint-desktop">Alt-click</strong><strong class="ge-clone-hint-mobile">Double-tap</strong> to set source · drag to paint
+        <strong class="ge-clone-hint-desktop">Alt-click</strong> to set source · drag to paint
       </p>
       <div class="ge-control-row ge-eraser-row">
         <span class="ge-eraser-preview" id="ge-clone-preview-opacity" aria-hidden="true"></span>

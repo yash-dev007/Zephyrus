@@ -2,7 +2,7 @@
  * ModalManager — unified open/minimize/close behavior for tool modals.
  *
  * Goals:
- *  - Tab-down (swipe) and the `_` button MINIMIZE: modal hidden, JS state preserved.
+ *  - The `_` button MINIMIZE: modal hidden, JS state preserved.
  *  - The ✕ button CLOSES: tears down via the registered closeFn.
  *  - Sidebar/rail click handler: closed → open, minimized → restore, open → minimize.
  *  - Rail icon shows a "minimized" badge when state is held.
@@ -148,32 +148,18 @@ function _ensureDock() {
 
 // Manual order users can rearrange via drag.
 let _dockOrder = [];
-// Per-chip free-floating position (mobile only). When set, the chip renders
-// at this absolute viewport position instead of inside the dock flex layout.
-const _chipPositions = new Map(); // modalId -> { left, top }
-// User-dragged position of the dock pad itself (both desktop and mobile).
+// User-dragged position of the dock pad itself.
 // Remembered across minimize→restore→minimize cycles so the dock reappears
 // where the user last parked it instead of snapping back to bottom-center.
 // null means "use the CSS default position".
 let _dockPos = null; // { left, top } | null
-// Snapshot of which ids had a rendered chip after the last _renderDock pass.
-// Lets us detect "a brand-new chip just arrived" so we can re-dock the
-// existing free-positioned chain to absorb the newcomer.
-const _renderedChipIds = new Set();
-
-// ── Persistence (mobile dock + free-chip positions) ──
-const _DOCK_STORAGE_KEY = 'zephyrus.mobileDockState.v1';
+const _DOCK_STORAGE_KEY = 'zephyrus.dockState.v1';
 let _dockStateLoaded = false;
 
 function _saveDockState() {
-  // The dock-pad position is remembered on every platform. The per-chip
-  // free-float positions are still a mobile-only gesture, so we only have
-  // entries to persist there on touch layouts — but writing the (empty)
-  // map on desktop is harmless.
   try {
     const state = {
       dockPos: _dockPos,
-      chips: Object.fromEntries(_chipPositions),
     };
     localStorage.setItem(_DOCK_STORAGE_KEY, JSON.stringify(state));
   } catch {}
@@ -186,16 +172,6 @@ function _loadDockState() {
     const raw = localStorage.getItem(_DOCK_STORAGE_KEY);
     if (!raw) return;
     const state = JSON.parse(raw);
-    if (state.chips && typeof state.chips === 'object') {
-      for (const [id, pos] of Object.entries(state.chips)) {
-        if (pos && typeof pos.left === 'number' && typeof pos.top === 'number') {
-          // Clamp to current viewport in case orientation/size changed
-          const left = Math.max(4, Math.min(window.innerWidth - 44, pos.left));
-          const top  = Math.max(4, Math.min(window.innerHeight - 44, pos.top));
-          _chipPositions.set(id, { left, top });
-        }
-      }
-    }
     // Dock position — accept the new {left,top} shape, and fall back to the
     // legacy dockLeft/dockTop strings written by older builds.
     let dp = state.dockPos;
@@ -225,39 +201,10 @@ function _applyDockPos(dock) {
   dock.style.transform = 'none';
 }
 
-// True when `chipRect` is close enough to the dock's current location that
-// dropping a free-dragged chip there should re-attach it to the chain.
-function _nearDock(chipRect, dock) {
-  const dr = dock.getBoundingClientRect();
-  // Dock may be empty (all chips detached) — fall back to its style position
-  // so the user can still aim at "where the chain lives".
-  let cx, cy;
-  if (dr.width > 0 && dr.height > 0) {
-    cx = dr.left + dr.width / 2;
-    cy = dr.top + dr.height / 2;
-  } else {
-    const fallbackLeft = parseFloat(dock.style.left) || (window.innerWidth / 2);
-    const fallbackTop  = parseFloat(dock.style.top)  || (window.innerHeight - 32);
-    cx = fallbackLeft;
-    cy = fallbackTop;
-  }
-  const chipCx = chipRect.left + chipRect.width / 2;
-  const chipCy = chipRect.top + chipRect.height / 2;
-  return Math.hypot(chipCx - cx, chipCy - cy) < REDOCK_RADIUS;
-}
-
 function _renderDock() {
   const dock = document.getElementById('minimized-dock');
   if (!dock) return;
-  const minimizedIds = [..._state.entries()].filter(([_, s]) => s.isMinimized).map(([id]) => id);
-  // On mobile we ALSO keep chips around for any modal that's been
-  // free-positioned on screen — even while it's open — so the chip acts as
-  // a persistent toggle (tap to minimize, tap again to restore).
-  const isMobile = window.innerWidth <= 768;
-  const persistentIds = isMobile
-    ? [..._state.entries()].filter(([id, _]) => _chipPositions.has(id)).map(([id]) => id)
-    : [];
-  const allIds = Array.from(new Set([...minimizedIds, ...persistentIds]));
+  const allIds = [..._state.entries()].filter(([_, s]) => s.isMinimized).map(([id]) => id);
   // Keep _dockOrder for every modal still alive in _state — even when it's
   // currently restored (not in allIds). That way re-minimizing a chip lands
   // back in its original slot instead of being pushed to the right edge.
@@ -271,9 +218,6 @@ function _renderDock() {
   // Capture any custom data-* attributes (e.g. data-tab-num) BEFORE we
   // remove old chips, so they can be restored on the rebuilt chips.
   // Without this, external systems that stamp attributes on chips
-  // (like a slot-number badge) see the attribute wiped on every re-render —
-  // most visibly after a chain drag, when chips are
-  // at body level and get swept by the next render.
   const oldData = new Map();
   document.querySelectorAll('.minimized-dock-chip').forEach(c => {
     const id = c.dataset.modalId;
@@ -287,28 +231,11 @@ function _renderDock() {
     if (Object.keys(data).length) oldData.set(id, data);
   });
 
-  // Sweep any free-positioned chips currently on <body> first — they'll be
-  // recreated below if still alive, but if _dockOrder ended up empty (e.g.
-  // the chain close-all just finished) we need to clear them here too.
-  // Previously this sweep only ran in the non-empty branch, leaving the
-  // last-rendered chip orphaned on body after the final close.
-  document.querySelectorAll('body > .minimized-dock-chip').forEach(c => c.remove());
-
   // _dockOrder keeps every alive modal's slot (so order is stable across
   // restore→minimize cycles), but we only render chips for ids currently
   // in allIds (minimized or persistent).
   const renderIds = _dockOrder.filter(id => allIds.includes(id));
 
-  // If a brand-new chip is joining and the existing chips are already
-  // free-positioned at body level (e.g. previously chain-dropped), the
-  // new chip would land in the dock by itself — visually unlinking the
-  // group. Collapse everyone back into the dock so the chain stays
-  // together as a single group at the new size.
-  const newIds = renderIds.filter(id => !_renderedChipIds.has(id));
-  if (newIds.length && _chipPositions.size) {
-    _chipPositions.clear();
-    _saveDockState();
-  }
   if (!renderIds.length) {
     dock.innerHTML = '';
     // Scrub ALL drag/animation inline styles, then re-apply display:none so
@@ -362,35 +289,10 @@ function _renderDock() {
         close(id);
         return;
       }
-      // Tap toggles: if the modal is currently minimized, restore it. If
-      // it's already open (chip is being kept around because it was free-
-      // positioned on mobile), minimize it.
-      const s = _state.get(id);
-      if (s && !s.isMinimized) {
-        minimize(id);
-      } else {
-        restore(id);
-      }
+      restore(id);
     });
     _wireChipDrag(chip, dock);
-    // Visually mark whether the modal is currently open (chip-active) so
-    // the user can see at a glance which floating chip belongs to the
-    // visible modal.
-    const st = _state.get(id);
-    if (st && !st.isMinimized) chip.classList.add('chip-active');
-    // Free-positioned chips on mobile live OUTSIDE the dock so the dock's
-    // transform: translateX(-50%) doesn't shift their `position: fixed`
-    // coords. Dock-resident chips render as normal flex children.
-    const pos = _chipPositions.get(id);
-    if (pos && window.innerWidth <= 768) {
-      chip.style.setProperty('position', 'fixed', 'important');
-      chip.style.setProperty('left', `${pos.left}px`, 'important');
-      chip.style.setProperty('top', `${pos.top}px`, 'important');
-      chip.style.setProperty('z-index', '10020', 'important');
-      document.body.appendChild(chip);
-    } else {
-      dock.appendChild(chip);
-    }
+    dock.appendChild(chip);
   }
 
   // FLIP: animate from old → new positions
@@ -410,324 +312,25 @@ function _renderDock() {
     }
   });
 
-  // Snapshot which ids are rendered now so the next render can tell when
-  // a brand-new chip is joining.
-  _renderedChipIds.clear();
-  for (const id of renderIds) _renderedChipIds.add(id);
-}
-
-// Lazy-build the magnetic close target. Horizontally centered; its vertical
-// edge is set per-drag in _positionTrashZoneOpposite so the X always lands
-// on the side opposite the chip the user is dragging.
-function _ensureTrashZone() {
-  let z = document.getElementById('dock-trash-zone');
-  if (z) return z;
-  z = document.createElement('div');
-  z.id = 'dock-trash-zone';
-  z.innerHTML =
-    '<span class="whirlpool"></span>' +
-    '<svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
-  document.body.appendChild(z);
-  return z;
-}
-
-// Trigger the burst animation on the trash zone, then clean up the class so
-// the next drag-in shows the normal spinning ring rather than a stuck burst.
-function _trashBurst() {
-  const z = document.getElementById('dock-trash-zone');
-  if (!z) return;
-  z.classList.add('dropping');
-  setTimeout(() => { z.classList.remove('dropping'); }, 360);
-}
-
-// Place the X on the opposite vertical half from the chip so the user always
-// has somewhere to drag toward. Locked at drag-start so it doesn't flip while
-// the user is mid-gesture.
-function _positionTrashZoneOpposite(z, chipTop, chipHeight) {
-  const chipMid = chipTop + chipHeight / 2;
-  if (chipMid > window.innerHeight / 2) {
-    z.style.top = 'max(24px, env(safe-area-inset-top))';
-    z.style.bottom = 'auto';
-    z.dataset.side = 'top';
-  } else {
-    z.style.top = 'auto';
-    z.style.bottom = 'max(24px, env(safe-area-inset-bottom))';
-    z.dataset.side = 'bottom';
-  }
-}
-
-// ── Drag behavior ──
-// • Mobile dock chips → drag the entire dock as a unit; long-press peels one chip out.
-// • Mobile free-floating chips → free-drag puck (drag UP to the trash zone to close).
-// • Desktop middle chips → reorder within the dock (FLIP magnetic slide)
-// • Desktop edge chips (or single chip) → drag the entire dock as a unit
-const LONG_PRESS_MS = 380;
-const REDOCK_RADIUS = 90;
-
-function _detachToFreeDrag(chip, dock, chipStartLeft, chipStartTop) {
-  if (chip.parentElement === dock) {
-    chip.style.setProperty('position', 'fixed', 'important');
-    chip.style.setProperty('left', `${chipStartLeft}px`, 'important');
-    chip.style.setProperty('top', `${chipStartTop}px`, 'important');
-    document.body.appendChild(chip);
-  }
-  chip.classList.add('chip-free-drag');
-}
-
-// ── Chain physics ──
-// When the user drags one chip from a multi-chip dock, the other chips
-// spring-follow it like a snake. Each follower targets its predecessor's
-// position plus a fixed offset (their original spacing), so the chain
-// stretches and bunches naturally as the head moves.
-function _initChainPhysics(grabbedChip, dock, startX, startY) {
-  // Use the canonical _dockOrder so the chain works whether chips are
-  // currently parented to the dock or living free at body level.
-  const chipEls = _dockOrder
-    .map(id => document.querySelector(`.minimized-dock-chip[data-modal-id="${id}"]`))
-    .filter(Boolean);
-  // Fallback to dock children if _dockOrder is somehow empty.
-  const dockChips = chipEls.length >= 2 ? chipEls : [...dock.querySelectorAll('.minimized-dock-chip')];
-  const grabbedIdx = dockChips.indexOf(grabbedChip);
-  if (grabbedIdx < 0 || dockChips.length < 2) return null;
-
-  const links = dockChips.map((c, i) => {
-    const r = c.getBoundingClientRect();
-    return {
-      chip: c, dockIdx: i,
-      width: r.width, height: r.height,
-      origX: r.left, origY: r.top,
-      x: r.left, y: r.top,
-      vx: 0, vy: 0,
-      pred: null,
-    };
-  });
-  // Build a single-line chain ordered outward from the head, alternating
-  // sides so chips closer to the grabbed one come first. Each link's
-  // predecessor is the chip immediately before it in chain order — that
-  // makes the whole chain a single tail rather than a Y where two strands
-  // dangle from the head.
-  const order = [grabbedIdx];
-  let lo = grabbedIdx - 1, hi = grabbedIdx + 1;
-  while (lo >= 0 || hi < links.length) {
-    if (lo >= 0) { order.push(lo); lo--; }
-    if (hi < links.length) { order.push(hi); hi++; }
-  }
-  for (let pos = 1; pos < order.length; pos++) {
-    links[order[pos]].pred = links[order[pos - 1]];
-  }
-
-  // Detach every chip to body so the dock element can't fight our positioning.
-  for (const l of links) {
-    l.chip.style.position = 'fixed';
-    l.chip.style.left = `${l.x}px`;
-    l.chip.style.top = `${l.y}px`;
-    l.chip.style.margin = '0';
-    l.chip.style.transition = 'none';
-    l.chip.style.animation = 'none';
-    l.chip.style.zIndex = (l.dockIdx === grabbedIdx) ? '10001' : '10000';
-    document.body.appendChild(l.chip);
-  }
-  // Hide the now-empty dock element itself so it doesn't show a blank pad.
-  dock.style.opacity = '0';
-
-  const head = links[grabbedIdx];
-  // Use a uniform link spacing — slightly tighter than a chip-width so the
-  // chain looks like a connected strand rather than a sparse row.
-  const linkSpacing = head.width + 2;
-  return {
-    links, grabbedIdx, order,
-    linkSpacing,
-    fingerOffsetX: startX - head.origX,
-    fingerOffsetY: startY - head.origY,
-    targetX: head.origX, targetY: head.origY,
-    // Seed the trail direction with the original layout direction (chips
-    // were arranged left-to-right; chain at rest points right).
-    trailDirX: 1, trailDirY: 0,
-    raf: 0, overTrash: false,
-  };
-}
-
-function _stepChain(state, trashZone, captureRadius) {
-  const HEAD_EASE = 0.85;
-  // Followers use critically-damped easing (direct lerp, no velocity) rather
-  // than spring + damp — springs oscillate when chasing a moving target, and
-  // with a chain of 3+ each link amplifies the wobble.
-  const FOLLOWER_EASE = 0.32;
-  // Trail direction tracks the head's RECENT movement (smoothed). Reversing
-  // direction mid-drag flips the trail; pausing keeps the last orientation.
-  // Seeded with the original horizontal layout in _initChainPhysics so the
-  // chain has a sensible direction even before the first frame.
-  const head = state.links[state.grabbedIdx];
-  const hVx = (state.targetX - head.x) * HEAD_EASE;
-  const hVy = (state.targetY - head.y) * HEAD_EASE;
-  const vMag = Math.hypot(hVx, hVy);
-  // Dead zone — micro-velocities from finger drift don't reorient the trail.
-  // Only intentional, sustained motion updates direction.
-  if (vMag > 2.0) {
-    const nx = -hVx / vMag;
-    const ny = -hVy / vMag;
-    const EASE = 0.12;
-    state.trailDirX += (nx - state.trailDirX) * EASE;
-    state.trailDirY += (ny - state.trailDirY) * EASE;
-  }
-  // Renormalize so spacing stays consistent even mid-rotation.
-  const tMag = Math.hypot(state.trailDirX, state.trailDirY) || 1;
-  const dirX = state.trailDirX / tMag;
-  const dirY = state.trailDirY / tMag;
-  const spacing = state.linkSpacing;
-  for (const i of state.order) {
-    const l = state.links[i];
-    if (i === state.grabbedIdx) {
-      l.x += (state.targetX - l.x) * HEAD_EASE;
-      l.y += (state.targetY - l.y) * HEAD_EASE;
-    } else {
-      const tx = l.pred.x + dirX * spacing;
-      const ty = l.pred.y + dirY * spacing;
-      l.x += (tx - l.x) * FOLLOWER_EASE;
-      l.y += (ty - l.y) * FOLLOWER_EASE;
-    }
-  }
-  for (const l of state.links) {
-    l.chip.style.left = `${l.x}px`;
-    l.chip.style.top = `${l.y}px`;
-  }
-  if (trashZone) {
-    const head = state.links[state.grabbedIdx];
-    const tz = trashZone.getBoundingClientRect();
-    const tzcx = tz.left + tz.width / 2;
-    const tzcy = tz.top + tz.height / 2;
-    const hcx = head.x + head.width / 2;
-    const hcy = head.y + head.height / 2;
-    const dist = Math.hypot(hcx - tzcx, hcy - tzcy);
-    // Trash zone is shown for the whole drag; only .engaged tracks proximity.
-    const inZone = dist < captureRadius;
-    if (inZone !== state.overTrash) {
-      state.overTrash = inZone;
-      trashZone.classList.toggle('engaged', inZone);
-    }
-  }
 }
 
 function _wireChipDrag(chip, dock) {
   let startX = 0, startY = 0, dragging = false;
-  let dragMode = null; // 'reorder' | 'move-dock' | 'free' | 'chain'
+  let dragMode = null; // 'reorder' | 'move-dock'
   let dockStartLeft = 0, dockStartTop = 0;
-  let chipStartLeft = 0, chipStartTop = 0;
-  let trashZone = null;
-  let overTrash = false;
   let activePointerId = null;
-  let longPressTimer = null;
-  let longPressVisual = null;
-  let chainState = null;
   let chipSnapZone = null;   // desktop: snap zone under the cursor while dragging a chip
-  const CAPTURE_RADIUS = 70;
-
-  const cancelLongPress = () => {
-    if (longPressTimer) { clearTimeout(longPressTimer); longPressTimer = null; }
-    if (longPressVisual) { clearTimeout(longPressVisual); longPressVisual = null; }
-    chip.classList.remove('chip-long-press');
-  };
-
   const onPointerDown = (e) => {
     if (e.target.classList.contains('minimized-dock-x')) return;
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     if (activePointerId !== null) return;
     startX = e.clientX; startY = e.clientY; dragging = false;
     activePointerId = e.pointerId;
-    // Flag global "a chip is being touched" so other touch handlers (e.g.
-    // the chat container's edge-swipe-to-open-sidebar) know to stand down.
-    // Set on pointerdown rather than waiting for the drag threshold so the
-    // chat container's touchstart, which fires roughly simultaneously, sees
-    // it during its own decision pass.
-    window._chipDragging = true;
-
-    const cr = chip.getBoundingClientRect();
-    chipStartLeft = cr.left;
-    chipStartTop = cr.top;
-
-    const onTouch = (e.pointerType === 'touch' || window.innerWidth <= 768);
-    if (onTouch) {
-      const isFree = _chipPositions.has(chip.dataset.modalId);
-      trashZone = _ensureTrashZone();
-      overTrash = false;
-      // Decide drag mode purely by chip count, not by whether this chip is
-      // currently dock-resident or free. As long as there are 2+ chips, the
-      // chain owns the gesture so the group stays grouped.
-      // Count every currently-rendered chip, whether it lives in the dock
-      // or free-positioned at body level after a chain drop. Counting only
-      // dock children meant a chained-and-released group could no longer
-      // re-activate chain mode on the next drag.
-      const totalChips =
-        dock.querySelectorAll('.minimized-dock-chip').length +
-        document.querySelectorAll('body > .minimized-dock-chip').length;
-      if (totalChips >= 2) {
-        dragMode = 'chain';
-        _positionTrashZoneOpposite(trashZone, chipStartTop, chip.offsetHeight);
-        // Long-press a chained chip to peel it off as a single free puck —
-        // movement before the timer fires cancels and starts chain physics.
-        // Defer the visual pulse so quick taps don't see a scale-up bounce.
-        longPressVisual = setTimeout(() => {
-          longPressVisual = null;
-          chip.classList.add('chip-long-press');
-        }, 180);
-        longPressTimer = setTimeout(() => {
-          longPressTimer = null;
-          if (dragging) return; // chain already engaged
-          dragMode = 'free';
-          chip.classList.remove('chip-long-press');
-          _detachToFreeDrag(chip, dock, chipStartLeft, chipStartTop);
-          _chipPositions.set(chip.dataset.modalId, { left: chipStartLeft, top: chipStartTop });
-          _saveDockState();
-          chip._wasDragging = true;
-          setTimeout(() => { chip._wasDragging = false; }, 350);
-          if (navigator.vibrate) { try { navigator.vibrate(15); } catch {} }
-        }, LONG_PRESS_MS);
-      } else if (isFree) {
-        // Lone free chip — single-puck drag.
-        dragMode = 'free';
-        _positionTrashZoneOpposite(trashZone, chipStartTop, chip.offsetHeight);
-      } else {
-        // Lone dock chip — keep move-dock so the user can reposition the
-        // dock pad (long-press still promotes to free-drag).
-        dragMode = 'move-dock';
-        const dr = dock.getBoundingClientRect();
-        dockStartLeft = dr.left;
-        dockStartTop = dr.top;
-        _positionTrashZoneOpposite(trashZone, dr.top, dr.height);
-        longPressVisual = setTimeout(() => {
-          longPressVisual = null;
-          chip.classList.add('chip-long-press');
-        }, 180);
-        longPressTimer = setTimeout(() => {
-          longPressTimer = null;
-          if (dragging) return; // committed to move-dock already
-          dragMode = 'free';
-          chip.classList.remove('chip-long-press');
-          _detachToFreeDrag(chip, dock, chipStartLeft, chipStartTop);
-          _positionTrashZoneOpposite(trashZone, chipStartTop, chip.offsetHeight);
-          // Stick the chip where it was so it stays detached even if the user
-          // lifts their finger without dragging.
-          _chipPositions.set(chip.dataset.modalId, { left: chipStartLeft, top: chipStartTop });
-          _saveDockState();
-          // Suppress the trailing click so this hold doesn't immediately
-          // restore/minimize the modal under the finger.
-          chip._wasDragging = true;
-          setTimeout(() => { chip._wasDragging = false; }, 350);
-          if (navigator.vibrate) { try { navigator.vibrate(15); } catch {} }
-        }, LONG_PRESS_MS);
-      }
-      document.addEventListener('pointermove', onPointerMove);
-      document.addEventListener('pointerup', onPointerUp, { once: true });
-      document.addEventListener('pointercancel', onPointerUp, { once: true });
-      return;
-    }
-
     // Desktop — reorder vs move-dock
     const chips = [...dock.querySelectorAll('.minimized-dock-chip')];
     const idx = chips.indexOf(chip);
     const isEdge = idx === 0 || idx === chips.length - 1;
-    dragMode = (isEdge && chips.length >= 2) ? 'move-dock' : (chips.length >= 2 ? 'reorder' : 'move-dock');
-    if (chips.length === 1) dragMode = 'move-dock';
+    dragMode = isEdge ? 'move-dock' : 'reorder';
     if (dragMode === 'move-dock') {
       const dr = dock.getBoundingClientRect();
       dockStartLeft = dr.left;
@@ -742,38 +345,12 @@ function _wireChipDrag(chip, dock) {
   const onPointerMove = (e) => {
     const dx = e.clientX - startX;
     const dy = e.clientY - startY;
-    // Touch fingers drift a few pixels even on a "still" tap, so the touch
-    // threshold is generous — otherwise a tap-to-restore reads as a drag
-    // and the click gets eaten when the chain settles.
-    const DRAG_THRESHOLD = (e.pointerType === 'touch' || window.innerWidth <= 768) ? 14 : 5;
+    const DRAG_THRESHOLD = 5;
     if (!dragging && Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
     if (!dragging) {
       dragging = true;
-      cancelLongPress();
-      // Reveal the trash X as soon as a drag begins so the user always
-      // sees the close target, regardless of distance. The .engaged
-      // state still tracks proximity to the zone center.
-      if (trashZone) trashZone.classList.add('visible');
       if (dragMode === 'reorder') {
         chip.classList.add('dragging');
-      } else if (dragMode === 'free') {
-        chip.classList.add('chip-free-drag');
-      } else if (dragMode === 'chain') {
-        chainState = _initChainPhysics(chip, dock, startX, startY);
-        if (chainState) {
-          const stepLoop = () => {
-            if (!chainState) return;
-            _stepChain(chainState, trashZone, CAPTURE_RADIUS);
-            overTrash = chainState.overTrash;
-            chainState.raf = requestAnimationFrame(stepLoop);
-          };
-          chainState.raf = requestAnimationFrame(stepLoop);
-        } else {
-          // Init failed for some reason — fall back to move-dock so the
-          // user's gesture isn't dropped on the floor.
-          dragMode = 'move-dock';
-          dock.classList.add('dock-dragging');
-        }
       } else {
         dock.classList.add('dock-dragging');
       }
@@ -782,8 +359,8 @@ function _wireChipDrag(chip, dock) {
     // Desktop: dragging a chip into a screen snap zone previews restoring the
     // window + snapping it there (top → maximize/fullscreen, right → right
     // dock). Releasing in the zone commits it (see onPointerUp).
-    if (e.pointerType !== 'touch' && window.innerWidth > 768) {
-      const z = previewZoneAt(e.clientX, e.clientY, modal);
+    {
+      const z = previewZoneAt(e.clientX, e.clientY, document.getElementById(chip.dataset.modalId));
       // Ignore the bottom zone — the dock lives at the bottom, so horizontal
       // chip reordering must not get hijacked into a bottom-half snap.
       chipSnapZone = (z && z.name !== 'bottom-half') ? z : null;
@@ -793,50 +370,6 @@ function _wireChipDrag(chip, dock) {
         return;  // aiming at a snap zone — suppress reorder/move-dock
       }
       chip.style.opacity = '';
-    }
-
-    if (dragMode === 'chain' && chainState) {
-      // Pointermove just updates the head's target — the RAF loop drives the
-      // actual position update for both head and followers.
-      chainState.targetX = e.clientX - chainState.fingerOffsetX;
-      chainState.targetY = e.clientY - chainState.fingerOffsetY;
-      e.preventDefault && e.preventDefault();
-      return;
-    }
-
-    if (dragMode === 'free') {
-      const tz = trashZone.getBoundingClientRect();
-      const tzcx = tz.left + tz.width / 2;
-      const tzcy = tz.top + tz.height / 2;
-      const dist = Math.hypot(e.clientX - tzcx, e.clientY - tzcy);
-      const inZone = dist < CAPTURE_RADIUS;
-      // Trash X stays visible for the entire drag; only .engaged tracks
-      // when the chip is close enough to capture.
-      let tx = e.clientX - (chipStartLeft + chip.offsetWidth / 2);
-      let ty = e.clientY - (chipStartTop + chip.offsetHeight / 2);
-      if (inZone) {
-        const pull = 1 - (dist / CAPTURE_RADIUS);
-        const sx = tzcx - (chipStartLeft + chip.offsetWidth / 2);
-        const sy = tzcy - (chipStartTop + chip.offsetHeight / 2);
-        tx = tx * (1 - pull) + sx * pull;
-        ty = ty * (1 - pull) + sy * pull;
-      }
-      // !important needed because the chip's class-level transform/transition
-      // (the FLIP reorder animation + spring transition) outranks plain
-      // inline styles set via .style on some Safari versions.
-      chip.style.setProperty('transition', 'none', 'important');
-      chip.style.setProperty('transform', `translate(${tx}px, ${ty}px) scale(${inZone ? 1.12 : 1.05})`, 'important');
-      chip.style.setProperty('z-index', '10030', 'important');
-      chip.style.setProperty('position', 'fixed', 'important');
-      chip.style.setProperty('left', `${chipStartLeft}px`, 'important');
-      chip.style.setProperty('top', `${chipStartTop}px`, 'important');
-      chip.style.setProperty('pointer-events', 'none', 'important');
-      if (inZone !== overTrash) {
-        overTrash = inZone;
-        trashZone.classList.toggle('engaged', overTrash);
-      }
-      e.preventDefault && e.preventDefault();
-      return;
     }
 
     if (dragMode === 'reorder') {
@@ -861,32 +394,9 @@ function _wireChipDrag(chip, dock) {
         }
       }
     } else {
-      // Move-dock: reposition the entire dock element. On touch, the whole
-      // chain also interacts with the trash zone — drop on X to close every
-      // chip in the dock.
-      let newLeft = Math.max(8, Math.min(window.innerWidth  - dock.offsetWidth  - 8, dockStartLeft + dx));
-      let newTop  = Math.max(8, Math.min(window.innerHeight - dock.offsetHeight - 8, dockStartTop  + dy));
+      const newLeft = Math.max(8, Math.min(window.innerWidth  - dock.offsetWidth  - 8, dockStartLeft + dx));
+      const newTop  = Math.max(8, Math.min(window.innerHeight - dock.offsetHeight - 8, dockStartTop  + dy));
 
-      if (trashZone) {
-        const tz = trashZone.getBoundingClientRect();
-        const tzcx = tz.left + tz.width / 2;
-        const tzcy = tz.top + tz.height / 2;
-        const dockCx = newLeft + dock.offsetWidth / 2;
-        const dockCy = newTop + dock.offsetHeight / 2;
-        const dist = Math.hypot(dockCx - tzcx, dockCy - tzcy);
-        const inZone = dist < CAPTURE_RADIUS;
-        // Trash X stays visible for the entire drag — only .engaged
-        // tracks proximity to the capture point.
-        if (inZone) {
-          const pull = 1 - (dist / CAPTURE_RADIUS);
-          newLeft = newLeft + (tzcx - dockCx) * pull;
-          newTop  = newTop  + (tzcy - dockCy) * pull;
-        }
-        if (inZone !== overTrash) {
-          overTrash = inZone;
-          trashZone.classList.toggle('engaged', overTrash);
-        }
-      }
 
       dock.style.left = `${newLeft}px`;
       dock.style.top  = `${newTop}px`;
@@ -902,10 +412,6 @@ function _wireChipDrag(chip, dock) {
     document.removeEventListener('pointermove', onPointerMove);
     chip.removeEventListener('pointermove', onPointerMove);
     activePointerId = null;
-    cancelLongPress();
-    // Clear the global drag flag so the chat container's edge-swipe handler
-    // can resume opening the sidebar on plain swipes.
-    setTimeout(() => { window._chipDragging = false; }, 0);
     // Desktop snap-on-drop: released over a snap zone → restore the window and
     // snap it there (instead of the normal chip reorder/dock drop).
     if (chipSnapZone) {
@@ -919,199 +425,13 @@ function _wireChipDrag(chip, dock) {
       if (modal) requestAnimationFrame(() => requestAnimationFrame(() => snapModalToZone(modal, zone)));
       return;
     }
-    if (dragMode === 'chain' && chainState) {
-      cancelAnimationFrame(chainState.raf);
-      const state = chainState;
-      chainState = null;
-      if (state.overTrash && dragging) {
-        // Drop on X: animate every link toward the trash zone, then close.
-        const ids = state.links.map(l => l.chip.dataset.modalId);
-        const tz = trashZone ? trashZone.getBoundingClientRect() : null;
-        for (const l of state.links) {
-          if (tz) {
-            const dx = (tz.left + tz.width / 2) - (l.x + l.width / 2);
-            const dy = (tz.top + tz.height / 2) - (l.y + l.height / 2);
-            l.chip.classList.add('chip-trashing');
-            l.chip.style.transition = 'transform 0.32s cubic-bezier(0.45, 0, 0.25, 1), opacity 0.3s ease-in, left 0.32s cubic-bezier(0.45, 0, 0.25, 1), top 0.32s cubic-bezier(0.45, 0, 0.25, 1)';
-            // Whirlpool: spin + shrink so the chip swirls into the X.
-            l.chip.style.transform = 'scale(0.15) rotate(720deg)';
-            l.chip.style.left = `${l.x + dx}px`;
-            l.chip.style.top = `${l.y + dy}px`;
-          }
-          l.chip.style.opacity = '0';
-        }
-        _trashBurst();
-        setTimeout(() => {
-          for (const id of ids) close(id);
-          dock.style.cssText = '';
-          _saveDockState();
-        }, 320);
-      } else if (dragging) {
-        // Released away from X: settle the chain into a tight line in the
-        // last trail direction, then persist each chip's position so they
-        // stay together at drop instead of scattering at their in-motion
-        // physics positions.
-        const tMag = Math.hypot(state.trailDirX, state.trailDirY) || 1;
-        const dirX = state.trailDirX / tMag;
-        const dirY = state.trailDirY / tMag;
-        const spacing = state.linkSpacing;
-        for (const i of state.order) {
-          const l = state.links[i];
-          if (i !== state.grabbedIdx) {
-            l.x = l.pred.x + dirX * spacing;
-            l.y = l.pred.y + dirY * spacing;
-          }
-          const clampedLeft = Math.max(4, Math.min(window.innerWidth - l.width - 4, l.x));
-          const clampedTop  = Math.max(4, Math.min(window.innerHeight - l.height - 4, l.y));
-          _chipPositions.set(l.chip.dataset.modalId, { left: clampedLeft, top: clampedTop });
-        }
-        dock.style.opacity = '';
-        _saveDockState();
-        _renderDock();
-      } else {
-        // Touch without movement: nothing to do (RAF never started, dock
-        // never modified). Let the click handler restore as normal.
-      }
-      if (trashZone) trashZone.classList.remove('visible', 'engaged');
-      overTrash = false;
-      dock.classList.remove('dock-dragging');
-      dragging = false;
-      dragMode = null;
-      return;
-    }
-    if (dragMode === 'free') {
-      // If the user never actually dragged (just tapped), do nothing here —
-      // let the click handler restore the modal as normal. Skipping past
-      // the drop logic also avoids saving the chip's position and re-
-      // rendering, which was destroying the click target before it fired.
-      if (!dragging) {
-        dragging = false;
-        dragMode = null;
-        if (trashZone) trashZone.classList.remove('visible', 'engaged');
-        return;
-      }
-      if (overTrash) {
-        // Animate into the X — the inline transforms set during drag have
-        // `!important`, so the close animation needs setProperty(...important)
-        // too or the styles don't apply and the chip just snaps.
-        const cur = chip.style.transform || 'translate(0,0)';
-        chip.classList.add('chip-trashing');
-        chip.style.setProperty('transition', 'transform 0.32s cubic-bezier(0.45, 0, 0.25, 1), opacity 0.3s ease-in', 'important');
-        // Whirlpool: spin + shrink as the chip swirls into the X.
-        chip.style.setProperty('transform', `${cur} scale(0.15) rotate(720deg)`, 'important');
-        chip.style.setProperty('opacity', '0', 'important');
-        _trashBurst();
-        const id = chip.dataset.modalId;
-        setTimeout(() => close(id), 320);
-      } else {
-        // Drop wherever the finger let go — capture the current viewport
-        // position. If we land within snap-distance of another floating chip
-        // OR within REDOCK_RADIUS of the chain, magnetically align so chips
-        // collect into a tidy cluster instead of scattering.
-        const r = chip.getBoundingClientRect();
-        let dropLeft = r.left;
-        let dropTop = r.top;
-        const SNAP = 50;       // px — distance under which we snap together
-        const myW = r.width, myH = r.height;
-        const myId = chip.dataset.modalId;
-
-        // Find the closest other floating chip (if any).
-        let nearest = null, nearestDist = Infinity;
-        document.querySelectorAll('body > .minimized-dock-chip').forEach(other => {
-          if (other === chip) return;
-          const or = other.getBoundingClientRect();
-          const dx2 = (or.left + or.width / 2) - (r.left + r.width / 2);
-          const dy2 = (or.top + or.height / 2) - (r.top + r.height / 2);
-          const d = Math.hypot(dx2, dy2);
-          if (d < nearestDist) { nearestDist = d; nearest = or; }
-        });
-
-        if (nearest && nearestDist < myW + SNAP) {
-          // Snap adjacent to the nearest chip — pick the side closest to
-          // where the finger let go so it feels like a natural collision.
-          const dx2 = (r.left + myW / 2) - (nearest.left + nearest.width / 2);
-          const dy2 = (r.top + myH / 2) - (nearest.top + nearest.height / 2);
-          const gap = 4;
-          if (Math.abs(dx2) >= Math.abs(dy2)) {
-            // Horizontal snap
-            dropLeft = dx2 >= 0 ? nearest.right + gap : nearest.left - myW - gap;
-            dropTop = nearest.top;
-          } else {
-            // Vertical snap
-            dropTop = dy2 >= 0 ? nearest.bottom + gap : nearest.top - myH - gap;
-            dropLeft = nearest.left;
-          }
-        } else if (_nearDock(r, dock)) {
-          // Dropped near the dock chain — re-dock.
-          _chipPositions.delete(myId);
-          chip.style.removeProperty('transform');
-          chip.style.removeProperty('z-index');
-          chip.style.removeProperty('position');
-          chip.style.removeProperty('left');
-          chip.style.removeProperty('top');
-          chip.style.removeProperty('pointer-events');
-          chip.style.removeProperty('transition');
-          chip.classList.remove('chip-free-drag');
-          _saveDockState();
-          _renderDock();
-          return;
-        }
-
-        const clampedLeft = Math.max(4, Math.min(window.innerWidth - myW - 4, dropLeft));
-        const clampedTop  = Math.max(4, Math.min(window.innerHeight - myH - 4, dropTop));
-        _chipPositions.set(myId, { left: clampedLeft, top: clampedTop });
-        chip.style.removeProperty('transform');
-        chip.style.removeProperty('z-index');
-        chip.style.removeProperty('position');
-        chip.style.removeProperty('left');
-        chip.style.removeProperty('top');
-        chip.style.removeProperty('pointer-events');
-        chip.style.removeProperty('transition');
-        chip.classList.remove('chip-free-drag');
-        _saveDockState();
-        _renderDock();
-      }
-      if (trashZone) trashZone.classList.remove('visible', 'engaged');
-      overTrash = false;
-    } else if (dragMode === 'move-dock' && dragging && overTrash) {
-      // Dropped the whole chain onto the X — close every chipped modal.
-      // Only the ids that actually have a rendered chip (i.e. currently
-      // minimized or free-positioned); restored open modals are skipped.
-      const ids = [...dock.querySelectorAll('.minimized-dock-chip')]
-        .map(c => c.dataset.modalId)
-        .filter(Boolean);
-      _trashBurst();
-      // Whirlpool: spin + shrink the whole dock as it spirals into the X.
-      dock.style.transition = 'transform 0.32s cubic-bezier(0.45, 0, 0.25, 1), opacity 0.3s ease-in';
-      dock.style.opacity = '0';
-      dock.style.transform = 'scale(0.2) rotate(720deg)';
-      setTimeout(() => {
-        for (const id of ids) close(id);
-        // The animation left the dock at opacity:0 / scale(0.2) rotated and
-        // the drag left it pinned wherever the user landed. Scrub all of
-        // that so the NEXT minimized modal renders into a visible, default-
-        // positioned dock instead of an invisible one stuck near the trash.
-        dock.style.removeProperty('opacity');
-        dock.style.removeProperty('transform');
-        dock.style.removeProperty('transition');
-        dock.style.removeProperty('left');
-        dock.style.removeProperty('top');
-        dock.style.removeProperty('right');
-        dock.style.removeProperty('bottom');
-        _saveDockState();
-      }, 320);
-      if (trashZone) trashZone.classList.remove('visible', 'engaged');
-      overTrash = false;
-      dock.classList.remove('dock-dragging');
-    } else if (dragMode === 'reorder') {
+    if (dragMode === 'reorder') {
       chip.classList.remove('dragging');
       chip.style.transition = 'transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1)';
       chip.style.transform = '';
       chip.style.zIndex = '';
     } else {
       dock.classList.remove('dock-dragging');
-      if (trashZone) trashZone.classList.remove('visible', 'engaged');
-      overTrash = false;
     }
     if (dragging) {
       chip._wasDragging = true;
@@ -1190,7 +510,6 @@ export function unregister(id) {
   const s = _state.get(id);
   if (s) _setBadge(s.btnIds, false);
   _state.delete(id);
-  _chipPositions.delete(id);
   // Drop any per-popup _LABELS entry created at register-time.
   if (_customLabelIds.has(id)) {
     delete _LABELS[id];
@@ -1262,9 +581,6 @@ export function restore(id) {
   }
   s.isMinimized = false;
   _setBadge(s.btnIds, false);
-  // Intentionally don't clear _chipPositions here: on mobile a free-
-  // positioned chip is meant to act as a persistent toggle that stays
-  // visible alongside the open modal, so the user can re-collapse it with
   // one tap. The chip only goes away when the modal is fully closed (see
   // close() above, which does delete the position).
   _renderDock();
@@ -1328,7 +644,6 @@ export function close(id) {
   }
   _setBadge(s.btnIds, false);
   _state.delete(id);
-  _chipPositions.delete(id);
   _saveDockState();
   _renderDock();
 }
@@ -1394,11 +709,6 @@ export function injectMinimizeButton(modal, modalId) {
   else header.appendChild(btn);
 }
 
-// ── Auto-wire fallback for modals not explicitly registered ──
-// Maps modal-id → { rail btn id, sidebar btn id }. Used to auto-register any
-// modal that gets swipe-dismissed so the rail/sidebar shows the badge and
-// clicking the same button restores it. Tools that need rebuild-on-restore
-// can still register explicitly with custom restoreFn/closeFn.
 const _AUTO_WIRE = {
   'cookbook-modal':       { rail: 'rail-cookbook',  sidebar: 'tool-cookbook-btn' },
   'calendar-modal':       { rail: 'rail-calendar',  sidebar: 'tool-calendar-btn' },
@@ -1456,61 +766,6 @@ if (document.readyState === 'loading') {
   prepareStaticControls();
 }
 
-// Tools that survive a swipe-down as a dock chip. Anything else falls
-// through to the legacy close handler and goes away entirely.
-const _SWIPE_DOWN_MINIMIZES = new Set([
-  'cookbook-modal',
-  'calendar-modal',
-]);
-// Same idea but matched by id prefix — so dynamically-created modals
-// survive swipe-down too.
-const _SWIPE_DOWN_MINIMIZES_PREFIX = [];
-
-
-
-// Re-route swipe-dismiss to minimize-rather-than-close — but only for the
-// allowlisted tools above. For every other modal, return early so the
-// default close handler runs and the modal goes away.
-// Close any open body-mounted popups (kebab dropdowns, split-button menus,
-// etc.) when the cookbook modal is swiped away. Otherwise the dropdowns
-// stay floating in the middle of the page with no anchor.
-window.addEventListener('modal-dismissed', (e) => {
-  const id = e.detail?.id;
-  if (id === 'cookbook-modal') {
-    document.querySelectorAll(
-      '.cookbook-task-dropdown, .cookbook-gpu-split-menu, .hwfit-cached-dropdown, .cookbook-saved-menu, .cookbook-dep-menu'
-    ).forEach(dismissOrRemove);
-  }
-});
-
-window.addEventListener('modal-dismissed', (e) => {
-  const id = e.detail?.id;
-  if (!id) return;
-  if (!_SWIPE_DOWN_MINIMIZES.has(id) && !_SWIPE_DOWN_MINIMIZES_PREFIX.some(p => id.startsWith(p))) return;
-  // Auto-register if it's a known tool modal
-  if (!_state.has(id)) _autoRegister(id);
-  const s = _state.get(id);
-  if (!s) return;
-  s.isMinimized = true;
-  _setBadge(s.btnIds, true);
-  const modal = document.getElementById(id);
-  if (modal) {
-    if (modal.classList.contains('modal-right-docked')
-        || modal.classList.contains('modal-left-docked')) {
-      try { suspendDock(modal); } catch (err) { console.warn('suspendDock on dismissed failed', err); }
-    }
-    modal.classList.add('modal-minimized');
-  }
-  _ensureDock();
-  _renderDock();
-  // Stop legacy listeners that reset internal `_open` state
-  e.stopImmediatePropagation();
-});
-
-// Capture-phase intercept: if user clicks a sidebar/rail button whose
-// associated modal is currently MINIMIZED, restore it and stop the click
-// before the tool's own toggle handler runs (which would try to re-open or
-// close it).
 document.addEventListener('click', (e) => {
   const btn = e.target.closest('[id]');
   if (!btn) return;

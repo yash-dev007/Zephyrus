@@ -40,20 +40,6 @@ const STORAGE_KEY = 'cookbook-presets';
 const LAST_STATE_KEY = 'cookbook-last-state';
 const SERVE_STATE_KEY = 'cookbook-serve-state';
 
-// Global, once: tag chip rows (.doclib-lang-chips) scroll horizontally on mobile.
-// Stop their touch events (capture phase, before any ancestor sees them) so a
-// sideways tag scroll never triggers a swipe-to-change-tab / swipe-dismiss
-// gesture in ANY modal (cookbook, document library, etc.). We don't preventDefault,
-// so the browser's native horizontal scroll of the chips still works.
-if (typeof window !== 'undefined' && !window._tagScrollGuardWired) {
-  window._tagScrollGuardWired = true;
-  ['touchstart', 'touchmove'].forEach(evt => {
-    document.addEventListener(evt, (e) => {
-      const t = e.target;
-      if (t && t.closest && t.closest('.doclib-lang-chips')) e.stopPropagation();
-    }, true);
-  });
-}
 
 // Radio-style check marking which model directory is a server's download target.
 // OFF = hollow circle (pickable); ON = checked circle (accent-tinted via CSS).
@@ -66,16 +52,13 @@ function _normalizeCookbookModelDir(dir) {
 }
 
 // Monochrome platform glyphs (currentColor) for a server's OS tag: a penguin for
-// Linux, the four-pane logo for Windows, an Android robot for Termux/Android.
+// Linux and the four-pane logo for Windows.
 function _platformIcon(platform) {
   const k = (platform || '').toLowerCase();
   if (k === 'windows') {
     return '<svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor" aria-hidden="true"><path d="M3 4.6l8-1.2v8.1H3V4.6zm9-1.3L21 2v9.5h-9V3.3zM3 12.5h8v8.1l-8-1.2v-6.9zm9 0h9V22l-9-1.3v-8.2z"/></svg>';
   }
-  if (k === 'termux' || k === 'android') {
-    return '<svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor" aria-hidden="true"><path d="M7 9h10v6.6a1 1 0 0 1-1 1h-.7v2.6a1.15 1.15 0 1 1-2.3 0V16.6h-1.5v2.6a1.15 1.15 0 1 1-2.3 0V16.6H8a1 1 0 0 1-1-1V9zM4.3 9.1a1.15 1.15 0 0 1 2.3 0v4.6a1.15 1.15 0 1 1-2.3 0V9.1zm13.1 0a1.15 1.15 0 0 1 2.3 0v4.6a1.15 1.15 0 1 1-2.3 0V9.1zM8 8a4 4 0 0 1 8 0H8zm1.7-2.6-.8-1.2a.28.28 0 0 1 .47-.3l.83 1.25a4.8 4.8 0 0 1 3.66 0l.83-1.25a.28.28 0 0 1 .47.3L14.3 5.4M9.8 6.6a.62.62 0 1 0 0-1.24.62.62 0 0 0 0 1.24zm4.4 0a.62.62 0 1 0 0-1.24.62.62 0 0 0 0 1.24z"/></svg>';
-  }
-  if (k === 'linux' || k === 'termux-linux') {
+  if (k === 'linux') {
     return '<svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor" aria-hidden="true"><path d="M12 2a4 4 0 0 0-4 4v4.7c0 .9-.4 1.7-1 2.4-1.2 1.4-2 3-2 4.5C5 20.4 8.1 22 12 22s7-1.6 7-4.4c0-1.5-.8-3.1-2-4.5-.6-.7-1-1.5-1-2.4V6a4 4 0 0 0-4-4zm-1.7 4.8a1 1 0 1 1 0 2 1 1 0 0 1 0-2zm3.4 0a1 1 0 1 1 0 2 1 1 0 0 1 0-2zM12 9.4c.75 0 1.4.45 1.7 1.1h-3.4c.3-.65.95-1.1 1.7-1.1z"/></svg>';
   }
   return '';
@@ -304,7 +287,7 @@ function _getPort(hostOrTask) {
   return srv?.port || '';
 }
 
-/** Get platform for a given host (or task object). Returns 'windows', 'termux', 'linux', or '' */
+/** Get platform for a given host (or task object). Returns 'windows', 'linux', or '' */
 export function _getPlatform(hostOrTask) {
   if (hostOrTask === 'local') return _envState.hostPlatform || '';
   if (!hostOrTask) return _envState.remoteHost ? (_envState.platform || '') : (_envState.hostPlatform || '');
@@ -641,7 +624,7 @@ function _venvLooksWrongForPlatform(path, platform) {
   const plat = String(platform || '').toLowerCase();
   if (!p || !plat) return false;
   if ((plat === 'darwin' || plat === 'macos') && /^\/(?:home|usr\/local\/cuda|opt\/conda)\//.test(p)) return true;
-  if ((plat === 'linux' || plat === 'termux') && /^\/(?:Users|opt\/homebrew)\//.test(p)) return true;
+  if (plat === 'linux' && /^\/(?:Users|opt\/homebrew)\//.test(p)) return true;
   return false;
 }
 
@@ -1853,33 +1836,6 @@ function _wireTabEvents(body) {
     });
   });
 
-  // Mobile: swipe left/right anywhere in the body to move to the next/previous
-  // tab. Guarded so it ignores vertical scrolls, tiny moves, and form fields.
-  if (!body._swipeWired) {
-    body._swipeWired = true;
-    let _sx = null, _sy = null;
-    body.addEventListener('touchstart', (e) => {
-      // Ignore swipes that start in a horizontally-scrollable tag row — those
-      // should scroll the chips, not flip the tab.
-      if (window.innerWidth > 768 || e.touches.length !== 1
-          || e.target.closest('input, textarea, select, .doclib-lang-chips')) { _sx = null; return; }
-      _sx = e.touches[0].clientX; _sy = e.touches[0].clientY;
-    }, { passive: true });
-    body.addEventListener('touchend', (e) => {
-      if (_sx === null) return;
-      const dx = e.changedTouches[0].clientX - _sx;
-      const dy = e.changedTouches[0].clientY - _sy;
-      _sx = null;
-      // Require a clear horizontal swipe (>60px and mostly horizontal).
-      if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.5) return;
-      const tabs = [...body.querySelectorAll('.cookbook-tab')];
-      const idx = tabs.findIndex(t => t.classList.contains('active'));
-      if (idx < 0) return;
-      const next = dx < 0 ? idx + 1 : idx - 1;   // swipe left → next tab
-      if (next >= 0 && next < tabs.length) tabs[next].click();
-    }, { passive: true });
-  }
-
   // Sync server form DOM → _envState.servers
   function _syncServers() {
     const entries = document.querySelectorAll('.cookbook-server-entry');
@@ -2935,7 +2891,8 @@ function _renderRecipes() {
   // (what category + free text) sit together; the more advanced
   // levers (Engine / Quant / Context) live to the right.
   html += '<input type="text" class="cookbook-field-input hwfit-search" id="hwfit-search" aria-label="Search models" placeholder="Search models..." />';
-  html += '<span class="hwfit-engine-wrap">';
+  html += '</div><details class="tool-options"><summary>Hardware and model filters</summary>';
+  html += '<div class="hwfit-toolbar"><span class="hwfit-engine-wrap">';
   html += '<select class="cookbook-field-input hwfit-engine" id="hwfit-engine" style="display:none;" title="Filter by serving engine">';
   html += '<option value="">Engine</option>';
   html += '<option value="llamacpp">llama.cpp</option>';
@@ -2986,6 +2943,7 @@ function _renderRecipes() {
   html += '<option value="speed">Speed</option><option value="params">Params</option>';
   html += '<option value="context">Context</option></select>';
   html += '</div>';
+  html += '</details>';
   html += '<div class="hwfit-manual-panel hidden" id="hwfit-manual-panel">';
   html += '<span class="hwfit-manual-note" style="font-size:10px;opacity:0.6;width:100%;margin-bottom:2px;">Simulator — these values REPLACE detected hardware.</span>';
   html += '<select class="hwfit-manual-mode"><option value="gpu">GPU</option><option value="ram">RAM</option></select>';
@@ -3194,7 +3152,6 @@ export async function open(opts) {
   try {
   // Invalidate any pending close() animation handlers so they won't re-hide us
   _closeGen++;
-  // Clear any leftover inline styles from a previous swipe-dismiss or close animation
   const _content = modal.querySelector('.modal-content');
   if (_content) {
     _content.classList.remove('modal-closing', 'sheet-ready', 'cookbook-modal-entering');
@@ -3249,9 +3206,6 @@ export async function open(opts) {
   // tmux, the cookbook just lost track of it).
   try { _selfHealStaleTasks({ oneShot: true }); } catch {}
   if (_content) {
-    // Put the panel in its entering state before it becomes visible. On
-    // mobile, showing first and adding the class a frame later can paint the
-    // sheet at its final position, which makes the slide-up look like a snap.
     _content.classList.add('cookbook-modal-entering');
   }
   modal.classList.remove('hidden');
@@ -3424,7 +3378,6 @@ document.addEventListener('DOMContentLoaded', () => {
   const modal = document.getElementById('cookbook-modal');
   if (modal) {
     modal.addEventListener('click', (e) => {
-      if (uiModule.isTouchInsideModal()) return;
       if (e.target === modal) close();
     });
   }

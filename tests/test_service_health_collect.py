@@ -35,13 +35,12 @@ def test_collect_service_health_shape(monkeypatch):
     # Avoid touching real data sources / network.
     monkeypatch.setattr(sh, "_gather_inputs", lambda: {
         "settings": {"search_provider": "disabled"},
-        "integrations": [],
         "endpoints": [],
     })
     out = asyncio.run(sh.collect_service_health(_Store(True), _Store(True)))
     assert set(out) == {"overall", "services", "timestamp"}
     names = {s["name"] for s in out["services"]}
-    assert names == {"chromadb", "searxng", "ntfy", "providers"}
+    assert names == {"chromadb", "searxng", "providers"}
     # Chroma healthy, everything else disabled → overall ok.
     assert out["overall"] == sh.OK
 
@@ -51,7 +50,7 @@ def test_collect_service_health_shape(monkeypatch):
 @pytest.mark.parametrize("raw,expected", [
     ("http://user:pass@host:8080/path?api_key=secret#frag", "http://host:8080/path"),
     ("https://admin:hunter2@searx.example.com/", "https://searx.example.com"),
-    ("http://ntfy.local:80?token=abc", "http://ntfy.local:80"),
+    ("http://example.local:80?token=abc", "http://example.local:80"),
     ("host:8080", "host:8080"),
     ("", ""),
     (None, ""),
@@ -85,7 +84,7 @@ def test_collect_runs_subsystems_concurrently(monkeypatch):
     import asyncio
     import time
     monkeypatch.setattr(sh, "_gather_inputs", lambda: {
-        "settings": {}, "integrations": [], "accounts": [], "endpoints": [],
+        "settings": {}, "accounts": [], "endpoints": [],
     })
 
     def slow(name):
@@ -95,7 +94,6 @@ def test_collect_runs_subsystems_concurrently(monkeypatch):
         return _fn
 
     monkeypatch.setattr(sh, "searxng_health", slow("searxng"))
-    monkeypatch.setattr(sh, "ntfy_health", slow("ntfy"))
     monkeypatch.setattr(sh, "providers_health", slow("providers"))
 
     t0 = time.monotonic()
@@ -103,7 +101,7 @@ def test_collect_runs_subsystems_concurrently(monkeypatch):
     elapsed = time.monotonic() - t0
     assert elapsed < 1.5, f"subsystems not concurrent: took {elapsed:.1f}s"
     assert {s["name"] for s in out["services"]} == {
-        "chromadb", "searxng", "ntfy", "providers"}
+        "chromadb", "searxng", "providers"}
 
 
 def test_collect_aggregate_deadline_yields_controlled_result(monkeypatch):
@@ -115,7 +113,7 @@ def test_collect_aggregate_deadline_yields_controlled_result(monkeypatch):
     monkeypatch.setattr(sh, "_AGGREGATE_DEADLINE", 0.5)
     monkeypatch.setattr(sh, "_SUBSYSTEM_DEADLINE", 0.4)
     monkeypatch.setattr(sh, "_gather_inputs", lambda: {
-        "settings": {}, "integrations": [], "accounts": [], "endpoints": [],
+        "settings": {}, "accounts": [], "endpoints": [],
     })
 
     async def _slow_gather(*coros, **_k):

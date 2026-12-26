@@ -176,69 +176,6 @@ import { bindMenuDismiss, dismissOrRemove } from './escMenuStack.js';
     scrollArea.classList.toggle('is-at-right', atRight);
   }
 
-  // Mobile swipe-to-dismiss for the doc sheet. Mirrors the shared bottom-sheet
-  // gesture in ui.js (finger-following drag, velocity-based dismiss, rubber-band
-  // on up-drag, spring snap-back) so it feels identical to the other windows —
-  // but dismisses through the doc panel's own closePanel() lifecycle.
-  function _wireSwipeDismiss(el) {
-    if (!el) return;
-    const DISMISS_THRESHOLD = 50;    // px
-    const VELOCITY_THRESHOLD = 0.3;  // px/ms — fast flick dismisses below threshold
-    const RUBBER_RESISTANCE = 0.35;  // resistance when dragging up past origin
-    let startY = 0, startX = 0, lastY = 0, lastT = 0, velocity = 0;
-    let dragging = false, cancelled = false;
-    const getPane = () => document.getElementById('doc-editor-pane');
-    let pane = null;
-
-    el.addEventListener('touchstart', (e) => {
-      if (window.innerWidth > 768 || e.touches.length !== 1) return;
-      pane = getPane();
-      if (!pane) return;
-      const t = e.touches[0];
-      startY = t.clientY; startX = t.clientX; lastY = startY; lastT = e.timeStamp;
-      velocity = 0; dragging = false; cancelled = false;
-    }, { passive: true });
-
-    el.addEventListener('touchmove', (e) => {
-      if (cancelled || !pane || window.innerWidth > 768) return;
-      const t = e.touches[0];
-      const dx = Math.abs(t.clientX - startX);
-      const dy = t.clientY - startY;
-      if (!dragging) {
-        if (dx > 40 && dx > Math.abs(dy) * 2) { cancelled = true; return; } // horizontal → tab scroll
-        if (Math.abs(dy) > 8) {
-          dragging = true;
-          // Clear the open animation — its `both` fill-mode otherwise pins
-          // transform and overrides our inline finger-following transform.
-          pane.style.animation = 'none';
-          pane.style.transition = 'none';
-          pane.style.willChange = 'transform';
-        } else return;
-      }
-      const dt = e.timeStamp - lastT;
-      if (dt > 0) velocity = velocity * 0.6 + ((t.clientY - lastY) / dt) * 0.4;
-      lastY = t.clientY; lastT = e.timeStamp;
-      e.preventDefault();
-      pane.style.transform = dy > 0 ? `translateY(${dy}px)` : `translateY(${dy * RUBBER_RESISTANCE}px)`;
-    }, { passive: false });
-
-    const endSwipe = () => {
-      if (!dragging || !pane) { pane = null; return; }
-      const p = pane; pane = null; dragging = false;
-      p.style.willChange = '';
-      const dy = lastY - startY;
-      const shouldDismiss = dy > DISMISS_THRESHOLD || (dy > 20 && velocity > VELOCITY_THRESHOLD);
-      if (shouldDismiss) {
-        closePanel('down');
-      } else {
-        p.style.transition = 'transform 0.25s cubic-bezier(0.2, 0.9, 0.3, 1.05)';
-        p.style.transform = '';
-        setTimeout(() => { p.style.transition = ''; }, 260);
-      }
-    };
-    el.addEventListener('touchend', endSwipe, { passive: true });
-    el.addEventListener('touchcancel', endSwipe, { passive: true });
-  }
 
   function renderTabs() {
     if (_isEditingTabTitle) return;  // Don't rebuild while editing a title
@@ -296,8 +233,6 @@ import { bindMenuDismiss, dismissOrRemove } from './escMenuStack.js';
       scrollArea.addEventListener('scroll', () => updateArrowVisibility(scrollArea, leftBtn, rightBtn));
     }
 
-    // Mobile: the tab bar doubles as a drag zone — swipe down to dismiss.
-    if (!tabBar._swipeWired) { tabBar._swipeWired = true; _wireSwipeDismiss(tabBar); }
 
     // Bring the clicked tab fully into view — the scroll area has an 18px
     // fade-mask at each edge plus the < / > arrow buttons; without this, the
@@ -557,25 +492,8 @@ import { bindMenuDismiss, dismissOrRemove } from './escMenuStack.js';
         || /<!--\s*pdf_source\s+upload_id="[^"]+"/.test(c);
   }
 
-  // Force the on-screen keyboard down on touch. Firefox mobile ignores a plain
-  // blur, so use the readonly trick (a readonly field shows no keyboard), then
-  // drop readonly so the user can type again.
-  function _dismissDocKb() {
-    if (!(('ontouchstart' in window) || (navigator.maxTouchPoints || 0) > 0)) return;
-    const ta = document.getElementById('doc-editor-textarea');
-    const ae = document.activeElement;
-    const el = (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA')) ? ae : ta;
-    if (!el) return;
-    try {
-      el.setAttribute('readonly', 'readonly');
-      el.blur();
-      setTimeout(() => { try { el.removeAttribute('readonly'); } catch (_) {} }, 120);
-    } catch (_) { try { el.blur(); } catch (_) {} }
-  }
-
   async function _downloadFilledPdf() {
     if (!activeDocId) return;
-    _dismissDocKb();   // export shouldn't leave the keyboard up
     await _saveActiveDocBeforeExport();
     try {
       const r = await fetch(`${API_BASE}/api/document/${activeDocId}/export-pdf`);
@@ -1383,15 +1301,11 @@ import { bindMenuDismiss, dismissOrRemove } from './escMenuStack.js';
       input.style.cssText = `width:100%;height:100%;box-sizing:border-box;border:1px dashed color-mix(in srgb, var(--accent, var(--red)) 65%, transparent);background:color-mix(in srgb, var(--accent, var(--red)) 10%, transparent);font-family:inherit;font-size:1.5cqh;line-height:${lh};padding:1px 4px;color:#111;resize:none;overflow:auto;white-space:pre-wrap;`;
     }
 
-    // Touch devices have no cursor, so the hover/proximity reveal never fires —
-    // there, show the handles permanently and make them finger-sized so the
-    // box edges are actually grabbable.
-    const _isTouch = typeof matchMedia === 'function' && matchMedia('(hover: none)').matches;
-    const HS = _isTouch ? 28 : 20;       // handle size (px)
+    const HS = 20;       // handle size (px)
     // Sit the handles just outside the box — inner edge meets the corner (no
     // gap, no overlap) so they don't cover the text you're typing but stay close.
     const OFF = -HS;
-    const HIDE = _isTouch ? '' : 'none'; // initial display ('' = shown on touch)
+    const HIDE = 'none';
 
     // × delete button
     const del = document.createElement('button');
@@ -1431,7 +1345,7 @@ import { bindMenuDismiss, dismissOrRemove } from './escMenuStack.js';
       resize.style.display = v;
       if (menuBtn) menuBtn.style.display = v;
     };
-    if (!_isTouch) {
+    {
       wrap.addEventListener('mouseenter', () => _setHandlesVisible(true));
       // Handles intentionally sit outside the annotation rectangle. Hiding on
       // wrap mouseleave makes them disappear while moving toward those controls;
@@ -1979,12 +1893,6 @@ import { bindMenuDismiss, dismissOrRemove } from './escMenuStack.js';
     }
   }
 
-  // Hide the top header bar when nothing in it is visible. With Undo + the type
-  // picker moved to the footer, a plain doc on mobile would otherwise show an
-  // empty bar (the "second footer"). Reflow-free (reads inline display only) so
-  // it's safe to call from _syncHeaderActions on every stream patch. On desktop
-  // the bar always shows (it still hosts Fullscreen + the version badge); on
-  // mobile it shows only when a contextual control is active.
   function _syncHeaderBarVisibility() {
     const hdr = document.getElementById('doc-editor-actions');
     if (!hdr) return;
@@ -2188,8 +2096,6 @@ import { bindMenuDismiss, dismissOrRemove } from './escMenuStack.js';
     if (_mdPreview) _mdPreview.classList.toggle('md-preview-active', lang === 'markdown' && !!_mdActive);
     if (mdToolbar && mdToolbar._syncOverflow) requestAnimationFrame(mdToolbar._syncOverflow);
 
-    // Now that the contextual buttons' visibility is settled, collapse the bar
-    // if it ended up empty (the common plain-doc-on-mobile case).
     _syncHeaderBarVisibility();
   }
 
@@ -2653,39 +2559,8 @@ import { bindMenuDismiss, dismissOrRemove } from './escMenuStack.js';
     const pane = document.createElement('div');
     pane.id = 'doc-editor-pane';
     pane.className = 'doc-editor-pane';
-    // ── Mobile: make toolbar/footer buttons work on the FIRST tap with the
-    // keyboard up ──
-    // Normally a tap while the keyboard is open is eaten by the OS keyboard
-    // dismissal and the button's click never fires ("nothing triggers"). Keep
-    // the field focused through the press so the tap isn't consumed, then
-    // re-dispatch the click on release so the action fires on the first tap.
-    // The action handler itself decides whether to then drop the keyboard
-    // (Undo/Export/Close do; Format/Copy keep it). Touch only — desktop is
-    // untouched.
-    {
-      let _kbBtn = null;
-      pane.addEventListener('pointerdown', (e) => {
-        _kbBtn = null;
-        if (e.pointerType !== 'touch') return;
-        const btn = e.target.closest && e.target.closest('button');
-        if (!btn) return;
-        const ae = document.activeElement;
-        if (!(ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA'))) return;
-        e.preventDefault();   // keep focus; this cancels the native touch click
-        _kbBtn = btn;
-      }, true);
-      pane.addEventListener('pointerup', (e) => {
-        const btn = _kbBtn; _kbBtn = null;
-        if (!btn) return;
-        if (e.target.closest && e.target.closest('button') === btn) {
-          btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
-        }
-      }, true);
-      pane.addEventListener('pointercancel', () => { _kbBtn = null; }, true);
-    }
     pane.innerHTML = `
       <input type="hidden" id="doc-title-input" value="" />
-      <div class="doc-mobile-grabber" id="doc-mobile-grabber" aria-hidden="true"></div>
       <div class="doc-editor-header" id="doc-editor-actions">
         <button id="doc-undo-btn" class="doc-action-icon-btn" title="Undo (Ctrl+Z)" style="gap:4px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg><span style="font-size:11px;">Undo</span></button>
         <button id="doc-header-preview-btn" class="doc-action-icon-btn" title="Run / Preview" style="display:none;opacity:0.85;gap:4px;"></button>
@@ -2795,11 +2670,6 @@ import { bindMenuDismiss, dismissOrRemove } from './escMenuStack.js';
         </div>
         <div id="doc-version-list" class="doc-version-list"></div>
       </div>
-      <div id="doc-mobile-footer" class="doc-mobile-footer">
-        <button id="doc-mobile-close" class="doc-mobile-footer-btn" type="button">Unlink</button>
-        <span style="flex:1"></span>
-        <button id="doc-mobile-copy" class="doc-mobile-footer-btn" type="button">Copy</button>
-      </div>
     `;
 
     // Consolidate into a SINGLE action bar: move Undo + the type picker out of
@@ -2839,9 +2709,6 @@ import { bindMenuDismiss, dismissOrRemove } from './escMenuStack.js';
           if (_streamInd)    _split.before(_streamInd);
         }
       }
-      // iOS keeps the soft keyboard up when you tap a <button> (it doesn't blur
-      // the focused textarea), so it lingers after you've typed. Dismiss it on
-      // any footer control tap.
       if (_footer) _footer.addEventListener('pointerdown', (e) => {
         if (!e.target.closest('button, select')) return;
         const _ta = document.getElementById('doc-editor-textarea');
@@ -2973,9 +2840,6 @@ import { bindMenuDismiss, dismissOrRemove } from './escMenuStack.js';
       _obs.observe(document.body, { childList: true, subtree: true });
     }
 
-    // Mobile grab handle — swipe down to dismiss (like the other sheet windows).
-    _wireSwipeDismiss(document.getElementById('doc-mobile-grabber'));
-    document.getElementById('doc-mobile-grabber')?.addEventListener('click', () => closePanel('down'));
 
     // Wire up events
     document.getElementById('doc-close-btn')?.addEventListener('click', () => closePanel('down'));
@@ -2985,10 +2849,6 @@ import { bindMenuDismiss, dismissOrRemove } from './escMenuStack.js';
       saveDocument({ silent: false, forceVersion: true });
     });
     document.getElementById('doc-footer-export-btn')?.addEventListener('click', (e) => showExportMenu(null, e.currentTarget.getBoundingClientRect()));
-    // Mobile footer: Close the current doc + Copy its content (replaces the
-    // per-tab × on small screens, mirroring the other sheet windows' Close footer).
-    document.getElementById('doc-mobile-close')?.addEventListener('click', () => { if (activeDocId) closeTab(activeDocId); });
-    document.getElementById('doc-mobile-copy')?.addEventListener('click', () => copyDocument());
     // Save, copy, run, export, delete, preview toggles are now in per-tab context menu
     document.getElementById('doc-version-badge').addEventListener('click', toggleVersionHistory);
     document.getElementById('doc-version-close').addEventListener('click', _closeVersionPanel);
@@ -3322,7 +3182,6 @@ import { bindMenuDismiss, dismissOrRemove } from './escMenuStack.js';
       if (ta) {
         ta.focus();   // execCommand('undo') needs the textarea focused
         document.execCommand('undo');
-        _dismissDocKb();   // then force the keyboard back down on touch
       }
     });
 
@@ -3795,11 +3654,6 @@ import { bindMenuDismiss, dismissOrRemove } from './escMenuStack.js';
     const before = ta.value;
     let ok = false;
     try { ok = document.execCommand('insertText', false, text); } catch (_) { ok = false; }
-    // execCommand('insertText') keeps native undo working. It silently no-ops on
-    // some mobile browsers though — so ONLY when it changed nothing do we splice
-    // the value directly (using the pre-edit value + original range, so we never
-    // double-insert). execCommand fires its own input event; the splice path
-    // dispatches one manually.
     if (!ok && ta.value === before) {
       ta.value = before.slice(0, from) + text + before.slice(to);
       ta.selectionStart = ta.selectionEnd = from + text.length;
@@ -3948,9 +3802,6 @@ import { bindMenuDismiss, dismissOrRemove } from './escMenuStack.js';
     const kind = toggleBtn.dataset.dd;
     const now = Date.now();
     const existing = document.getElementById('doc-md-dd-menu');
-    // Mobile fires a duplicate/ghost click right after the real one. If it lands
-    // on the same toggle it would re-toggle the menu shut the instant it opened.
-    // Ignore a same-kind re-invocation within 400ms so the menu stays up.
     if (existing && existing.dataset.dd === kind && (now - _mdDdOpenedAt) < 400) return;
     const prevKind = existing && existing.dataset.dd;
     if (existing) existing.remove();
@@ -3998,7 +3849,6 @@ import { bindMenuDismiss, dismissOrRemove } from './escMenuStack.js';
         ev.stopImmediatePropagation?.();
       }
       if (ev && ev.type === 'click') {
-        // Ignore the ghost/duplicate click mobile fires right after opening.
         if (Date.now() - _mdDdOpenedAt < 400) return;
         if (menu.contains(ev.target) || toggleBtn.contains(ev.target)) return;
       }
@@ -4026,15 +3876,6 @@ import { bindMenuDismiss, dismissOrRemove } from './escMenuStack.js';
     const overflowMenu = document.getElementById('md-toolbar-overflow-menu');
     const undoBtn = document.getElementById('md-toolbar-undo');
 
-    // Click handler for format buttons + the grouped dropdown toggles. The menu
-    // is appended to <body> (not nested in the toolbar) so the draggable panel's
-    // CSS transform doesn't reparent its fixed positioning or clip it.
-    // Keep the editor's focus + selection when a format button / dropdown
-    // toggle is pressed. Without this the button steals focus on press, which
-    // collapses the textarea selection (so B/I/S apply to nothing) and, on
-    // mobile, drops the keyboard — whose viewport resize then instantly closes
-    // any dropdown that just opened. Preventing the default mousedown keeps the
-    // textarea focused, so formatting hits the live selection and menus stay up.
     toolbar.addEventListener('mousedown', (e) => {
       if (e.target.closest('[data-md], .md-dd-toggle, .emoji-picker-btn, .md-toolbar-attach-btn')) e.preventDefault();
     });
@@ -4073,29 +3914,6 @@ import { bindMenuDismiss, dismissOrRemove } from './escMenuStack.js';
     scrollLeftBtn?.addEventListener('click', () => itemsWrap.scrollTo({ left: 0, behavior: 'smooth' }));
     scrollRightBtn?.addEventListener('click', () => itemsWrap.scrollTo({ left: itemsWrap.scrollWidth, behavior: 'smooth' }));
     itemsWrap?.addEventListener('scroll', updateScrollArrows, { passive: true });
-    if (itemsWrap) {
-      let swipeStartX = 0;
-      let swipeStartY = 0;
-      let swipeStartScroll = 0;
-      itemsWrap.addEventListener('touchstart', (e) => {
-        const t = e.touches && e.touches[0];
-        if (!t) return;
-        swipeStartX = t.clientX;
-        swipeStartY = t.clientY;
-        swipeStartScroll = itemsWrap.scrollLeft;
-      }, { passive: true });
-      itemsWrap.addEventListener('touchend', (e) => {
-        const t = e.changedTouches && e.changedTouches[0];
-        if (!t) return;
-        const dx = t.clientX - swipeStartX;
-        const dy = t.clientY - swipeStartY;
-        if (Math.abs(dx) < 42 || Math.abs(dx) < Math.abs(dy) * 1.4) return;
-        const maxScroll = Math.max(0, itemsWrap.scrollWidth - itemsWrap.clientWidth);
-        const page = Math.max(90, Math.round(itemsWrap.clientWidth * 0.75));
-        const nextLeft = Math.max(0, Math.min(maxScroll, swipeStartScroll - Math.sign(dx) * page));
-        itemsWrap.scrollTo({ left: nextLeft, behavior: 'smooth' });
-      }, { passive: true });
-    }
     if (window.ResizeObserver && itemsWrap) {
       new ResizeObserver(updateScrollArrows).observe(itemsWrap);
     }
@@ -4355,19 +4173,6 @@ import { bindMenuDismiss, dismissOrRemove } from './escMenuStack.js';
       return;
     }
     isOpen = false;
-    // On touch, closing the doc should leave the keyboard DOWN. The tap blurs
-    // the textarea (keyboard starts down), but a stray refocus during teardown
-    // (the view behind regaining focus, etc.) was bouncing it back up. Blur any
-    // focused field now and again after the close settles to keep it down.
-    if (direction !== 'down' && (('ontouchstart' in window) || (navigator.maxTouchPoints || 0) > 0)) {
-      const _dropKb = () => {
-        const ae = document.activeElement;
-        if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA')) { try { ae.blur(); } catch (_) {} }
-      };
-      _dropKb();
-      requestAnimationFrame(_dropKb);
-      setTimeout(_dropKb, 80);
-    }
     // Save current state
     saveCurrentToMap();
 
@@ -4392,11 +4197,6 @@ import { bindMenuDismiss, dismissOrRemove } from './escMenuStack.js';
     const divider = document.getElementById('doc-divider');
 
     const _finishClose = () => {
-      // If the panel was reopened during the slide-out animation (close →
-      // reopen fast, e.g. close a draft then immediately compose a new one),
-      // bail — otherwise this stale close strips doc-view after the new open
-      // re-added it, and the fresh pane drops into the desktop split layout
-      // (renders as a narrow "sidebar" on mobile).
       if (isOpen) { if (pane) pane.remove(); if (divider) divider.remove(); return; }
       document.body.classList.remove('doc-view');
       const container = document.getElementById('chat-container');
@@ -4414,8 +4214,7 @@ import { bindMenuDismiss, dismissOrRemove } from './escMenuStack.js';
       // Determine slide direction
       let transform;
       if (direction === 'down') {
-        // Full slide off-screen on mobile (sheet dismiss); small nudge on desktop.
-        transform = window.innerWidth <= 768 ? 'translateY(100%)' : 'translateY(30px)';
+        transform = 'translateY(30px)';
       } else {
         const fromLeft = pane.classList.contains('doc-left');
         transform = fromLeft ? 'translateX(-40px)' : 'translateX(40px)';
@@ -5199,10 +4998,6 @@ import { bindMenuDismiss, dismissOrRemove } from './escMenuStack.js';
   if (typeof window !== 'undefined') {
     window.addEventListener('resize', _scheduleSelRerender);
   }
-  // Observe the textarea itself so internal layout changes (sidebar
-  // collapse, panel snap, mobile keyboard show/hide) also trigger a
-  // re-render. The observer attaches lazily on first selection so we
-  // don't churn before the editor mounts.
   let _selResizeObserver = null;
   function _ensureSelResizeObserver() {
     if (_selResizeObserver || typeof ResizeObserver === 'undefined') return;
@@ -5215,11 +5010,6 @@ import { bindMenuDismiss, dismissOrRemove } from './escMenuStack.js';
   /** Update selection tracking, show badge + persistent highlight.
    *  Each new selection is added (pinned). Click without selecting to clear all. */
   function updateSelectionState() {
-    // The mirror measurement below uses the textarea's live computed metrics,
-    // so pinned selections remain valid with wrapped lines, larger font sizes,
-    // mobile widths, and non-fullscreen panes. Older code disabled selection
-    // whenever wrapping was detected; increasing the document font made that
-    // path fire constantly, so selecting text appeared to stop working.
     _ensureSelResizeObserver();
     const textarea = document.getElementById('doc-editor-textarea');
     if (!textarea) return;
@@ -5654,15 +5444,12 @@ import { bindMenuDismiss, dismissOrRemove } from './escMenuStack.js';
       card.style.top = clampedTop + 'px';
 
       const paneRect = pane.getBoundingClientRect();
-      const isMobile = window.innerWidth <= 768;
-      if (!isMobile) {
-        if (paneRect.right + 270 < window.innerWidth) {
-          card.style.left = (paneRect.right + 16) + 'px';
-          card.style.right = '';
-        } else {
-          card.style.left = '';
-          card.style.right = (window.innerWidth - paneRect.left + 16) + 'px';
-        }
+      if (paneRect.right + 270 < window.innerWidth) {
+        card.style.left = (paneRect.right + 16) + 'px';
+        card.style.right = '';
+      } else {
+        card.style.left = '';
+        card.style.right = (window.innerWidth - paneRect.left + 16) + 'px';
       }
 
       // Also position the highlight overlay
@@ -7785,7 +7572,6 @@ import { bindMenuDismiss, dismissOrRemove } from './escMenuStack.js';
           if (
             existingDoc.title === data.title
             && existingDoc.sessionId === curSession
-            && true
           ) {
             reuseId = existingId;
             break;
@@ -7957,8 +7743,7 @@ import { bindMenuDismiss, dismissOrRemove } from './escMenuStack.js';
 
       // Position next to sidebar on desktop
       const sidebar = document.getElementById('sidebar');
-      const isMobile = window.innerWidth <= 768;
-      if (!isMobile && sidebar) {
+      if (sidebar) {
         const sidebarRight = sidebar.classList.contains('right-side');
         const collapsed = document.body.classList.contains('sidebar-collapsed');
         if (sidebarRight || collapsed) {
@@ -7968,12 +7753,6 @@ import { bindMenuDismiss, dismissOrRemove } from './escMenuStack.js';
           panel.style.left = sidebar.offsetWidth + 'px';
           panel.style.right = 'auto';
         }
-      } else if (isMobile) {
-        // Clear any stale inline positioning from a prior desktop open so the
-        // mobile bottom-sheet (CSS) isn't pushed off-screen.
-        panel.style.left = '';
-        panel.style.right = '';
-        panel.style.top = '';
       }
 
       // Move panel to body so it's not clipped by doc pane overflow

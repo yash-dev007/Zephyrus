@@ -82,10 +82,10 @@ FG_SUBTLE = "#939393"
 FG_STRONG = "#f1f1f1"
 BORDER = "#373737"
 BORDER_CONTROL = "#757575"
-ACCENT = "#8da5cb"
+ACCENT = "#e5e5e5"
 
 
-def test_ice_arctic_palette_is_the_only_root_definition():
+def test_monochrome_palette_is_the_only_root_definition():
     css = _style_text()
 
     root_block = _root_block(css)
@@ -113,7 +113,7 @@ def test_neutral_ramp_carries_no_blue_hue():
     css = _style_text()
     root_block = _root_block(css)
 
-    for token in (FG, FG_MUTED, FG_SUBTLE, FG_STRONG, BORDER, BORDER_CONTROL):
+    for token in (FG, FG_MUTED, FG_SUBTLE, FG_STRONG, BORDER, BORDER_CONTROL, ACCENT):
         assert token in root_block, f"{token} missing from :root"
         r, g, b = (int(token[i : i + 2], 16) / 255 for i in (1, 3, 5))
         hue, sat, _ = colorsys.rgb_to_hsv(r, g, b)
@@ -132,7 +132,7 @@ def test_status_tokens_never_collide_with_the_accent():
     root_block = _root_block(css)
 
     assert f"--accent: {ACCENT};" in root_block
-    assert "--accent-ink: #b4c6e4;" in root_block
+    assert "--accent-ink: #f5f5f5;" in root_block
     assert "--danger: #ff5f56;" in root_block
     assert "--success: #3ddc84;" in root_block
     assert "--warn: #fbbf24;" in root_block
@@ -158,12 +158,12 @@ def test_login_palette_matches_app_root():
         f"--fg-muted: {FG_MUTED}",
         f"--fg-subtle: {FG_SUBTLE}",
         f"--accent: {ACCENT}",
-        "--accent-ink: #b4c6e4",
-        "--accent-hover: #9fb5da",
-        "--surface-2: #0c0e14",
-        "--surface-3: #121620",
-        "--surface-4: #191f2c",
-        "--elevated: #202738",
+        "--accent-ink: #f5f5f5",
+        "--accent-hover: #ffffff",
+        "--surface-2: #0e0e0e",
+        "--surface-3: #161616",
+        "--surface-4: #1e1e1e",
+        "--elevated: #242424",
         "--danger: #ff5f56",
     ):
         assert token in css_root, f"{token} missing from style.css :root"

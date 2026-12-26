@@ -1140,7 +1140,7 @@ def setup_shell_routes() -> APIRouter:
             {
                 "name": "tmux",
                 "pip": "",
-                "desc": "Required for Linux/Termux Cookbook background downloads and serves",
+                "desc": "Required for Linux Cookbook background downloads and serves",
                 "category": "System",
                 "target": "remote",
                 "kind": "system",

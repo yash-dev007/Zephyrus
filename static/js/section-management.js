@@ -119,12 +119,6 @@ export function initSectionDrag(Storage, loadUIVis) {
   const sidebarInner = sidebar ? sidebar.querySelector('.sidebar-inner') : null;
   if (!sidebarInner) return;
 
-  // Disable draggable on mobile to prevent scroll interference
-  if ('ontouchstart' in window) {
-    document.querySelectorAll('.section[draggable]').forEach(s => {
-      s.setAttribute('draggable', 'false');
-    });
-  }
 
   let draggedSection = null;
   let placeholder = null;

@@ -2120,12 +2120,7 @@ function _ensureTourStyles() {
       .tour-btn-arrow.disabled{opacity:0.15;pointer-events:none}
       .tour-btn-skip{font-size:0.72rem;padding:3px 10px;opacity:0.35;border-color:transparent!important}
       .tour-btn-skip:hover{opacity:0.6}
-      .tour-btn-arrow-pulse{opacity:1;border-color:var(--accent,var(--red));color:var(--accent,var(--red));
-        animation:tour-arrow-pulse 1.2s ease-in-out infinite}
-      @keyframes tour-arrow-pulse{
-        0%,100%{box-shadow:0 0 0 0 color-mix(in srgb,var(--accent,var(--red)) 50%,transparent)}
-        50%    {box-shadow:0 0 0 6px color-mix(in srgb,var(--accent,var(--red)) 0%,transparent)}
-      }
+      .tour-btn-arrow-pulse{opacity:1;border-color:var(--accent,var(--red));color:var(--accent,var(--red))}
     `;
     document.head.appendChild(s);
   }
@@ -2412,7 +2407,7 @@ async function _cmdDemo(args, ctx) {
   // Floating halo overlay — positioned over a target via getBoundingClientRect.
   // Returns a handle with .update() and .destroy(). We use this instead of a
   // CSS class on the target because per-target styles (outline, box-shadow)
-  // and clipping ancestors otherwise eat the glow.
+  // and clipping ancestors otherwise eat the outline.
   function makeHalo(target) {
     const halo = document.createElement('div');
     halo.className = 'tour-halo';
@@ -2451,7 +2446,7 @@ async function _cmdDemo(args, ctx) {
 
       const clickMode = mode === 'click';
       // Steps that advance on a domain event (message submitted) also get the
-      // click-style "breathing" halo so they feel inviting. We intentionally
+      // same outline as click targets. We intentionally
       // exclude `#model-picker-btn` from this list — the model-picker step
       // used to hide its arrows AND not click-advance, leaving the user with
       // a halo that did nothing if they didn't actually pick a model. It now
@@ -3498,15 +3493,9 @@ function _ensureSetupSpotlightStyles() {
   s.id = 'setup-spotlight-styles';
   s.textContent = `
     .setup-spotlight-halo{position:fixed;z-index:10000;pointer-events:none;border:2px solid var(--accent,var(--red));
-      border-radius:10px;box-shadow:0 0 0 4px color-mix(in srgb,var(--accent,var(--red)) 18%,transparent),
-      0 0 22px color-mix(in srgb,var(--accent,var(--red)) 42%,transparent);
+      border-radius:10px;
       opacity:0;transition:opacity .22s ease-out,transform .22s ease-out;transform:scale(.985)}
     .setup-spotlight-halo.visible{opacity:1;transform:scale(1)}
-    .setup-spotlight-halo.breathing{animation:setupSpotlightBreathe 1.65s ease-in-out infinite}
-    @keyframes setupSpotlightBreathe{
-      0%,100%{box-shadow:0 0 0 3px color-mix(in srgb,var(--accent,var(--red)) 14%,transparent),0 0 16px color-mix(in srgb,var(--accent,var(--red)) 30%,transparent);transform:scale(.992)}
-      50%{box-shadow:0 0 0 6px color-mix(in srgb,var(--accent,var(--red)) 24%,transparent),0 0 30px color-mix(in srgb,var(--accent,var(--red)) 54%,transparent);transform:scale(1.006)}
-    }
     .setup-inline-link{appearance:none;border:0;background:transparent;color:var(--accent,var(--red));font:inherit;font-weight:700;
       padding:0;cursor:pointer;text-decoration:underline;text-underline-offset:2px}
     .setup-inline-link:hover{color:var(--fg)}
@@ -3530,7 +3519,6 @@ function _showSetupSpotlight(selector, duration = 1800, options = {}) {
   target.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
   const halo = document.createElement('div');
   halo.className = 'setup-spotlight-halo';
-  if (options.breathe) halo.classList.add('breathing');
   document.body.appendChild(halo);
   const update = () => {
     const r = target.getBoundingClientRect();

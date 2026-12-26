@@ -85,11 +85,10 @@ def test_no_browsing_also_skips_automatic_url_fetches(monkeypatch):
     def no_network(*args, **kwargs):
         pytest.fail("Opted-out user message triggered a lookup")
 
-    monkeypatch.setattr("src.chat_handler.fetch_youtube_comments", no_network)
     monkeypatch.setattr("src.chat_processor.fetch_webpage_content", no_network)
     monkeypatch.setattr("src.chat_processor.comprehensive_web_search", no_network)
     monkeypatch.setattr("src.llm_core.llm_call", no_network)
-    message = "Don't browse. Compare https://example.org and https://youtu.be/dQw4w9WgXcQ as strings."
+    message = "Don't browse. Compare https://example.org and https://example.net as strings."
     session = SimpleNamespace(model="test", endpoint_url="local", headers={})
     handler = SimpleNamespace(upload_handler=None)
     asyncio.run(ChatHandler.preprocess_message(handler, message, [], session))

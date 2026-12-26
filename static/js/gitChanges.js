@@ -175,7 +175,7 @@ export function initChanges() {
   const bar = document.getElementById('app-topbar');
   const panel = document.createElement('aside');
   panel.id = 'git-panel';
-  panel.className = 'git-drawer';
+  panel.className = 'review-panel git-drawer';
   panel.hidden = true;
   panel.setAttribute('aria-label', 'Project changes');
   panel.innerHTML = '<div class="git-content"></div><p role="status"></p>';
@@ -267,9 +267,11 @@ export function initChanges() {
     }, quiet);
   }
   function visible(show) {
+    // Background tool events must not replace Activity while it is being read.
+    if (show && activity.getAttribute('aria-expanded') === 'true') return;
     clearTimeout(refreshTimer);
     panel.hidden = !show;
-    chat.classList.toggle('git-open', show);
+    chat.classList.toggle('review-open', show);
     button.setAttribute('aria-expanded', String(show));
     changes.cancel();
     changes.reset();
@@ -277,6 +279,7 @@ export function initChanges() {
     refreshSources();
   }
   button.onclick = () => {
+    if (activity.getAttribute('aria-expanded') === 'true') activity.click();
     dismissed = !panel.hidden;
     visible(!dismissed);
   };

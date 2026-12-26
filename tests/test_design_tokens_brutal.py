@@ -259,8 +259,6 @@ def test_tail_borders_are_micro():
 
 def test_tail_important_discipline():
     probe = _strip_block(TAIL, "@media (max-width: 768px)")
-    # desktop-guard overrides (e.g. the 40px send key that must not beat the
-    # mobile 48px touch rule) are the sanctioned counterpart of mobile rules
     probe = _strip_block(probe, "@media (min-width: 769px)")
     # reduced-motion kills need !important to beat every animation — sanctioned
     probe = _strip_block(probe, "@media (prefers-reduced-motion: reduce)")
@@ -268,7 +266,7 @@ def test_tail_important_discipline():
         r"#sidebar-toggle-btn\s*\{[^}]*\}", "", probe, flags=re.DOTALL
     )
     probe = re.sub(r"/\*.*?\*/", "", probe, flags=re.DOTALL)
-    assert "!important" not in probe, "!important outside mobile/desktop/toggle rules"
+    assert "!important" not in probe, "!important outside desktop/toggle rules"
 
 
 def test_tail_shadows_are_two_layer_tokens_or_none():
@@ -335,73 +333,6 @@ def test_response_bubbles_follow_black_theme():
 # 4. responsiveness
 # --------------------------------------------------------------------------
 
-def test_viewport_meta_covers_notch_and_keyboard():
-    assert "viewport-fit=cover" in HTML
-    assert "interactive-widget=resizes-content" in HTML
-
-
-def test_mobile_breakpoint_exists_and_tagline_wraps():
-    assert "@media (max-width: 768px)" in CSS
-    assert "white-space: normal;" in TAIL  # mobile tagline must not clip
-
-
-def _mobile_blob() -> str:
-    blobs = []
-    for m in re.finditer(r"@media\s*\(max-width:\s*768px\)", CSS):
-        k = CSS.find("{", m.end())
-        depth, p = 0, k
-        while p < len(CSS):
-            if CSS[p] == "{":
-                depth += 1
-            elif CSS[p] == "}":
-                depth -= 1
-                if depth == 0:
-                    break
-            p += 1
-        blobs.append(CSS[k:p])
-    return "\n".join(blobs)
-
-
-def _rule_min_height(blob: str, selector: str) -> int | None:
-    m = re.search(
-        re.escape(selector) + r"\s*\{([^}]*)\}", blob, flags=re.DOTALL
-    )
-    if not m:
-        return None
-    h = re.search(r"min-height\s*:\s*(\d+)px", m.group(1))
-    return int(h.group(1)) if h else None
-
-
-def test_touch_targets_meet_44px_floor():
-    """Message-path + modal + sidebar controls hit the 44px touch floor.
-
-    Scoped to interactive controls on purpose: a blanket scan also flags
-    non-interactive containers (headers, badges, chips) and the email/memory
-    toolbars, which deliberately run dense 30-38px rows (their compactness is
-    the design, with the larger compose control beside them).
-    """
-    blob = _mobile_blob()
-    assert "44px" in blob, "no 44px touch targets in mobile rules"
-    for sel in (
-        ".mode-toggle-btn",
-        ".input-icon-btn",
-        ".close-btn",
-        "#sidebar-new-chat-btn",
-    ):
-        h = _rule_min_height(blob, sel)
-        # selector may share a grouped rule (".close-btn,\n.modal-close {")
-        if h is None:
-            m = re.search(
-                r"([^{}]*" + re.escape(sel) + r"[^{}]*)\{([^}]*)\}",
-                blob,
-                flags=re.DOTALL,
-            )
-            assert m, f"{sel} has no mobile rule at all"
-            h2 = re.search(r"min-height\s*:\s*(\d+)px", m.group(2))
-            h = int(h2.group(1)) if h2 else None
-        assert h is not None and h >= 44, f"{sel} touch height is {h}px (< 44)"
-
-
 def test_reduced_motion_blanket_covers_all_animation():
     gates = re.findall(
         r"@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{", CSS
@@ -427,8 +358,3 @@ def test_reduced_motion_blanket_covers_all_animation():
         if k < star_rule.start() < p:
             inside_gate = True
     assert inside_gate, "blanket kill exists but is NOT inside a reduced-motion gate"
-
-
-def test_dynamic_viewport_and_safe_areas():
-    assert "100dvh" in CSS
-    assert "env(safe-area-inset-" in CSS

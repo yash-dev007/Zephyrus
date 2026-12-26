@@ -158,15 +158,14 @@ DEFAULT_SETTINGS = {
     # library can grow beyond this; cleanup/retirement is an explicit review flow.
     "skill_max_injected": 3,
     # Reminders
-    "reminder_channel": "browser",   # "browser" | "ntfy" | "webhook"
+    "reminder_channel": "browser",   # "browser" | "webhook"
     "reminder_llm_synthesis": False,
     "reminder_llm_persona": "",
-    "reminder_ntfy_topic": "Reminders",
     # Generic outbound webhook channel: pick any saved Integration as the
     # target and supply a JSON payload template. Use {{title}} and {{message}}
     # as placeholders — they are JSON-escaped before substitution, so the
     # rendered string is always valid JSON. Works with Discord, Slack, Teams,
-    # ntfy (JSON mode), or any service that accepts a POST with a JSON body.
+    # or any service that accepts a POST with a JSON body.
     "reminder_webhook_integration_id": "",
     "reminder_webhook_payload_template": "",
     # Keyboard shortcuts (action: key combination)
@@ -213,15 +212,17 @@ def load_settings() -> dict:
             saved = json.load(f)
         if not isinstance(saved, dict):
             raise ValueError("settings must be an object")
-        if saved.get("reminder_channel") == "email":
+        if saved.get("reminder_channel", "browser") not in ("browser", "webhook"):
             saved["reminder_channel"] = "browser"
             try:
                 from core.atomic_io import atomic_write_json
                 atomic_write_json(SETTINGS_FILE, saved, indent=2)
             except OSError as exc:
                 logger.warning("Could not persist legacy reminder channel migration: %s", exc)
-        # Ignore retired voice preferences in existing settings files.
-        saved = {k: v for k, v in saved.items() if not k.startswith(("tts_", "stt_"))}
+        # Ignore retired voice and reminder preferences from older installations.
+        saved = {k: v for k, v in saved.items()
+                 if not k.startswith(("tts_", "stt_"))
+                 and (not k.startswith("reminder_") or k in DEFAULT_SETTINGS)}
         merged = {**DEFAULT_SETTINGS, **saved}
     except (FileNotFoundError, PermissionError, json.JSONDecodeError, ValueError):
         merged = dict(DEFAULT_SETTINGS)
@@ -232,7 +233,7 @@ def load_settings() -> dict:
 def save_settings(settings: dict):
     """Persist settings to disk (atomic; see core.atomic_io)."""
     from core.atomic_io import atomic_write_json
-    if settings.get("reminder_channel") == "email":
+    if settings.get("reminder_channel", "browser") not in ("browser", "webhook"):
         settings = {**settings, "reminder_channel": "browser"}
     atomic_write_json(SETTINGS_FILE, settings, indent=2)
     _invalidate_caches()

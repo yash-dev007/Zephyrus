@@ -60,7 +60,6 @@ def _build_context_harness(monkeypatch, chat_helpers, history):
             enhanced_message=message,
             user_content=message,
             text_for_context=message,
-            youtube_comments=[],
             attachment_meta=[],
         )
 

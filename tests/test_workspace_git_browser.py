@@ -4,7 +4,7 @@ import pytest
 from tests.test_slash_composer_browser import ComposerFixture, run_browser_checks
 
 
-@pytest.mark.parametrize("width", [320, 390, 1366, 1920])
+@pytest.mark.parametrize("width", [1366, 1920])
 def test_changes_drawer(tmp_path, width):
     class Fixture(ComposerFixture):
         def do_GET(self):
@@ -40,6 +40,7 @@ try {
   };
   const ws = await import('/static/js/workspace.js');
   await import('/static/js/topbar.js');
+  (await import('/static/js/workbench.js')).initWorkbench(ws);
   ws.setWorkspace('/demo');
   const toggle = await find('#project-changes');
   check(toggle.getBoundingClientRect().right <= innerWidth, 'toolbar overflow');
@@ -152,6 +153,24 @@ try {
   toggle.click();
   jump.click();
   check(history.scrollHeight - history.scrollTop - history.clientHeight <= 2 && jump.tabIndex === -1, 'jump missed latest message');
+  const activity = document.querySelector('#topbar-activity-btn');
+  const changesWidth = panel.offsetWidth;
+  activity.click();
+  const sidebar = await find('#activity-panel');
+  check(panel.hidden && sidebar.offsetWidth === changesWidth, 'Activity must use the Changes slot');
+  check(!document.querySelector('dialog[open]') && !input.closest('[inert]'), 'Activity blocked chat');
+  check(sidebar.contains(document.activeElement), 'Activity did not receive focus');
+  document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}));
+  check(sidebar.hidden && document.activeElement === activity && activity.getAttribute('aria-expanded') === 'false',
+    'Escape did not close Activity and restore focus');
+  activity.click();
+  send();
+  check(panel.hidden && !sidebar.hidden, 'stream displaced Activity');
+  toggle.click();
+  check(!panel.hidden && sidebar.hidden, 'Changes did not replace Activity');
+  activity.click();
+  sidebar.querySelector('.workbench-close').click();
+  check(sidebar.hidden && !chat.classList.contains('review-open'), 'sidebar left space behind');
   result.textContent='passed';
 } catch (e) { result.textContent=String(e.stack || e); }
 </script>"""

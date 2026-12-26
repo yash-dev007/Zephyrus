@@ -11,7 +11,7 @@ the codebase, you are probably right to stay away.
 - Fresh install smoke tests on Linux, macOS, and Windows. Docker, native Python,
   and WSL all need coverage.
 
-- Integration audit: do integrations even work? Confirm what works, what needs setup docs, and what should be removed or hidden. 
+- Integration audit: do integrations even work? Confirm what works, what needs setup docs, and what should be removed or hidden.
 - Cookbook reliability on other computers. This is probably the area most likely to need work across different machines, GPUs, drivers, shells, and Python environments.
 - Cookbook SGLang support across platforms. Make sure SGLang setup/serve works
   predictably on Linux, Windows/WSL, macOS where possible, Docker, and common
@@ -35,7 +35,7 @@ the codebase, you are probably right to stay away.
 - Skill/tool prompt-injection audit. User-editable skills, notes, documents,
   fetched pages, and memories should be treated as untrusted data. Keep testing
   whether models follow malicious instructions from those surfaces.
-- Better degraded-state reporting for ChromaDB, SearXNG, email, ntfy, and provider probes.
+- Better degraded-state reporting for ChromaDB, SearXNG, email, and provider probes.
 - Email performance audit. Fetching, searching, opening, deleting, and sending
   email can feel slow, especially over IMAP/SMTP providers with high latency.
   Need someone who knows mail performance to profile the current flow, identify
@@ -49,7 +49,6 @@ the codebase, you are probably right to stay away.
 - Tour core helper. The onboarding tours have too much copy-pasted scaffolding; promote a shared `tour-core.js` helper before adding more tours.
 - Modal/window positioning cleanup. Some window controls have improved, but the
   underlying popup/dropdown/fixed-position behavior is still too fragile.
-- Mobile media override discoverability. A lot of "CSS did not move" bugs are mobile `@media` overrides of the same selector; comments or linting around desktop/mobile paired rules would help.
 - Dead code pass for old routes, stale feature flags, and unused UI states.
 
 ## Frontend
@@ -61,7 +60,6 @@ the codebase, you are probably right to stay away.
   agent to read, update, summarize, and turn into actions. Todos should be
   assignable to an agent from the UI, possibly through a button, task action,
   or dedicated skill/tool flow.
-- Mobile gallery/editor polish. Easier to launch/download inpaint model or any missing pieces.
 - Accessibility pass: keyboard navigation, focus states, contrast, reduced motion.
 - Improve empty states and error messages on fresh installs.
 - Tighten first-run setup, hints, and tours so they do not repeat or fight each other.
@@ -80,11 +78,8 @@ Theming is gone entirely: the theme system, presets, picker, and switcher were a
 removed, and there is now a single UI. Its palette was later redesigned from the
 original green Terminal look to **Ice / Arctic** — black surfaces, cool grey-blue
 text, one ice-blue accent, green reserved for added/success semantics. Don't
-propose new themes or a light mode — see
-`docs/superpowers/specs/2026-10-07-design-system-foundation-design.md` for why there is
-no runtime theme layer, and
-`docs/superpowers/specs/2026-10-07-design-system-foundation-design.md` for the palette
-and its rules.
+propose new themes or a light mode - the palette and its rules live in the
+`:root` block of `static/style.css` and the visual rules in `CONTRIBUTING.md`.
 
 A design-system pass then landed on top of that palette. The outcome is a real
 elevation model instead of hairlines (six-step `--surface-*` ladder), an eight-step
@@ -94,6 +89,6 @@ durations, a hybrid font split (`--font-ui` sans for chrome, `--font-content`
 Fira Code for the transcript and code), and — the load-bearing change — **two
 border weights**, because a single value cannot be both a divider and a WCAG
 1.4.11 control edge on a multi-step surface ladder. Tokens, decisions and
-tradeoffs: `docs/superpowers/specs/2026-10-07-design-system-foundation-design.md`.
+tradeoffs: `static/style.css` and `CONTRIBUTING.md`.
 This is foundation work, not a feature area: it removes visual drift rather than
 adding surface area, and don't propose extending it into theming.

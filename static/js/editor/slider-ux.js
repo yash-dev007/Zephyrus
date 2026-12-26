@@ -7,7 +7,6 @@
  *   2. Floating value bubble above the thumb during drag.
  *      Desktop: only the layer-opacity slider gets a bubble (the
  *      eraser-row sliders already show a value chip on the right).
- *      Mobile: every slider in the editor gets a bubble.
  *   3. Click the value chip to type a number directly — replaces
  *      the span with an inline input until blur/Enter.
  *
@@ -76,12 +75,7 @@ export function wireSliderUx({ registerDocClickAway }) {
   }
 
   const slidingTimers = new WeakMap();
-  // Desktop: only the layer-opacity slider gets the bubble (eraser-
-  // rows have their own chip). Mobile: every slider gets one.
-  const isMobileSliders = window.matchMedia('(max-width: 820px)').matches;
-  const SLIDER_SEL = isMobileSliders
-    ? '.ge-layer-opacity, .ge-eraser-row input[type="range"], .ge-control-row input[type="range"], .ge-adj-row input[type="range"]'
-    : '.ge-layer-opacity';
+  const SLIDER_SEL = '.ge-layer-opacity';
 
   container.addEventListener('pointerdown', (e) => {
     const slider = e.target.closest(SLIDER_SEL);

@@ -348,15 +348,6 @@ function _openSkillMenu(btn, card, name) {
   mk(_ICON.test, 'Audit', {}, () => _auditAllSkills());
   mk(_ICON.del, 'Delete', { danger: true }, () => _deleteSkill(name, card));
 
-  // Mobile-only Cancel — mirrors the documents/brain popup pattern. CSS
-  // hides `.dropdown-cancel-mobile` on desktop where outside-click already
-  // dismisses cleanly.
-  const cancelItem = document.createElement('button');
-  cancelItem.className = 'skill-kebab-item dropdown-cancel-mobile';
-  cancelItem.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg><span>Cancel</span>';
-  cancelItem.addEventListener('click', (e) => { e.stopPropagation(); close(); });
-  menu.appendChild(cancelItem);
-
   document.body.appendChild(menu);
   // Override the CSS z-index (100002) with a value derived from the live
   // tool-window stack so the kebab menu stays above its modal even after the
@@ -365,8 +356,6 @@ function _openSkillMenu(btn, card, name) {
   const r = btn.getBoundingClientRect();
   menu.style.top = (r.bottom + 4) + 'px';
   menu.style.right = Math.max(6, window.innerWidth - r.right) + 'px';
-  // Keep it on-screen (mobile): flip above the button if it would overflow the
-  // bottom, clamp the left edge, and cap the height as a last resort.
   const mr = menu.getBoundingClientRect();
   if (mr.bottom > window.innerHeight - 6) {
     menu.style.top = Math.max(6, r.top - mr.height - 4) + 'px';
@@ -562,7 +551,6 @@ function _buildSkillCard(sk, dm) {
 
   // Click to expand/collapse (unless in select mode → toggle checkbox).
   card.addEventListener('click', (e) => {
-    if (card._suppressNextClick) { card._suppressNextClick = false; return; }
     if (e.target.closest('button, input, textarea')) return;
     // While editing, a click on the card body (outside the textarea) must
     // NOT collapse the card — that silently discards unsaved edits. Only
@@ -576,33 +564,6 @@ function _buildSkillCard(sk, dm) {
     _expandSkillCard(card, name);
   });
 
-  // Long-press anywhere on the card opens the kebab dropdown — mirrors the
-  // documents library + brain memory pattern. Skip when touch starts on a
-  // button/input so per-control handlers keep working.
-  {
-    const kebab = header.querySelector('.skill-kebab-btn');
-    let hold = null;
-    let start = null;
-    const _lpCancel = () => { if (hold) { clearTimeout(hold); hold = null; } start = null; };
-    card.addEventListener('pointerdown', (e) => {
-      if (e.target.closest('.skill-kebab-btn, .skill-select-cb, button, input, textarea')) return;
-      if (card.querySelector('.skill-md-editor')) return;
-      start = { x: e.clientX, y: e.clientY };
-      hold = setTimeout(() => {
-        hold = null;
-        card._suppressNextClick = true;
-        setTimeout(() => { card._suppressNextClick = false; }, 400);
-        if (navigator.vibrate) try { navigator.vibrate(15); } catch {}
-        if (kebab) kebab.click();
-      }, 500);
-    });
-    card.addEventListener('pointermove', (e) => {
-      if (!start) return;
-      if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 10) _lpCancel();
-    });
-    card.addEventListener('pointerup', _lpCancel);
-    card.addEventListener('pointercancel', _lpCancel);
-  }
 
   card.dataset.skillSection = 'user';
   return card;
@@ -641,16 +602,6 @@ function renderSkillsList() {
   const selectBtn = document.getElementById('skills-select-btn');
   if (selectBtn) selectBtn.disabled = false;
 
-  // Library-style cards: a compact bar that expands in-place to show the
-  // SKILL.md, with a footer (Delete left; Edit / Run / Approve right).
-  // Reuses the proven .doclib-card / .doclib-card-preview /
-  // .doclib-card-expanded-actions markup so the desktop+mobile expand +
-  // footer behaviour matches the document/chat library exactly.
-  //
-  // #skills-list itself becomes the .doclib-grid (rather than a nested
-  // grid) so the global "hide non-grid children when a card is expanded"
-  // rule (.admin-card:has(.doclib-card-expanded) > *:not(.doclib-grid))
-  // doesn't hide the list container along with everything else.
   container.classList.add('doclib-grid');
   const fragment = document.createDocumentFragment();
   for (const sk of sorted) fragment.appendChild(_buildSkillCard(sk, duplicateGroups.get(sk.name || sk.id)));
@@ -695,7 +646,6 @@ function _collapseSkillCardEl(c) {
   const pr = c.querySelector('.skill-md-pre') || c.querySelector('.skill-md-editor');
   if (pv) { pv.style.removeProperty('height'); pv.style.removeProperty('flex'); pv.style.removeProperty('max-height'); }
   if (pr) { pr.style.removeProperty('height'); pr.style.removeProperty('flex'); }
-  if (c._fillH) window.removeEventListener('resize', c._fillH);
 }
 
 async function _expandSkillCard(card, name) {
@@ -716,65 +666,8 @@ async function _expandSkillCard(card, name) {
   card.classList.add('doclib-card-expanded');
   card.querySelector('.skill-card-textcol').setAttribute('aria-expanded', 'true');
   if (switching) card.classList.add('skill-expand-instant');
-  // Explicit class on the admin-card so CSS doesn't depend on :has()
-  // (Firefox mobile builds without :has left the expand at ~50%).
   if (adminCard) adminCard.classList.add('skills-has-expanded');
   if (grid) grid.scrollTop = 0;
-
-  // Firefox doesn't treat the absolutely-positioned card's stretched height
-  // (inset:0) or height:100% as DEFINITE, so grid/flex children won't fill.
-  // Pin an explicit px height = the card's already-rendered height. A px
-  // value is unambiguously definite, so the preview + <pre> finally fill.
-  card._fillH = () => {
-    // Reset any prior inline heights so we measure the natural box first
-    // (and so switching desktop<->mobile never leaves stale px values).
-    card.style.removeProperty('height');
-    const preview = card.querySelector('.doclib-card-preview');
-    const header = card.querySelector('.skill-card-header');
-    const pre = card.querySelector('.skill-md-editor') || card.querySelector('.skill-md-pre');
-    if (preview) { preview.style.removeProperty('height'); preview.style.removeProperty('flex'); preview.style.removeProperty('max-height'); }
-    if (pre) { pre.style.removeProperty('height'); pre.style.removeProperty('flex'); }
-
-    // The px-pinning is ONLY for the mobile layout (position:absolute fill,
-    // where Firefox won't propagate a definite height). On desktop the card
-    // expands via normal flex/flow — pinning measured heights there just
-    // under-sizes it. So bail on desktop and let the CSS handle it.
-    if (!window.matchMedia('(max-width: 768px)').matches) return;
-
-    const cardH = card.getBoundingClientRect().height;
-    if (cardH <= 0) return;
-    card.style.setProperty('height', cardH + 'px', 'important');
-    if (!preview) return;
-
-    const px = (el, prop) => parseFloat(getComputedStyle(el)[prop]) || 0;
-    const headerH = header ? header.getBoundingClientRect().height : 0;
-    const cardPad = px(card, 'paddingTop') + px(card, 'paddingBottom');
-    const previewH = Math.max(0, cardH - headerH - cardPad);
-    // Force the preview to an explicit height (flex:none so nothing fights it).
-    // A max-height (~335px, resolved from a % rule) was capping it — clear it.
-    preview.style.setProperty('flex', '0 0 auto', 'important');
-    preview.style.setProperty('max-height', 'none', 'important');
-    preview.style.setProperty('height', previewH + 'px', 'important');
-
-    if (pre) {
-      // Pre = preview height minus its non-pre siblings (footer, warn banner).
-      const prevPad = px(preview, 'paddingTop') + px(preview, 'paddingBottom');
-      let siblings = 0;
-      for (const child of preview.children) {
-        if (child !== pre) siblings += child.getBoundingClientRect().height;
-      }
-      const preH = Math.max(0, previewH - prevPad - siblings);
-      pre.style.setProperty('height', preH + 'px', 'important');
-      pre.style.setProperty('flex', '0 0 auto', 'important');
-    }
-  };
-  // Size SYNCHRONOUSLY (not in rAF) so the pinned heights are in place before
-  // the browser's first paint of the expanded card. Running it a frame later
-  // let the first frame paint at content-height, then snap — the "explosion"
-  // that showed on the first expand (when the SKILL.md was still loading).
-  card._fillH();
-  window.addEventListener('resize', card._fillH);
-
   const pre = card.querySelector('.skill-md-pre');
   if (pre && !card._mdLoaded) {
     pre.textContent = 'Loading…';
@@ -829,11 +722,9 @@ async function _toggleSkillEdit(card, name) {
     cancel.remove();
     edit.innerHTML = label;
     pre.style.removeProperty('display');
-    card._fillH?.();
     edit.focus();
   };
   edit.before(cancel);
-  card._fillH?.();
 }
 
 async function _saveSkillEdit(card, name) {

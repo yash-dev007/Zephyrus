@@ -2,12 +2,10 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-visual">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Zephyrus — Login</title>
 <link rel="preload" href="/static/fonts/Bubbledot.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="icon" type="image/png" sizes="32x32" href="/static/icons/favicon-32x32.png">
-<link rel="manifest" href="/static/manifest.json">
-<link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
 <script nonce="{{CSP_NONCE}}">
 (function(){
   try {
@@ -17,6 +15,7 @@
   } catch(e){}
 })();
 </script>
+<script defer src="/static/js/focusMode.js"></script>
 <style>
   @font-face { font-family: 'Bubbledot'; font-weight: 400; font-style: normal; font-display: swap; src: url('/static/fonts/Bubbledot.woff2') format('woff2'); }
   @font-face { font-family: 'Geist Pixel'; font-weight: 400; font-style: normal; font-display: swap; src: url('/static/fonts/GeistPixel.woff2') format('woff2'); }
@@ -31,10 +30,10 @@
     --bg: #000000; --panel: var(--bg); --border: #373737;
     --fg: #d2d2d2; --fg-muted: #a3a3a3; --fg-subtle: #939393;
     --border-control: #757575;
-    --accent: #8da5cb; --accent-ink: #b4c6e4; --accent-hover: #9fb5da; --danger: #ff5f56;
+    --accent: #e5e5e5; --accent-ink: #f5f5f5; --accent-hover: #ffffff; --danger: #ff5f56;
     --bg-effect-intensity: 1;
-    --surface-1: #000000; --surface-2: #0c0e14; --surface-3: #121620;
-    --surface-4: #191f2c; --elevated: #202738;
+    --surface-1: #000000; --surface-2: #0e0e0e; --surface-3: #161616;
+    --surface-4: #1e1e1e; --elevated: #242424;
     --border-subtle: #1f1f1f;
     --fg-strong: #f1f1f1;
     --font-ui: 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
@@ -199,7 +198,6 @@
     border-radius: 12px;
     background: radial-gradient(circle at 50% 40%, rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0.025));
     border: 1px solid rgba(255, 255, 255, 0.16);
-    box-shadow: 0 0 24px rgba(255, 255, 255, 0.08);
     flex-shrink: 0;
   }
 
@@ -209,7 +207,7 @@
     height: 36px;
     object-fit: contain;
     user-select: none;
-    filter: grayscale(1) brightness(1.75) contrast(1.2) drop-shadow(0 0 10px rgba(255, 255, 255, 0.32));
+    filter: grayscale(1) brightness(1.75) contrast(1.2);
   }
 
   .brand-wordmark {
@@ -285,7 +283,7 @@
     color: var(--fg-strong);
     font-size: var(--text-md);
     font-family: var(--font-content);
-    transition: border-color 180ms ease, box-shadow 180ms ease, background-color 180ms ease;
+    transition: border-color 180ms ease, background-color 180ms ease;
   }
 
   input:not(.remember-check):not(.otp-digit)::placeholder {
@@ -293,22 +291,12 @@
     opacity: 0.72;
   }
 
-  input:not(.remember-check):hover {
-    border-color: #444444;
-  }
-
   input:not(.remember-check):focus {
     outline: none;
     background: var(--surface-2);
-    border-color: var(--accent);
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 10%, transparent);
   }
 
-  @media (hover: none) and (pointer: coarse) {
-    input:not(.remember-check) { font-size: 16px !important; }
-  }
-
-  input:focus-visible, a:focus-visible, button:focus-visible {
+  :root[data-keyboard] input:focus-visible, a:focus-visible, button:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
   }
@@ -395,13 +383,12 @@
     border: 1.5px solid var(--fg-muted);
     background: transparent;
     position: relative;
-    transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease;
+    transition: border-color 150ms ease, background-color 150ms ease;
   }
 
   .remember-toggle .remember-check:checked + .remember-dot {
     border-color: var(--accent);
     background: var(--accent);
-    box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 25%, transparent);
   }
 
   .remember-toggle .remember-check:checked + .remember-dot::after {
@@ -439,7 +426,7 @@
     font-variant-numeric: tabular-nums;
     text-align: center;
     caret-color: var(--accent);
-    transition: border-color 160ms ease, box-shadow 160ms ease, background-color 160ms ease;
+    transition: border-color 160ms ease, background-color 160ms ease;
   }
 
   .otp-digit.is-filled {
@@ -454,8 +441,6 @@
   .otp-digit:focus {
     outline: none;
     background: var(--surface-2);
-    border-color: var(--accent);
-    box-shadow: 0 0 0 1px var(--accent), 0 0 16px color-mix(in srgb, var(--accent) 10%, transparent);
   }
 
   .backup-code-wrap {
@@ -556,7 +541,7 @@
 
   @keyframes login-spin { to { transform: rotate(360deg); } }
 
-  /* Stack cleanly on tablets and phones */
+  /* Stack the login panels in narrow windows */
   @media (max-width: 780px) {
     body { padding: var(--space-4) var(--space-3); }
     .card {
@@ -571,16 +556,16 @@
       border-bottom: 1px solid rgba(255, 255, 255, 0.075);
     }
     .sphere-stage {
-      width: 186px;
-      height: 186px;
+      width: 132px;
+      height: 132px;
     }
     .sphere-stage::before {
-      width: 164px;
-      height: 164px;
+      width: 116px;
+      height: 116px;
     }
     .sphere-canvas {
-      width: 186px;
-      height: 186px;
+      width: 132px;
+      height: 132px;
     }
     .form-pane {
       padding: var(--space-6) var(--space-5) var(--space-6);
@@ -1328,32 +1313,6 @@
   wireToggle('pwToggleConfirm', 'confirmPassword');
 })();
 
-// Prevent login button and eye toggles from stealing focus on mobile
-document.querySelectorAll('#submitBtn, .pw-toggle').forEach(btn => {
-  btn.addEventListener('touchstart', (e) => { e.preventDefault(); }, { passive: false });
-  btn.addEventListener('touchend', (e) => {
-    e.preventDefault();
-    btn.click();
-  });
-});
-
-// Mobile keyboard: shift layout when virtual keyboard opens
-if (window.visualViewport) {
-  window.visualViewport.addEventListener('resize', () => {
-    const vvh = window.visualViewport.height;
-    const wh = window.innerHeight;
-    if (vvh < wh * 0.8) {
-      document.body.style.justifyContent = 'flex-start';
-      document.body.style.paddingTop = '4vh';
-      if (document.activeElement && document.activeElement.tagName === 'INPUT') {
-        document.activeElement.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      }
-    } else {
-      document.body.style.justifyContent = '';
-      document.body.style.paddingTop = '';
-    }
-  });
-}
 </script>
 </body>
 </html>

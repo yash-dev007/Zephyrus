@@ -83,7 +83,6 @@ class PreprocessedMessage:
     enhanced_message: str
     user_content: Any  # str or list (multimodal)
     text_for_context: str
-    youtube_comments: list
     attachment_meta: list
 
 
@@ -425,7 +424,7 @@ async def preprocess(
     allow_document_creation: bool = True,
 ) -> PreprocessedMessage:
     """Run chat_handler.preprocess_message and wrap the result."""
-    enhanced, user_content, text_ctx, yt_comments, att_meta = (
+    enhanced, user_content, text_ctx, att_meta = (
         await chat_handler.preprocess_message(
             message,
             att_ids,
@@ -439,7 +438,6 @@ async def preprocess(
         enhanced_message=enhanced,
         user_content=user_content,
         text_for_context=text_ctx,
-        youtube_comments=yt_comments,
         attachment_meta=att_meta,
     )
 
@@ -732,7 +730,7 @@ async def build_chat_context(
     # Preset
     preset = extract_preset(chat_handler, preset_id)
 
-    # Preprocess message (CoT, YouTube, VL images, build content). The
+    # Preprocess message (CoT, VL images, build content). The
     # auto_opened_docs collector captures any docs created server-side
     # (e.g. fillable PDF → markdown editor doc) so the chat route can
     # announce them to the frontend before streaming.
@@ -822,10 +820,6 @@ async def build_chat_context(
     # Inject pre-fetched search context
     if search_context and allow_tool_preprocessing and not casual_low_signal:
         preface.append(untrusted_context_message("prefetched search context", search_context))
-
-    # YouTube comments
-    for comment in preprocessed.youtube_comments:
-        preface.append(untrusted_context_message("youtube comments", comment))
 
     # Normalize model ID. Prefer cached endpoint models so group chat does not
     # re-hit slow local /models endpoints on every participant turn.

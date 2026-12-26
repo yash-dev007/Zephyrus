@@ -461,7 +461,6 @@ async def _build_context_owner_probe(monkeypatch, request_state):
             enhanced_message=message,
             user_content=message,
             text_for_context=message,
-            youtube_comments=[],
             attachment_meta=[],
         )
 

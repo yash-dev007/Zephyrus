@@ -1020,28 +1020,6 @@ function _rerenderCachedModels() {
     });
   }
 
-  // Long-press anywhere on a cached model card → click its ⋮ menu, so
-  // mobile users don't have to hit the small 3-dot target precisely.
-  list.querySelectorAll('.memory-item').forEach(item => {
-    const menuBtn = item.querySelector('.hwfit-cached-menu-btn');
-    if (!menuBtn || item.dataset.lpWired === '1') return;
-    item.dataset.lpWired = '1';
-    let _t = null;
-    let _y = 0;
-    const _cancel = () => { if (_t) { clearTimeout(_t); _t = null; } };
-    item.addEventListener('touchstart', (e) => {
-      if (e.target.closest('button, a, input, textarea, .hwfit-cached-dropdown')) return;
-      _y = e.touches?.[0]?.clientY ?? 0;
-      _t = setTimeout(() => { _t = null; try { menuBtn.click(); } catch {} }, 500);
-    }, { passive: true });
-    item.addEventListener('touchmove', (e) => {
-      const y = e.touches?.[0]?.clientY ?? 0;
-      if (Math.abs(y - _y) > 8) _cancel();
-    }, { passive: true });
-    item.addEventListener('touchend', _cancel, { passive: true });
-    item.addEventListener('touchcancel', _cancel, { passive: true });
-  });
-
   // Wire menu on each cached model
   list.querySelectorAll('.hwfit-cached-menu-btn').forEach(btn => {
     btn.addEventListener('click', (e) => {
@@ -1069,8 +1047,6 @@ function _rerenderCachedModels() {
       dropdown.className = 'hwfit-cached-dropdown';
       dropdown._anchor = btn;
       btn.classList.add('cookbook-menu-active');
-      // Shared close — used by every item, the mobile Cancel, outside-click,
-      // and the Escape arbiter (reassigned to the registry-aware close below).
       let closeDropdown = () => { dropdown.remove(); btn.classList.remove('cookbook-menu-active'); };
       const _di = (svg) => `<span class="dropdown-icon">${svg}</span>`;
       const _serveIco = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg>';
@@ -1136,21 +1112,9 @@ function _rerenderCachedModels() {
         });
         dropdown.appendChild(div);
       }
-      // Mobile-only Cancel — gives an explicit close on touch devices where
-      // outside-tap-to-close is fiddly. Hidden on desktop via CSS.
-      const _cancelIco = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
-      const cancelDiv = document.createElement('div');
-      cancelDiv.className = 'dropdown-item-compact dropdown-cancel-mobile';
-      cancelDiv.innerHTML = _di(_cancelIco) + '<span>Cancel</span>';
-      cancelDiv.addEventListener('click', () => { closeDropdown(); });
-      dropdown.appendChild(cancelDiv);
       const rect = btn.getBoundingClientRect();
       dropdown.style.cssText = `position:fixed;z-index:${topPortalZ()};visibility:hidden;top:0;right:${window.innerWidth-rect.right}px;background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:4px;box-shadow:0 8px 24px rgba(0,0,0,0.3);font-size:12px;`;
       document.body.appendChild(dropdown);
-      // Clamp into the VISIBLE area (visualViewport, not innerHeight — they differ
-      // on mobile under the dynamic toolbar). Flip above the button if there's no
-      // room below, else clamp to the visible bottom edge, so it never runs
-      // off-screen / grows the page.
       {
         const vv = window.visualViewport;
         const viewTop = vv ? vv.offsetTop : 0;
@@ -1637,12 +1601,6 @@ function _rerenderCachedModels() {
       const panel = item.querySelector('.hwfit-serve-panel');
       // Scroll the serve panel into view within its nearest scrollable ancestor
       requestAnimationFrame(() => panel.scrollIntoView({ block: 'nearest', behavior: 'smooth' }));
-      // Firefox-mobile fallback: the CSS that grows the cached-list and
-      // expanded card uses :has(.doclib-card-expanded), which Firefox
-      // mobile doesn't support — so the panel stays collapsed and the
-      // form is unusable. Pin explicit px heights here. On Chromium/
-      // WebKit the !important CSS still wins, so this is a no-op there.
-      // (See project_skills_expand_firefox memory note.)
       requestAnimationFrame(() => {
         try {
           const _itemH = Math.max(item.scrollHeight, item.getBoundingClientRect().height);
@@ -1828,7 +1786,6 @@ function _rerenderCachedModels() {
         _ctxEl0.addEventListener('change', () => { _ctxEl0.dataset.autoCtx = '0'; _clampCtx(false); _updateRecommendedCtx(false); });
         _ctxEl0.addEventListener('blur', () => _clampCtx(false));
         if (_ctxCalcBtn) {
-          let _ctxAutoTouchHandled = false;
           const _runContextAuto = async () => {
             if (_ctxCalcBtn.disabled) return;
             const oldHtml = _ctxCalcBtn.innerHTML;
@@ -1859,18 +1816,9 @@ function _rerenderCachedModels() {
             _ctxEl0.dataset.autoCtx = '0';
             _clampCtx(false);
           };
-          _ctxCalcBtn.addEventListener('pointerup', (ev) => {
-            if (ev.pointerType !== 'touch') return;
-            ev.preventDefault();
-            ev.stopPropagation();
-            _ctxAutoTouchHandled = true;
-            _runContextAuto();
-            setTimeout(() => { _ctxAutoTouchHandled = false; }, 350);
-          });
           _ctxCalcBtn.addEventListener('click', async (ev) => {
             ev.preventDefault();
             ev.stopPropagation();
-            if (_ctxAutoTouchHandled) return;
             await _runContextAuto();
           });
         }
@@ -2312,9 +2260,6 @@ function _rerenderCachedModels() {
         let closeMenu = () => { dropdown.remove(); anchor.classList.remove('cookbook-menu-active'); };
         const rect = anchor.getBoundingClientRect();
         const minW = 190;
-        // Cap width/height to the viewport and start hidden — we clamp the final
-        // position after mount (below) using the menu's real measured size, so it
-        // can't run off-screen on a narrow mobile viewport.
         dropdown.style.cssText = `position:fixed;display:block;visibility:hidden;z-index:${topPortalZ()};top:0;left:0;right:auto;min-width:${minW}px;max-width:calc(100vw - 16px);max-height:calc(100vh - 24px);overflow-y:auto;box-sizing:border-box;background:var(--panel,var(--bg));border:1px solid var(--border);border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,0.3);padding:6px;font-size:11px;`;
 
         if (!modelSlots.length) {
@@ -2510,7 +2455,6 @@ function _rerenderCachedModels() {
             _launchMoreBtn.dispatchEvent(direct);
           }));
           menu.appendChild(mk('Clear Server', 'cookbook-dropdown-danger', () => _clearBtn?.click()));
-          menu.appendChild(mk('Cancel', 'dropdown-cancel-mobile', () => {}));
           const r = _launchMoreBtn.getBoundingClientRect();
           menu.style.position = 'fixed';
           menu.style.right = (window.innerWidth - r.right) + 'px';
@@ -2556,14 +2500,10 @@ function _rerenderCachedModels() {
             return it;
           };
           menu.appendChild(mk('Probe GPUs', '', () => _probeBtn?.click()));
-          menu.appendChild(mk('Cancel', 'dropdown-cancel-mobile', () => {}));
           const r = _splitArrow.getBoundingClientRect();
           menu.style.position = 'fixed';
           menu.style.right = (window.innerWidth - r.right) + 'px';
           document.body.appendChild(menu);
-          // Default open BELOW, but if there's no room (esp. on mobile where
-          // the arrow sits near the bottom of the modal) flip ABOVE so the
-          // popup isn't off-screen.
           {
             const vv = window.visualViewport;
             const viewTop = vv ? vv.offsetTop : 0;
@@ -2996,9 +2936,6 @@ function _rerenderCachedModels() {
       const _cmdTextarea = panel.querySelector('.hwfit-serve-cmd');
       if (_cmdTextarea) _cmdTextarea.addEventListener('input', () => { _cmdManuallyEdited = true; });
 
-      // Cancel button — collapses the serve config panel (same effect as
-      // tapping the row to toggle it shut). Mobile users wanted an explicit
-      // "back out" affordance next to Launch.
       const _collapsePanel = () => {
         panel._cleanupRuntimeReadiness?.();
         panel.remove();

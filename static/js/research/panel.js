@@ -151,38 +151,7 @@ function _syncResearchRail() {
       wrap.remove();
     }
   }
-  // Orbiting edge animation: faster when a job is running, slower while idle
-  // (ambient). The rAF loop in _ensureOrbit drives --research-orbit-angle on
-  // the pane element — CSS-only @property animation silently no-op'd in some
-  // browsers, so JS drives it for universal compatibility.
-  _orbitSpeedDegPerSec = running > 0 ? 60 : 22;  // 6s/rev vs ~16s/rev
-  _ensureOrbit();
   if (window._syncRailDynamic) window._syncRailDynamic();
-}
-
-// ── Orbit-angle rAF driver ─────────────────────────────────────
-// Universally-supported alternative to a CSS @property angle animation.
-// Walks --research-orbit-angle on the #research-pane element every frame
-// while the panel is open. Stops itself when the pane is gone.
-let _orbitRAF = null;
-let _orbitAngle = 0;
-let _orbitLastTs = 0;
-let _orbitSpeedDegPerSec = 22;  // idle ambient default
-function _ensureOrbit() {
-  if (_orbitRAF) return;
-  _orbitLastTs = 0;
-  const tick = (ts) => {
-    const pane = document.getElementById('research-pane');
-    if (!pane) { _orbitRAF = null; return; }  // panel closed → stop loop
-    if (_orbitLastTs) {
-      const dt = (ts - _orbitLastTs) / 1000;
-      _orbitAngle = (_orbitAngle + _orbitSpeedDegPerSec * dt) % 360;
-      pane.style.setProperty('--research-orbit-angle', _orbitAngle.toFixed(2) + 'deg');
-    }
-    _orbitLastTs = ts;
-    _orbitRAF = requestAnimationFrame(tick);
-  };
-  _orbitRAF = requestAnimationFrame(tick);
 }
 
 /** Fetch the count of saved research items and populate the header chip. */
@@ -278,8 +247,6 @@ export function openPanel(focusJobId) {
   overlay.appendChild(pane);
   document.body.appendChild(overlay);
   _previousFocus = document.activeElement;
-  // Focus the dialog itself (not the query box) so screen readers announce the
-  // title without popping the mobile keyboard.
   try { pane.focus({ preventScroll: true }); } catch { pane.focus(); }
 
   overlay.addEventListener('click', (e) => {
@@ -411,7 +378,7 @@ function _buildPanelHTML() {
         <button id="research-panel-close" class="close-btn" title="Close">&#x2716;</button>
       </div>
     </div>
-    <div class="modal-body research-pane-body" data-no-swipe-dismiss>
+    <div class="modal-body research-pane-body">
       <div class="research-new-job">
         <div class="research-query-header">
           <label for="research-query">What would you like to research?</label>
@@ -470,7 +437,7 @@ function _buildPanelHTML() {
           <button id="research-start-btn" class="research-start-btn">${_playIcon} Start</button>
         </div>
       </div>
-      <div id="research-jobs-list" class="research-jobs-list" data-no-swipe-dismiss></div>
+      <div id="research-jobs-list" class="research-jobs-list"></div>
     </div>
   `;
 }
@@ -482,20 +449,6 @@ function _animateOutThenRemove(el, removeFn) {
   el.style.opacity = '0';
   el.style.transform = 'translateX(-10px)';
   setTimeout(removeFn, 320);
-}
-
-/** Dismiss the mobile keyboard by stealing focus into a throwaway readonly
- *  input (blur() alone is often ignored on Firefox mobile). */
-function _dismissKeyboard(input) {
-  try {
-    if (input) input.blur();
-    const tmp = document.createElement('input');
-    tmp.setAttribute('readonly', 'readonly');
-    tmp.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;border:0;padding:0;';
-    document.body.appendChild(tmp);
-    tmp.focus();
-    setTimeout(() => { try { tmp.blur(); tmp.remove(); } catch {} }, 60);
-  } catch {}
 }
 
 /** Reset the category selector back to "Auto" (called after each start). */
@@ -673,7 +626,6 @@ async function _handleStart() {
   if (queuedCount > 1) {
     if (query) { _saveSettingsToStorage(); jobs.addToQueue(query, _readSettings()); queryEl.value = ''; }
     _resetCategoryToAuto();
-    if (window.innerWidth <= 768) _dismissKeyboard(queryEl);
     const total = jobs.getJobs().filter(j => j.status === 'queued').length;
     _promptParallelOrSequential(total, startBtn);
     return;
@@ -708,18 +660,15 @@ async function _handleStart() {
   _setBusy(true);
   setTimeout(() => _setBusy(false), 1500);
 
-  const _mobile = window.innerWidth <= 768;
   if (!query) {
     jobs.startAllQueued();
     _resetCategoryToAuto();
-    if (_mobile) _dismissKeyboard(queryEl);
     return;
   }
   _saveSettingsToStorage();
   const settings = _readSettings();
   queryEl.value = '';
-  // Mobile: drop the keyboard after sending; desktop: keep focus for fast follow-ups.
-  if (_mobile) _dismissKeyboard(queryEl); else queryEl.focus();
+  queryEl.focus();
   _resetCategoryToAuto();
   jobs.startJob(query, settings).catch((e) => {
     if (typeof uiModule !== 'undefined' && uiModule?.showError) uiModule.showError('Failed to start research');
@@ -921,8 +870,6 @@ function _renderJobs() {
       hint.innerHTML = '<button type="button" class="research-library-link">Saved reports</button>';
       hint.querySelector('.research-library-link').addEventListener('click', (e) => {
         e.stopPropagation();
-        // Close the research panel first so the Library opens ABOVE it on mobile
-        // (otherwise it stacks under the full-screen panel).
         closePanel();
         if (window.documentModule && window.documentModule.openLibrary) {
           window.documentModule.openLibrary({ tab: 'research' });
@@ -1264,9 +1211,6 @@ async function _copyResult(job, btn) {
     }
   } catch {}
   if (!ok) {
-    // Fallback for non-secure contexts (HTTP self-host) where navigator.clipboard
-    // is unavailable. The textarea must be in-viewport and focusable for Firefox
-    // Android / iOS Safari to allow execCommand('copy').
     const ta = document.createElement('textarea');
     ta.value = text;
     ta.readOnly = false;

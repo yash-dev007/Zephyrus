@@ -309,7 +309,7 @@ function _absoluteTime(iso) {
 function _statusDot(status) {
   const colors = { active: '#4caf50', paused: '#ff9800', completed: '#888', error: '#f44336', failed: '#f44336' };
   const c = colors[status] || '#888';
-  return `<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${c};box-shadow:0 0 6px ${c}, 0 0 3px ${c};flex-shrink:0;position:relative;top:4px;"></span>`;
+  return `<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${c};flex-shrink:0;position:relative;top:4px;"></span>`;
 }
 
 const _TASK_ICONS = {
@@ -688,8 +688,6 @@ function _renderList() {
     menuBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       const items = [];
-      // Run now stays in the kebab too for users coming from muscle-memory /
-      // mobile long-press. The expanded card also shows it next to Edit.
       if (task.status !== 'completed') items.push({ label: 'Run now', icon: '<polyline points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>', action: () => _doRunNow(task.id) });
       items.push({ label: 'Edit', icon: '<path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.12 2.12 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>', action: () => _showForm(task) });
       if (task.status === 'active') items.push({ label: 'Pause', icon: '<rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/>', action: () => _doPause(task.id) });
@@ -816,7 +814,6 @@ function _renderList() {
 
     // Title-row click: in select mode toggle the checkbox; otherwise expand.
     titleRow.addEventListener('click', (e) => {
-      if (card._suppressNextClick) return;  // long-press just opened the menu
       if (e.target.closest('.memory-item-actions')) return;
       if (_taskSelectMode) {
         if (e.target.classList.contains('memory-select-cb')) return;
@@ -829,8 +826,6 @@ function _renderList() {
       card.classList.toggle('expanded', open);
     });
 
-    // Long-press (mobile) opens the ⋮ actions menu.
-    _attachTaskLongPress(card, menuBtn);
 
     card.appendChild(content);
     list.appendChild(card);
@@ -865,28 +860,6 @@ function _esc(s) {
   return d.innerHTML;
 }
 
-// Long-press a task card (mobile) to open its ⋮ actions menu. Hold 500ms;
-// moving the finger >10px or releasing early cancels. Mirrors the library.
-function _attachTaskLongPress(card, menuBtn) {
-  let hold = null, start = null;
-  const cancel = () => { if (hold) { clearTimeout(hold); hold = null; } start = null; };
-  card.addEventListener('pointerdown', (e) => {
-    if (e.target.closest('.memory-item-actions, .memory-select-cb, button, a, input')) return;
-    start = { x: e.clientX, y: e.clientY };
-    hold = setTimeout(() => {
-      hold = null;
-      card._suppressNextClick = true;
-      setTimeout(() => { card._suppressNextClick = false; }, 400);
-      if (navigator.vibrate) { try { navigator.vibrate(15); } catch (_) {} }
-      menuBtn.click();
-    }, 500);
-  });
-  card.addEventListener('pointermove', (e) => {
-    if (start && Math.hypot(e.clientX - start.x, e.clientY - start.y) > 10) cancel();
-  });
-  card.addEventListener('pointerup', cancel);
-  card.addEventListener('pointercancel', cancel);
-}
 
 function _showTaskDropdown(anchor, items) {
   const existing = document.querySelector('.task-dropdown');
@@ -983,15 +956,15 @@ function _showPresetPicker() {
     + '</div>';
   html += '<div class="memory-list" style="max-height:none;flex:1;gap:0px;margin-top:2px;padding-right:8px;">';
   _TASK_PRESETS.forEach((p, i) => {
+    if (i === 1) html += '<details class="tool-options"><summary>More schedules, events and webhooks</summary>';
     html += `<button class="memory-item task-card" data-idx="${i}" style="cursor:pointer;text-align:left;width:100%;font-family:inherit;">
       <div style="flex:1;min-width:0;">
         <div style="display:flex;align-items:center;gap:6px;">${_presetIcon(p)}<span class="memory-item-title" style="flex:1;position:relative;top:0px;">${p.label}</span></div>
-        <div style="font-size:10px;opacity:0.4;margin-top:-1px;position:relative;top:3px;">${p.desc}</div>
+        <div class="memory-desc">${p.desc}</div>
       </div>
     </button>`;
   });
-  html += '</div>';
-  html += '</div>';
+  html += '</details></div></div>';
   body.innerHTML = html;
 
   body.querySelectorAll('.memory-item[data-idx]').forEach(card => {
@@ -2579,7 +2552,6 @@ export function openTasks(focusId, opts) {
   // "Pause all" + "Select" live in the main-view sub-header now (wired in _renderMainView).
 
   modal.addEventListener('click', (e) => {
-    if (uiModule.isTouchInsideModal()) return;
     if (e.target === modal) closeTasks();
   });
 

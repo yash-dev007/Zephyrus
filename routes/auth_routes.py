@@ -782,67 +782,6 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             raise HTTPException(404, "Integration not found")
         preset = (integ.get("preset") or integ.get("name", "")).lower()
 
-        # ntfy is special: a GET / proves the server is reachable but
-        # publishes nothing, so the user has no way to know whether
-        # subscribers will actually receive notifications. Instead, do
-        # the real thing — POST a one-line "connectivity test" message
-        # to the topic the Reminders panel is configured to use. If the
-        # subscriber app is wired up correctly, this is what the green
-        # checkmark + a phone ping confirms together.
-        if preset == "ntfy":
-            import httpx
-            from urllib.parse import urlparse
-            # Strip any path/query the user accidentally pasted in the
-            # base URL (e.g. `http://host:8091/zephyrus`) — otherwise
-            # the topic gets appended after the path and we publish to
-            # `/zephyrus/zephyrus` (which ntfy 404s on). ntfy itself
-            # only ever serves from the root.
-            raw_base = (integ.get("base_url") or "").strip()
-            parsed = urlparse(raw_base)
-            base = f"{parsed.scheme}://{parsed.netloc}" if parsed.scheme and parsed.netloc else raw_base.rstrip("/")
-            settings = _load_settings()
-            topic = (settings.get("reminder_ntfy_topic") or "reminders").strip() or "reminders"
-            full_url = f"{base}/{topic}"
-            api_key = integ.get("api_key", "")
-            auth_type = (integ.get("auth_type") or "none").lower()
-            headers = {
-                "Title": "Zephyrus connectivity test",
-                "Tags": "white_check_mark",
-                "Priority": "default",
-            }
-            if api_key:
-                if auth_type == "bearer":
-                    headers["Authorization"] = f"Bearer {api_key}"
-                elif auth_type == "header":
-                    headers[integ.get("auth_header") or "Authorization"] = api_key
-            try:
-                async with httpx.AsyncClient(timeout=8.0) as client:
-                    r = await client.post(
-                        full_url,
-                        content="Connectivity test from Zephyrus. If you see this on your phone, ntfy is wired up correctly.",
-                        headers=headers,
-                    )
-                if r.is_success:
-                    # Tell the user EXACTLY where it went and what to
-                    # subscribe to on their phone, so they can match
-                    # without guesswork. The doubled-topic / wrong-host
-                    # mistakes are easier to spot when the actual URL
-                    # is right there in the success line.
-                    return {
-                        "ok": True,
-                        "message": (
-                            f"Sent to {full_url} — on your ntfy app, "
-                            f"subscribe to topic \"{topic}\" with server "
-                            f"\"{base}\" (or paste the full URL: {full_url})."
-                        ),
-                    }
-                return {"ok": False, "message": f"ntfy returned HTTP {r.status_code} from {full_url}: {r.text[:200]}"}
-            except Exception as e:
-                hint = ""
-                if parsed.hostname not in ("127.0.0.1", "localhost"):
-                    hint = " If this is Docker Compose ntfy, set NTFY_BIND to that host/Tailscale IP and NTFY_BASE_URL to the same server URL in .env, then recreate ntfy."
-                return {"ok": False, "message": f"ntfy publish to {full_url} failed: {e}.{hint}"[:500]}
-
         if preset == "discord_webhook":
             import httpx
             webhook_url = (integ.get("base_url") or "").strip()

@@ -54,10 +54,6 @@ window.uiModule = uiModule;
 window.adminModule = adminModule;
 window.cookbookModule = cookbookModule;
 
-function _isMobileChatInput() {
-  return window.innerWidth <= 768;
-}
-
 function _submitChatFormDirect(form) {
   if (!form) return;
   if (form.requestSubmit) form.requestSubmit();
@@ -70,55 +66,6 @@ function _isForegroundChatBusy() {
     || Date.now() < (window.__zephyrusChatBusyUntil || 0)
     || !!document.querySelector('.send-btn[data-mode="streaming"], .send-btn.send-pending')
     || (sendBtn && (sendBtn.title || '').toLowerCase().includes('stop'));
-}
-
-function _shouldQueueFromMobileEnter(e, input) {
-  return e.key === 'Enter'
-    && !e.shiftKey
-    && !e.ctrlKey
-    && !e.metaKey
-    && !e.altKey
-    && !e.isComposing
-    && _isMobileChatInput()
-    && _isForegroundChatBusy()
-    && !!(input && input.value && input.value.trim());
-}
-
-function _shouldQueueFromMobileLineBreak(input) {
-  return _isMobileChatInput()
-    && _isForegroundChatBusy()
-    && !!(input && input.value && input.value.trim());
-}
-
-function _isLineBreakInputEvent(e) {
-  return e
-    && (e.inputType === 'insertLineBreak'
-      || e.inputType === 'insertParagraph'
-      || e.data === '\n');
-}
-
-function _submitMobileQueuedInput(input) {
-  if (!input || !_shouldQueueFromMobileLineBreak(input)) return false;
-  const now = Date.now();
-  const last = Number(input.dataset.mobileQueueSubmitAt || 0);
-  if (now - last < 300) return true;
-  input.dataset.mobileQueueSubmitAt = String(now);
-  if (chatModule && chatModule.queueStreamingComposerRequest && chatModule.queueStreamingComposerRequest()) {
-    return true;
-  }
-  window.__zephyrusQueueStreamingSubmit = now;
-  const form = document.getElementById('chat-form');
-  _submitChatFormDirect(form);
-  return true;
-}
-
-function _syncMobileEnterKeyHint(input) {
-  if (!input) return;
-  input.setAttribute('enterkeyhint', (_isMobileChatInput() && _isForegroundChatBusy()) ? 'send' : 'enter');
-}
-
-function _countLineBreaks(s) {
-  return ((s || '').match(/\n/g) || []).length;
 }
 
 function initForegroundActivityHeartbeat() {
@@ -148,7 +95,7 @@ function initForegroundActivityHeartbeat() {
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState !== 'hidden') send(true);
   });
-  ['pointerdown', 'keydown', 'touchstart', 'scroll'].forEach(type => {
+  ['pointerdown', 'keydown', 'scroll'].forEach(type => {
     window.addEventListener(type, () => send(false), { passive: true, capture: true });
   });
   setInterval(() => send(false), 15000);
@@ -294,11 +241,11 @@ async function _syncWelcomeModelHint() {
     }
   } else {
     if (sub && !sub.dataset.researchOrigText) {
-      sub.innerHTML = 'Welcome, <span class="setup-trigger-link" style="color:var(--accent,var(--red));font-weight:600;cursor:pointer;text-decoration:underline;" title="Click to launch setup">type /setup</span> to get started.';
+      sub.innerHTML = '<button type="button" class="setup-trigger-link">Set up a model</button> <span>or type /setup</span>';
       sub.classList.remove('is-ready-hint');
     }
     if (tip) {
-      tip.textContent = 'Add an AI endpoint from Settings in the sidebar, or paste an endpoint/API key into the chat.';
+      tip.textContent = 'Choose a local model or connect a provider in Settings.';
       tip.classList.remove('is-ready-hint');
     }
   }
@@ -317,7 +264,6 @@ function initializeEventListeners() {
   el('file-input').addEventListener('change', async (e)=>{
     await fileHandlerModule.addFiles(Array.from(e.target.files || []));
     e.target.value = '';
-    // Refocus textarea after file picker closes (mobile keyboard)
     const ta = el('message');
     if (ta) setTimeout(() => ta.focus(), 100);
   });
@@ -475,9 +421,6 @@ function initializeEventListeners() {
         items[index].click();
       }
     });
-    // Opening the sidebar should dismiss any open popup. Many code paths open
-    // the sidebar (toggle button, swipe, keyboard, rail), so watch its class
-    // for a hidden→visible transition rather than hooking each one.
     const _sidebarEl = el('sidebar');
     if (_sidebarEl) {
       let _wasHidden = _sidebarEl.classList.contains('hidden');
@@ -820,14 +763,12 @@ function initializeEventListeners() {
 
   // Click outside modal content → close modal
   document.addEventListener('click', (e) => {
-    if (uiModule.isTouchInsideModal()) return; // suppress synthetic events from touch scrolling
     const modal = e.target.closest('.modal');
     if (!modal || modal.classList.contains('hidden')) return;
     if (e.target.closest('.modal-content')) return;
     dismissModal(modal);
   });
 
-  // Mobile bottom-sheet swipe-to-dismiss is handled by ui.js (header-only)
 
   // ── Helper: start a fresh chat (deselect current, clear history, show welcome) ──
   function _startFreshChat() {
@@ -1823,7 +1764,7 @@ function initializeEventListeners() {
   // Init RAG state on load
   {
     const st = loadToggleState();
-    const ragState = st.rag || false;
+    const ragState = st.rag;
     _syncRagIndicator(ragState);
   }
 
@@ -1837,45 +1778,6 @@ function initializeEventListeners() {
   }
   // External modules dispatch this when their overflow state changes
   document.addEventListener('overflow-state-change', () => updatePlusDot());
-
-  // ── Prevent toolbar buttons from stealing focus (avoids mobile keyboard bounce) ──
-  const chatInputBar = document.querySelector('.chat-input-bar');
-  // ── Keep textarea focused when interacting with chat bar controls (mobile keyboard fix) ──
-  const _msgTextarea = el('message');
-  if (chatInputBar && _msgTextarea) {
-    let _refocusOnBlur = false;
-    function _flagRefocus(e) {
-      if (e.target.closest('textarea, input')) return;
-      // Don't refocus for attach — file picker needs full focus control
-      if (e.target.closest('#overflow-attach-btn')) return;
-      // Don't refocus for model picker button — focus should go to picker search input
-      if (e.target.closest('.model-picker-btn')) return;
-      // Don't refocus when tapping the +/chevron tools button — the user
-      // is explicitly trying to dismiss the keyboard and open the tools
-      // menu. Without this, the textarea blurs (keyboard down), then this
-      // handler re-focuses it (keyboard bounces back up).
-      if (e.target.closest('#overflow-plus-btn')) return;
-      if (document.activeElement === _msgTextarea) _refocusOnBlur = true;
-    }
-    chatInputBar.addEventListener('touchstart', _flagRefocus, { passive: true });
-    // Overflow menu is position:fixed — may not bubble through chatInputBar on mobile
-    const _overflowMenu = el('overflow-menu');
-    if (_overflowMenu) _overflowMenu.addEventListener('touchstart', _flagRefocus, { passive: true });
-    // Model picker menu too
-    const _pickerMenu = document.getElementById('model-picker-menu');
-    if (_pickerMenu) _pickerMenu.addEventListener('touchstart', _flagRefocus, { passive: true });
-    // Attach strip (outside chat-input-bar)
-    const _attachStrip = el('attach-strip');
-    if (_attachStrip) _attachStrip.addEventListener('touchstart', _flagRefocus, { passive: true });
-    _msgTextarea.addEventListener('blur', () => {
-      if (_refocusOnBlur) {
-        _refocusOnBlur = false;
-        setTimeout(() => _msgTextarea.focus(), 0);
-      }
-    });
-    // Clear flag if touch ends without causing blur
-    document.addEventListener('touchend', () => { setTimeout(() => { _refocusOnBlur = false; }, 50); }, { passive: true });
-  }
 
   (function initOverflowMenu() {
     const plusBtn = el('overflow-plus-btn');
@@ -1916,9 +1818,6 @@ function initializeEventListeners() {
         menu.style.overflowY = 'auto';
       }
     }
-    // Tapping the chevron must NOT steal focus from the message box, or the
-    // mobile keyboard collapses. preventDefault on pointerdown keeps the
-    // textarea focused (keyboard stays up) while click still opens the menu.
     plusBtn.addEventListener('pointerdown', (e) => { e.preventDefault(); });
     plusBtn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -1968,9 +1867,6 @@ function initializeEventListeners() {
         if (ownerWrap) ownerWrap.appendChild(menu);  // restore from <body> portal
       }, 400);
     }
-    // Close menu when clicking any item inside it. preventDefault on pointerdown
-    // so tapping an item (e.g. Attach files) doesn't steal focus from the message
-    // box — keeps the mobile keyboard up.
     menu.querySelectorAll('.overflow-menu-item').forEach(item => {
       item.addEventListener('pointerdown', (e) => { e.preventDefault(); });
       item.addEventListener('click', () => closeOverflowMenu());
@@ -1986,7 +1882,7 @@ function initializeEventListeners() {
     const researchBtn = el('research-toggle-btn');
     if (researchBtn) {
       const st = loadToggleState();
-      const resState = st.research || false;
+      const resState = st.research;
       el('research-toggle').checked = resState;
       researchBtn.classList.toggle('active', resState);
       researchBtn.style.display = resState ? '' : 'none';
@@ -2176,16 +2072,11 @@ function initializeEventListeners() {
     const TOOLBAR_HIDE_WIDTH = 160;
     const textarea = el('message');
     const inputBottom = document.querySelector('.chat-input-bottom');
-    const _isMobile = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
 
     function checkPickerOverflow() {
-      // Skip responsive collapse on mobile — keyboard open/close causes flicker
-      if (_isMobile) return;
       const w = inputTop.clientWidth;
       // Hide model picker
       pickerWrap.classList.toggle('picker-auto-hidden', w < PICKER_HIDE_WIDTH);
-      // Keep a prompt inside the composer even when the picker crowds the row.
-      // A blank placeholder makes the mobile/compact empty state feel broken.
       if (textarea) {
         textarea.setAttribute('placeholder', w < PLACEHOLDER_COMPACT_WIDTH ? 'Message...' : 'Message Zephyrus...');
       }
@@ -2939,59 +2830,6 @@ function initializeEventListeners() {
     presetsModule, sessionModule, el, _defaultChat, _syncResearchIndicator
   });
 
-  // Mobile: horizontal swipe on a tabbed window switches tabs. Works for any
-  // tab bar whose buttons are siblings and switch on click (Prompt, Library,
-  // Brain, Admin) — we just click the prev/next tab so the existing switch
-  // logic runs. Swipes that start on interactive controls (sliders, inputs,
-  // the chip dock) are ignored so they don't fight text selection / dragging.
-  (function initTabSwipe() {
-    if (window.innerWidth > 768) return;
-    // [tab-bar selector, tab-button selector] for each tabbed window.
-    const SYSTEMS = [
-      ['.preset-tabs', '.preset-tab'],
-      ['.lib-tabs', '.lib-tab'],
-      ['.memory-tabs', '.memory-tab'],
-      ['.admin-tabs', '.admin-tab'],
-    ];
-    const _IGNORE = 'input, textarea, select, [contenteditable="true"], .preset-range, ' +
-      '.note-cl-row, .minimized-dock-chip, canvas';
-    let sx = 0, sy = 0, tracking = false;
-
-    document.addEventListener('touchstart', (e) => {
-      if (window.innerWidth > 768 || e.touches.length !== 1) { tracking = false; return; }
-      if (e.target.closest && e.target.closest(_IGNORE)) { tracking = false; return; }
-      sx = e.touches[0].clientX; sy = e.touches[0].clientY; tracking = true;
-    }, { passive: true });
-
-    document.addEventListener('touchend', (e) => {
-      if (!tracking) return;
-      tracking = false;
-      const t = e.changedTouches[0];
-      if (!t) return;
-      const dx = t.clientX - sx, dy = t.clientY - sy;
-      // Require a deliberate, mostly-horizontal swipe.
-      if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.5) return;
-      for (const [barSel, tabSel] of SYSTEMS) {
-        const bar = document.querySelector(barSel);
-        if (!bar || bar.offsetParent === null) continue;  // not the visible window
-        // Only act if the swipe happened inside this bar's window (not some
-        // other on-screen element).
-        const host = bar.closest('.modal, #notes-pane, .preset-modal-content, .admin-card') || bar.parentElement;
-        const startEl = document.elementFromPoint(sx, sy);
-        if (host && startEl && !host.contains(startEl)) continue;
-        const tabs = [...bar.querySelectorAll(tabSel)];
-        if (tabs.length < 2) continue;
-        let idx = tabs.findIndex(tb => tb.classList.contains('active'));
-        if (idx < 0) idx = 0;
-        // Swipe left (dx<0) → next tab; swipe right (dx>0) → previous.
-        const nextIdx = dx < 0 ? idx + 1 : idx - 1;
-        if (nextIdx < 0 || nextIdx >= tabs.length) return;  // at an edge
-        tabs[nextIdx].click();
-        return;
-      }
-    }, { passive: true });
-  })();
-
   // Elastic overscroll (rubber-band bounce) — desktop wheel only, on chat-history not container
   (function initElasticScroll() {
     const hist = el('chat-history');
@@ -3045,25 +2883,6 @@ function initializeEventListeners() {
     railNewSession.addEventListener('click', async (e) => {
       if (e) { e.preventDefault(); e.stopPropagation(); }
       await _handleNewChatAction();
-    });
-  }
-
-  // Mobile new chat button — always go to blank welcome screen.
-  // The send path at chat.js:354 will auto-create a session using /api/default-chat
-  // on first submit, so users can start typing before models finish loading and
-  // the default model attaches when they hit send.
-  const mobileNewChat = el('mobile-new-chat-btn');
-  if (mobileNewChat) {
-    mobileNewChat.addEventListener('click', () => {
-      if (!sessionModule) return;
-      _deactivateIncognito();
-      _startFreshChat();
-      document.querySelectorAll('.session-item.active').forEach(s => s.classList.remove('active'));
-      // Focus the composer synchronously so mobile keyboards pop open.
-      // iOS Safari only honours programmatic focus inside the original click
-      // callback — a setTimeout breaks the user-gesture chain.
-      const _input = el('message-input');
-      if (_input) { try { _input.focus(); } catch (_) {} }
     });
   }
 
@@ -3130,38 +2949,14 @@ function initializeEventListeners() {
   // Textarea auto-resize
   const textarea = el('message');
   if (textarea) {
-    _syncMobileEnterKeyHint(textarea);
-    window.addEventListener('zephyrus:chat-busy-change', () => _syncMobileEnterKeyHint(textarea));
     uiModule.autoResize(textarea);
-    let previousTextareaValue = textarea.value || '';
-    textarea.addEventListener('beforeinput', (e) => {
-      if (_isLineBreakInputEvent(e) && _shouldQueueFromMobileLineBreak(textarea)) {
-        e.preventDefault();
-        e.stopPropagation();
-        _submitMobileQueuedInput(textarea);
-      }
-    });
-    textarea.addEventListener('input', (e) => {
-      const currentValue = textarea.value || '';
-      const insertedLineBreak = _isLineBreakInputEvent(e)
-        || _countLineBreaks(currentValue) > _countLineBreaks(previousTextareaValue);
-      if (insertedLineBreak && _shouldQueueFromMobileLineBreak(textarea)) {
-        textarea.value = currentValue.replace(/\n+$/g, '');
-        previousTextareaValue = textarea.value || '';
-        _submitMobileQueuedInput(textarea);
-        return;
-      }
-      previousTextareaValue = currentValue;
-      uiModule.autoResize(textarea);
-      _syncMobileEnterKeyHint(textarea);
-    });
+    textarea.addEventListener('input', () => uiModule.autoResize(textarea));
     textarea.addEventListener('paste', () => {
       setTimeout(() => uiModule.autoResize(textarea), 1);
     });
     textarea.addEventListener('keydown', (e) => {
-      const isMobile = _isMobileChatInput();
 
-      if (_shouldQueueFromMobileEnter(e, textarea) || (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !isMobile)) {
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
         // If ghost autocomplete is active, accept the suggestion instead of submitting
         if (window._ghostAutocomplete && window._ghostAutocomplete.isActive()) {
           e.preventDefault();
@@ -3389,25 +3184,6 @@ function startZephyrusApp() {
   // Set CSS variables
   document.documentElement.style.setProperty('--line-height', '20px');
   initRailHoverLabels();
-
-  // Smooth keyboard open/close on mobile — keep chat scrolled to bottom
-  if (window.visualViewport && 'ontouchstart' in window) {
-    let _prevVPH = visualViewport.height;
-    visualViewport.addEventListener('resize', () => {
-      const delta = visualViewport.height - _prevVPH;
-      _prevVPH = visualViewport.height;
-      // Keyboard opened (viewport shrank significantly)
-      if (delta < -50) {
-        const hist = document.getElementById('chat-history');
-        if (hist) {
-          hist.style.scrollBehavior = 'smooth';
-          hist.scrollTop = hist.scrollHeight;
-          // Reset after animation
-          setTimeout(() => { hist.style.scrollBehavior = ''; }, 300);
-        }
-      }
-    });
-  }
 
   // Initialize all event listeners
   try { initializeEventListeners(); } catch(e) { console.error('Event init error:', e); }
@@ -3745,9 +3521,8 @@ function startZephyrusApp() {
   if (messageInput) {
     messageInput.addEventListener('keydown', (e) => {
       if (e.defaultPrevented) return;
-      const isMobile = _isMobileChatInput();
 
-      if (_shouldQueueFromMobileEnter(e, messageInput) || (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !isMobile)) {
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
         e.preventDefault();
         // Flush the debounced icon update so dataset.mode reflects the current
         // text state. Without this, a fast type-and-Enter would still see the
@@ -3997,27 +3772,6 @@ function startZephyrusApp() {
   // ── Global touch-scroll guard for sidebar ──
   // Suppress click events when the user was scrolling (finger moved).
   // This prevents accidental session/model/setting selection while swiping.
-  if (sidebarInner && 'ontouchstart' in window) {
-    let _sidebarTouchMoved = false;
-    let _sidebarTouchStartY = 0;
-    sidebarInner.addEventListener('touchstart', (e) => {
-      _sidebarTouchMoved = false;
-      _sidebarTouchStartY = e.touches[0].clientY;
-    }, { passive: true });
-    sidebarInner.addEventListener('touchmove', (e) => {
-      // Only flag as scroll if finger moved more than 8px vertically
-      if (Math.abs(e.touches[0].clientY - _sidebarTouchStartY) > 8) {
-        _sidebarTouchMoved = true;
-      }
-    }, { passive: true });
-    sidebarInner.addEventListener('click', (e) => {
-      if (_sidebarTouchMoved) {
-        e.stopPropagation();
-        e.preventDefault();
-        _sidebarTouchMoved = false;
-      }
-    }, true); // capture phase — intercepts before any child handlers
-  }
 
   // Section collapse/expand + drag reorder (extracted to js/section-management.js)
   initSectionCollapse(Storage);

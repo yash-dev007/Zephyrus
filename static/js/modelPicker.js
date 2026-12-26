@@ -351,7 +351,7 @@ function _initModelPickerDropdown() {
       search.placeholder = hasAnyModel ? 'Search models…' : 'No models connected';
     }
     if (searchRow) {
-      searchRow.classList.toggle('searching', !!q);
+      searchRow.classList.toggle('searching', hasAnyModel && !!q);
     }
 
     if (!hasAnyModel) return; // collapsed empty list — nothing to render
@@ -425,9 +425,6 @@ function _initModelPickerDropdown() {
         e.stopPropagation();
         const nowFav = _toggleFavorite(m.mid);
         _setFavState(nowFav);
-        favDot.classList.remove('pulse');
-        void favDot.offsetWidth;
-        favDot.classList.add('pulse');
         // Keep our in-memory copy aligned so a follow-up re-render is correct.
         const idx = favs.indexOf(m.mid);
         if (nowFav && idx < 0) favs.push(m.mid);
@@ -560,11 +557,9 @@ function _initModelPickerDropdown() {
     // waiting for the async session-create/PATCH that follows.
     try { document.dispatchEvent(new CustomEvent('zephyrus:model-picked', { detail: m })); } catch {}
 
-    // Blur search input before closing to dismiss keyboard on mobile
     if (document.activeElement) document.activeElement.blur();
     _close();
-    // Refocus main textarea — skip on mobile to avoid keyboard bounce
-    if (window.innerWidth >= 768) {
+    {
       const _ta = document.getElementById('message');
       if (_ta) setTimeout(() => _ta.focus(), 50);
     }
@@ -662,7 +657,7 @@ function _initModelPickerDropdown() {
           updateModelPicker();
         }).catch(() => {});
       }
-      if (window.innerWidth >= 768) search.focus();
+      search.focus();
       // Hide scroll button so it doesn't overlap
       const _scrollBtn = document.getElementById('scroll-bottom-btn');
       if (_scrollBtn) _scrollBtn.style.display = 'none';

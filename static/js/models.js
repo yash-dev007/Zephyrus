@@ -146,12 +146,8 @@ function _buildModelRow(mid, url, displayName, endpointId, offline, modelType) {
 
   // Clicking anywhere on the row (except drag handle and fav) starts a chat
   if (!offline) {
-    let _touchMoved = false;
-    row.addEventListener('touchstart', () => { _touchMoved = false; }, { passive: true });
-    row.addEventListener('touchmove', () => { _touchMoved = true; }, { passive: true });
     row.addEventListener('click', (e) => {
       if (e.target.closest('.item-drag-handle') || e.target.closest('.model-fav-btn')) return;
-      if (_touchMoved) { _touchMoved = false; return; }
       _startChat(url, mid, endpointId);
     });
   }
@@ -515,7 +511,6 @@ export async function refreshModels(force = false) {
       searchBox.placeholder = 'Search models...';
       searchBox.className = 'model-search-input';
       searchBox.addEventListener('click', (e) => e.stopPropagation());
-      searchBox.addEventListener('touchstart', (e) => e.stopPropagation());
       // Container for flat search results (rendered from _cachedItems, ignores collapse)
       const searchResults = document.createElement('div');
       searchResults.className = 'models-search-results';
@@ -577,7 +572,7 @@ export async function refreshModels(force = false) {
       // No endpoints yet: keep the welcome screen focused on first setup.
       const welcomeSub = document.getElementById('welcome-sub');
       if (welcomeSub) {
-        welcomeSub.innerHTML = 'Type <span class="setup-trigger-link" style="color:var(--accent,var(--red));font-weight:600;cursor:pointer;text-decoration:underline;" title="Click to launch setup">/setup</span> to get started.';
+        welcomeSub.innerHTML = '<button type="button" class="setup-trigger-link">Set up a model</button> <span>or type /setup</span>';
         welcomeSub.classList.remove('is-ready-hint');
       }
       const welcomeTip = document.getElementById('welcome-tip');
@@ -594,14 +589,7 @@ export async function refreshModels(force = false) {
       }
       const welcomeTip = document.getElementById('welcome-tip');
       if (welcomeTip) {
-        const tips = window.innerWidth <= 768
-          ? [
-              'Tip: Long-press a session for rename, delete, and memory options.',
-              'Tip: Tap the eye icon for Nobody mode - no history saved.',
-              'Tip: Switch to Agent mode when you want tools.',
-              'Tip: Attach images or files using the + button next to the input.',
-            ]
-          : [
+        const tips = [
               'Tip: Press Ctrl+K to search across all your conversations.',
               'Tip: Press Ctrl+B to quickly toggle the sidebar.',
               'Tip: Shift-click the sidebar toggle to swap it to the other side.',

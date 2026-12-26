@@ -372,11 +372,6 @@ function _serverHeaderStyle(color) {
   return ` style="--cookbook-server-color:${esc(color)};--cookbook-server-accent:${esc(accent)};"`;
 }
 
-function _shouldAutoExpandTaskOutput(task) {
-  return task?.type === 'download'
-    && !task?.payload?._dep
-    && ['running', 'queued', 'error', 'crashed'].includes(String(task?.status || ''));
-}
 
 function _selectTaskServer(task) {
   const { host, server, key } = _taskServerSelection(task);
@@ -2012,7 +2007,7 @@ export function _renderRunningTab() {
   // had open. Task output: presence of .cookbook-task-collapsed means collapsed.
   // Section body: inline display:none means collapsed.
   const _collapsedTaskIds = new Set();
-  const _expandedTaskIds = new Set();  // mobile: tasks the user explicitly opened
+  const _expandedTaskIds = new Set();
   body.querySelectorAll('.cookbook-task').forEach(tEl => {
     const id = tEl.dataset.taskId;
     if (!id) return;
@@ -2021,8 +2016,6 @@ export function _renderRunningTab() {
     if (wrap.classList.contains('cookbook-task-collapsed')) _collapsedTaskIds.add(id);
     else _expandedTaskIds.add(id);
   });
-  // A new action was just started — collapse every existing card and open only
-  // the new one (works on both desktop and the mobile collapse-by-default path).
   if (_soloExpandTaskId) {
     const _allIds = new Set([..._collapsedTaskIds, ..._expandedTaskIds]);
     _collapsedTaskIds.clear();
@@ -2031,10 +2024,6 @@ export function _renderRunningTab() {
     _expandedTaskIds.add(_soloExpandTaskId);
     _soloExpandTaskId = null;
   }
-  // On mobile, task outputs start COLLAPSED — having every running window
-  // expanded on entry meant a lot of tapping to collapse them. User-expanded
-  // ones are re-opened from _expandedTaskIds below.
-  const _mobileCollapseDefault = window.innerWidth <= 768;
   const _collapsedSectionIds = new Set();
   body.querySelectorAll('.cookbook-section-body').forEach(sb => {
     if (sb.style.display === 'none' && sb.id) _collapsedSectionIds.add(sb.id);
@@ -2366,7 +2355,7 @@ export function _renderRunningTab() {
         <button class="cookbook-task-menu-btn" title="Actions">&#8942;</button>
       </div>
       <div class="cookbook-task-sub"><span class="cookbook-task-session">${esc(task.sessionId)}</span><span class="cookbook-task-uptime" style="display:${((task.type === 'serve' || task.type === 'download') && task.status === 'running') ? '' : 'none'}"></span>${(task.type === 'download') ? `<span class="cookbook-task-dldir" title="Download destination" style="font-size:9px;color:var(--fg-muted);font-family:'Fira Code',monospace;opacity:0.4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:40ch;">Dir: ${esc(task.payload?.local_dir || '~/.cache/huggingface/hub')}</span>` : ''}</div>
-      <div class="cookbook-output-wrap cookbook-task-collapsible${(_mobileCollapseDefault && !_shouldAutoExpandTaskOutput(task)) ? ' cookbook-task-collapsed' : ''}"><pre class="cookbook-output-pre">${esc(task.output || '')}</pre><button type="button" class="copy-code cookbook-output-copy"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div>
+      <div class="cookbook-output-wrap cookbook-task-collapsible"><pre class="cookbook-output-pre">${esc(task.output || '')}</pre><button type="button" class="copy-code cookbook-output-copy"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div>
     `;
 
     const _waveEl = el.querySelector('.cookbook-task-wave');
@@ -2520,40 +2509,8 @@ export function _renderRunningTab() {
       }
     });
 
-    // Wire menu button (also fire from a long-press anywhere on the card so
-    // mobile users don't have to hit the small ⋮ target precisely).
     const menuBtn = el.querySelector('.cookbook-task-menu-btn');
     if (menuBtn) {
-      // Long-press detection on the card: ~500ms hold without scroll movement
-      // re-uses the menu button's click path (so we don't duplicate logic).
-      let _lpTimer = null;
-      let _lpStartY = 0;
-      let _lpCanceled = false;
-      const _lpStart = (e) => {
-        _lpCanceled = false;
-        _lpStartY = (e.touches?.[0]?.clientY) ?? 0;
-        _lpTimer = setTimeout(() => {
-          if (_lpCanceled) return;
-          _lpCanceled = true;  // suppress the subsequent click-through
-          try { menuBtn.click(); } catch {}
-        }, 500);
-      };
-      const _lpCancel = () => {
-        if (_lpTimer) { clearTimeout(_lpTimer); _lpTimer = null; }
-      };
-      const _lpMove = (e) => {
-        const y = (e.touches?.[0]?.clientY) ?? 0;
-        if (Math.abs(y - _lpStartY) > 8) _lpCancel();
-      };
-      el.addEventListener('touchstart', (e) => {
-        // Skip if the user is starting touch on a button / link inside the
-        // card — those already have their own tap handlers.
-        if (e.target.closest('button, a, input, textarea, .cookbook-task-dropdown')) return;
-        _lpStart(e);
-      }, { passive: true });
-      el.addEventListener('touchmove', _lpMove, { passive: true });
-      el.addEventListener('touchend', _lpCancel, { passive: true });
-      el.addEventListener('touchcancel', _lpCancel, { passive: true });
       menuBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         const existing = document.querySelector('.cookbook-task-dropdown');
@@ -2698,8 +2655,6 @@ export function _renderRunningTab() {
             : 'Remove this row',
           danger: true,
         });
-        // Cancel = mobile-only dismiss item.
-        items.push({ group: 'danger', label: 'Cancel', action: 'cancel', mobileOnly: true, custom: () => {} });
 
         const _MENU_ICONS = {
           'start-now': '<polygon points="6 4 20 12 6 20 6 4"/>',
@@ -2730,8 +2685,7 @@ export function _renderRunningTab() {
           _lastGroup = item.group || _lastGroup;
           const div = document.createElement('div');
           div.className = 'dropdown-item-compact'
-            + (item.danger ? ' cookbook-dropdown-danger' : '')
-            + (item.mobileOnly ? ' dropdown-cancel-mobile' : '');
+            + (item.danger ? ' cookbook-dropdown-danger' : '');
           div.style.cssText = 'display:flex;align-items:center;gap:8px;';
           if (item.tooltip) div.title = item.tooltip;
           const ic = _MENU_ICONS[item.action] || '';
@@ -2749,11 +2703,6 @@ export function _renderRunningTab() {
         dropdown.style.top = rect.bottom + 2 + 'px';
         dropdown.style.right = (window.innerWidth - rect.right) + 'px';
         document.body.appendChild(dropdown);
-        // Clamp into the *visible* area. On mobile (esp. Firefox) window.innerHeight
-        // includes the strip hidden under the dynamic toolbar, so a menu that "fits"
-        // by innerHeight still lands off-screen at the bottom. visualViewport gives
-        // the real visible region. Flip above the button if there's no room below,
-        // else clamp to the bottom edge.
         {
           const vv = window.visualViewport;
           const viewTop = vv ? vv.offsetTop : 0;
@@ -2967,14 +2916,6 @@ export function _renderRunningTab() {
     const wrap = body.querySelector(`.cookbook-task[data-task-id="${id}"] .cookbook-output-wrap`);
     if (wrap) wrap.classList.add('cookbook-task-collapsed');
   });
-  // Mobile defaults to collapsed (above), so re-open whatever the user had
-  // explicitly expanded before this re-render.
-  if (_mobileCollapseDefault) {
-    _expandedTaskIds.forEach((id) => {
-      const wrap = body.querySelector(`.cookbook-task[data-task-id="${id}"] .cookbook-output-wrap`);
-      if (wrap) wrap.classList.remove('cookbook-task-collapsed');
-    });
-  }
   _collapsedSectionIds.forEach((sid) => {
     const sb = document.getElementById(sid);
     if (sb) sb.style.display = 'none';

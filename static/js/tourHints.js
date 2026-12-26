@@ -54,8 +54,6 @@ function _onModalOpened(modal) {
   // Don't interrupt the welcome / tour itself
   if (document.body.classList.contains('tour-active')) return;
   if (document.getElementById('tour-tooltip')) return;
-  // Mobile: skip — snapping isn't a desktop-only feature there
-  if (window.innerWidth <= 768) return;
 
   _shown = true;
   // Give the modal a moment to settle (some open with their own animation).

@@ -168,14 +168,8 @@ export function createAdjPopupSystem({ composite, saveState, renderLayerPanel })
       else ev.stopPropagation();
     }, true);
 
-    const isMobile = window.matchMedia('(max-width: 820px)').matches;
-    const r = isMobile ? null : anchorEl?.getBoundingClientRect?.();
-    if (isMobile) {
-      menu.style.left = '';
-      menu.style.top = '';
-      menu.style.right = '';
-      menu.style.bottom = '';
-    } else if (r) {
+    const r = anchorEl?.getBoundingClientRect?.();
+    if (r) {
       const menuW = 220;
       const menuH = menu.offsetHeight || 200;
       const rightX = r.right + 4;
@@ -333,23 +327,11 @@ export function createAdjPopupSystem({ composite, saveState, renderLayerPanel })
 
     pop.querySelector('.ge-adj-close')?.addEventListener('click', closeAdjPopup);
     pop.querySelector('.ge-adj-min')?.addEventListener('click', () => minimiseAdjPopup(pop));
-    // Drag by head — anywhere except buttons. Mobile pins via !important
-    // rules; setProperty with 'important' lets inline styles win during drag.
     const head = pop.querySelector('[data-adj-drag]');
     if (head) {
-      const isMobile = window.matchMedia('(max-width: 820px)').matches;
       const setPos = (x, y) => {
-        if (isMobile) {
-          pop.style.setProperty('left', x + 'px', 'important');
-          pop.style.setProperty('top', y + 'px', 'important');
-          pop.style.setProperty('right', 'auto', 'important');
-          pop.style.setProperty('bottom', 'auto', 'important');
-          pop.style.setProperty('width', 'auto', 'important');
-          pop.style.setProperty('max-width', 'calc(100vw - 16px)', 'important');
-        } else {
-          pop.style.left = x + 'px';
-          pop.style.top = y + 'px';
-        }
+        pop.style.left = x + 'px';
+        pop.style.top = y + 'px';
       };
       head.style.touchAction = 'none';
       head.addEventListener('pointerdown', (e) => {
@@ -457,14 +439,8 @@ export function createAdjPopupSystem({ composite, saveState, renderLayerPanel })
       ${sliderRow('saturation', 'Saturation', -100, 100, sSlider, '')}
     `;
     } else if (type === 'levels') {
-      // Histogram canvas + sliders. Histogram is computed from the
-      // layer's pixel data (after any adjLayers below this one) so
-      // the user is matching levels against what they're really seeing.
-      // <details> wrapper is collapsed by default on mobile to save
-      // vertical space; open by default on desktop.
-      const isMobile = window.matchMedia('(max-width: 820px)').matches;
       body.innerHTML = `
-      <details class="ge-adj-hist-details"${isMobile ? '' : ' open'}>
+      <details class="ge-adj-hist-details"${' open'}>
         <summary>Histogram</summary>
         <div class="ge-adj-hist-wrap">
           <canvas class="ge-adj-histogram" width="280" height="80"></canvas>

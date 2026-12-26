@@ -124,11 +124,6 @@ export function wireTopbar(deps) {
   document.getElementById('ge-save-project')?.addEventListener('click', saveProject);
   document.getElementById('ge-load-project')?.addEventListener('click', loadProjectPrompt);
 
-  // Global outside-click — closes EVERY editor dropdown when the
-  // user clicks anywhere that isn't a menu or trigger button. Each
-  // menu has its own click-away handler too; this is a defence-in-
-  // depth net for cross-menu clicks / mobile touches that miss the
-  // individual handlers.
   document.addEventListener('pointerdown', (e) => {
     for (const id of TOPBAR_MENU_IDS.concat(TOPBAR_TRIGGER_IDS)) {
       const el = document.getElementById(id);

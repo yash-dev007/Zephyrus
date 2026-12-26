@@ -2513,25 +2513,6 @@ export function _hwfitInit() {
               badge.textContent = data.platform;
               setupBtn.parentNode.insertBefore(badge, setupBtn);
             }
-            // Auto-set Termux model dir
-            if (data.platform === 'termux') {
-              const container = entry.querySelector('.cookbook-modeldirs');
-              if (container) {
-                const existing = [...container.querySelectorAll('.cookbook-modeldir-tag')].map(t => t.textContent.replace('\u2716', '').replace('\u2715', '').trim());
-                const termuxDir = '/data/data/com.termux/files/home/models';
-                if (!existing.includes(termuxDir)) {
-                  const tag = document.createElement('span');
-                  tag.className = 'cookbook-modeldir-tag';
-                  tag.dataset.dirIdx = existing.length;
-                  tag.innerHTML = `${uiModule.esc(termuxDir)} <span class="cookbook-modeldir-rm" title="Remove">\u2715</span>`;
-                  tag.querySelector('.cookbook-modeldir-rm').addEventListener('click', () => { tag.remove(); _syncServers(); });
-                  const addBtn = container.querySelector('.cookbook-modeldir-add');
-                  if (addBtn) container.insertBefore(tag, addBtn);
-                  else container.appendChild(tag);
-                  _syncServers();
-                }
-              }
-            }
           } else {
             setupBtn.textContent = 'Failed';
             setupBtn.style.color = 'var(--red)';

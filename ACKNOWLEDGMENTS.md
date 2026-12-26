@@ -49,7 +49,6 @@ just composed.
 |---|---|---|---|
 | [SearXNG](https://github.com/searxng/searxng) | `searxng/searxng:2026.5.31-7159b8aed` (pinned tag; see compose) | Default metasearch backend | AGPL-3.0 |
 | [ChromaDB](https://github.com/chroma-core/chroma) | `chromadb/chroma:latest` | Vector store for memory / RAG | Apache-2.0 |
-| [ntfy](https://github.com/binwiederhier/ntfy) | `binwiederhier/ntfy` | Push notifications (self-hosted reminders) | Apache-2.0 / GPL-2.0 |
 | [Playwright MCP](https://github.com/microsoft/playwright-mcp) | Built from `docker/browser` | Headless browser tools | Apache-2.0 |
 
 The browser service includes Debian Chromium and the unmodified

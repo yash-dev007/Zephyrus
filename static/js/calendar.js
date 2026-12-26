@@ -48,9 +48,6 @@ function _pickCalBgImage() {
 }
 
 let _open = false;
-// Set when the calendar opens so the first month render scrolls today's
-// cell into view — the grid scrolls on mobile and today can sit below the
-// fold, so we always land on the current date.
 let _scrollToTodayOnOpen = false;
 let _currentDate = new Date();
 let _events = [];
@@ -84,7 +81,7 @@ function _showCalUndoToast(label, undoFn) {
   // Push onto the shared undo stack (also used by month drag-drop) so
   // Cmd/Ctrl+Z and the toast button consume the same source of truth.
   _pushCalUndo({ label, run: undoFn });
-  const isMac = /Mac|iPhone|iPad/.test(navigator.platform || '') || /Mac/.test(navigator.userAgent || '');
+  const isMac = /Mac/.test(navigator.platform || '') || /Mac/.test(navigator.userAgent || '');
   uiModule.showToast(label, {
     action: 'Undo',
     actionHint: isMac ? '⌘Z' : 'Ctrl+Z',
@@ -335,10 +332,6 @@ async function _deleteEvent(uid, { scope = 'series' } = {}) {
   fetch(`${API_BASE}/api/calendar/events/${encodeURIComponent(uid)}${scopeParam}`, {
     method: 'DELETE', credentials: 'same-origin',
   }).then(r => {
-    // 404 = the event was already deleted by another session/device. That's
-    // exactly the state we want, so treat it as success — don't restore the
-    // row, otherwise the user can never clear stale cached events that were
-    // deleted from desktop while mobile was open (and vice versa).
     if (!r.ok && r.status !== 404) throw new Error('HTTP ' + r.status);
     if (isRecurring) {
       _fetchedRanges = [];
@@ -618,10 +611,7 @@ async function _createEventReminder(ev, dueDate) {
 function _collapseSidebar() {
   const sb = document.getElementById('sidebar');
   if (sb && !sb.classList.contains('hidden')) {
-    // Only remember the prior state on desktop. On mobile the sidebar is an
-    // overlay that the user intentionally swipes/taps away when the tool
-    // opens — popping it back on close is unwanted.
-    if (window.innerWidth >= 700) _sidebarWasOpen = true;
+    _sidebarWasOpen = true;
     sb.classList.add('hidden');
     if (window.syncRailSide) window.syncRailSide();
   }
@@ -733,10 +723,6 @@ function _saveQuickAddState() {
   };
 }
 
-// True while the user is actively in the quick-add field. On mobile a
-// programmatic re-focus after a DOM rebuild can't reopen the soft keyboard, so
-// we must NOT swap the calendar body out from under an active quick-add — we
-// defer the render and flush it on blur instead.
 let _renderPending = false;
 let _qaSubmitting = false;
 function _qaTyping() {
@@ -744,10 +730,6 @@ function _qaTyping() {
   return !!el && document.activeElement === el;
 }
 
-// Update only the search-results portion of the day-detail panel, keeping
-// the search input element itself in the DOM so the on-screen keyboard
-// doesn't dismiss between keystrokes. Used by the search input's `input`
-// listener instead of a full _render().
 function _updateDaySearchResults() {
   const dayDetail = document.querySelector('.cal-day-detail');
   if (!dayDetail) { _render(); return; }
@@ -779,18 +761,6 @@ function _updateDaySearchResults() {
   });
   dayDetail.querySelector('#cal-add-day')?.addEventListener('click', () => _showEventForm(null, _selectedDay));
   _wireQuickDelete(dayDetail);
-}
-
-// Step between calendar views by "zoom level" — pinch IN goes year→month→week,
-// pinch OUT goes the other way. Agenda is its own thing so it's excluded.
-function _zoomView(direction) {
-  const chain = ['year', 'month', 'week'];
-  const idx = chain.indexOf(_view);
-  if (idx < 0) return;
-  const next = idx + direction;
-  if (next < 0 || next >= chain.length) return;
-  _view = chain[next];
-  _render();
 }
 
 // Monotonic counter bumped on every _render() call. The async per-view
@@ -1064,7 +1034,7 @@ async function _renderMonth() {
       // drawn separately as an overlay below).
       const singles = _eventsForDay(d).filter(e => !multiUids.has(e.uid));
       if (singles.length) {
-        const maxInline = window.innerWidth <= 768 ? 2 : 3;
+        const maxInline = 3;
         const showInline = singles.slice(0, maxInline);
         for (const ev of showInline) {
           const t = ev.all_day ? '' : _fmtTime(ev.dtstart);
@@ -1150,8 +1120,6 @@ async function _renderMonth() {
   body.innerHTML = h;
   const _newGrid = body.querySelector('.cal-grid');
   if (_newGrid && _prevScroll) _newGrid.scrollTop = _prevScroll;
-  // On open, scroll today's cell into view so the current date is always
-  // visible even when its row sits below the fold (mobile scrolls the grid).
   if (_scrollToTodayOnOpen) {
     _scrollToTodayOnOpen = false;
     const todayCell = body.querySelector('.cal-day.cal-today');
@@ -1941,7 +1909,7 @@ function _wireAll(body) {
       let startY = 0, startH = 240, dragging = false;
       const onMove = (ev) => {
         if (!dragging) return;
-        const y = ev.touches ? ev.touches[0].clientY : ev.clientY;
+        const y = ev.clientY;
         // Drag UP (smaller y) → bigger day-detail. Allow the pane to grow
         // all the way to the top of the visible viewport so the user can
         // hide the calendar entirely. We leave ~24px headroom so the
@@ -1956,8 +1924,6 @@ function _wireAll(body) {
         splitter.classList.remove('cal-splitter-dragging');
         document.removeEventListener('pointermove', onMove);
         document.removeEventListener('pointerup', onUp);
-        document.removeEventListener('touchmove', onMove);
-        document.removeEventListener('touchend', onUp);
         const cur = calBody.style.getPropertyValue('--cal-detail-h');
         const px = parseInt(cur, 10);
         if (px) { try { localStorage.setItem('zephyrus.cal.detailH', String(px)); } catch {} }
@@ -1966,34 +1932,21 @@ function _wireAll(body) {
         ev.preventDefault();
         dragging = true;
         splitter.classList.add('cal-splitter-dragging');
-        startY = ev.touches ? ev.touches[0].clientY : ev.clientY;
+        startY = ev.clientY;
         const detail = body.querySelector('.cal-day-detail');
         startH = detail ? detail.getBoundingClientRect().height : 240;
         document.addEventListener('pointermove', onMove);
         document.addEventListener('pointerup', onUp, { once: false });
-        document.addEventListener('touchmove', onMove, { passive: false });
-        document.addEventListener('touchend', onUp);
       };
       splitter.addEventListener('pointerdown', onDown);
-      splitter.addEventListener('touchstart', onDown, { passive: false });
 
       // Double-tap (or double-click) the splitter to reset the day-detail
       // pane to its CSS default height.
-      let _lastTap = 0;
       const resetSplit = () => {
         calBody.style.removeProperty('--cal-detail-h');
         try { localStorage.removeItem('zephyrus.cal.detailH'); } catch {}
       };
       splitter.addEventListener('dblclick', resetSplit);
-      splitter.addEventListener('touchend', () => {
-        const now = Date.now();
-        if (now - _lastTap < 320) {
-          resetSplit();
-          _lastTap = 0;
-        } else {
-          _lastTap = now;
-        }
-      });
     }
   } catch {}
 
@@ -2112,65 +2065,6 @@ function _wireAll(body) {
     });
   }
 
-  // Pinch zoom on the calendar body changes the view granularity:
-  // year ⇆ month ⇆ week. Pinch IN zooms to a tighter view, pinch OUT
-  // zooms out. Fires once per gesture so a strong pinch doesn't skip
-  // straight from year to week (the user gets one step at a time and
-  // can release-and-pinch again).
-  if (body && !body._pinchZoomWired) {
-    body._pinchZoomWired = true;
-    let pinchStart = 0, pinchActive = false, pinchFired = false;
-    const dist = (ts) => Math.hypot(ts[0].clientX - ts[1].clientX, ts[0].clientY - ts[1].clientY);
-    body.addEventListener('touchstart', (e) => {
-      if (e.touches.length === 2) {
-        pinchStart = dist(e.touches);
-        pinchActive = true;
-        pinchFired = false;
-      }
-    }, { passive: true });
-    body.addEventListener('touchmove', (e) => {
-      if (!pinchActive || pinchFired || e.touches.length !== 2) return;
-      const ratio = dist(e.touches) / pinchStart;
-      if (ratio > 1.35)      { _zoomView(+1); pinchFired = true; }
-      else if (ratio < 0.7)  { _zoomView(-1); pinchFired = true; }
-    }, { passive: true });
-    body.addEventListener('touchend', (e) => {
-      if (e.touches.length < 2) pinchActive = false;
-    }, { passive: true });
-  }
-
-  // Touch swipe ← → on the calendar body switches months/weeks/etc. Only
-  // fires when the swipe is clearly horizontal so vertical scrolling inside
-  // long event lists isn't hijacked. Attached fresh on each render via
-  // _wireAll → existing prev/next handlers do the actual navigation.
-  if (body && !body._swipeWired) {
-    body._swipeWired = true;
-    let _sx = 0, _sy = 0, _t0 = 0, _tracking = false;
-    body.addEventListener('touchstart', (e) => {
-      if (!e.touches || e.touches.length !== 1) return;
-      _sx = e.touches[0].clientX;
-      _sy = e.touches[0].clientY;
-      _t0 = Date.now();
-      _tracking = true;
-    }, { passive: true });
-    body.addEventListener('touchend', (e) => {
-      if (!_tracking) return;
-      _tracking = false;
-      const t = e.changedTouches && e.changedTouches[0];
-      if (!t) return;
-      const dx = t.clientX - _sx;
-      const dy = t.clientY - _sy;
-      const dt = Date.now() - _t0;
-      // Threshold: at least 50px horizontal, dominant axis is horizontal,
-      // and reasonably quick (under 600ms) so it feels intentional.
-      if (Math.abs(dx) < 50) return;
-      if (Math.abs(dx) < Math.abs(dy) * 1.3) return;
-      if (dt > 600) return;
-      if (dx < 0) document.getElementById('cal-next')?.click();
-      else document.getElementById('cal-prev')?.click();
-    }, { passive: true });
-  }
-
   document.getElementById('cal-prev')?.addEventListener('click', () => {
     _slideDir = -1;
     if (_view === 'year') _currentDate = new Date(_currentDate.getFullYear() - 1, 0, 1);
@@ -2234,20 +2128,8 @@ function _wireAll(body) {
       if (uiModule?.showToast) uiModule.showToast('Calendar refreshed');
     }
   });
-  // Brief spin on the "+" glyph before the new-event form opens. The
-  // glyph already rotates on hover (desktop). On mobile there's no
-  // hover, so play the rotation on tap as a quick affordance.
   const _addClick = (e, openFn) => {
-    if (window.innerWidth <= 768) {
-      const plus = e.currentTarget.querySelector('.cal-add-plus');
-      if (plus) {
-        plus.classList.add('cal-add-spinning');
-        setTimeout(() => plus.classList.remove('cal-add-spinning'), 360);
-      }
-      setTimeout(openFn, 220);
-    } else {
-      openFn();
-    }
+    openFn();
   };
   // If the user typed in quick-add but pressed "+ New" instead of Enter, treat
   // it as a quick-add (parse the text) rather than opening a blank event — a
@@ -2265,24 +2147,6 @@ function _wireAll(body) {
   // doesn't look good rotating in place — open the form immediately).
   document.getElementById('cal-add-day')?.addEventListener('click', () => { if (!_tryQuickAddFromButton()) _showEventForm(null, _selectedDay); });
 
-  // Mobile: relocate the toolbar's +New pill so it sits NEXT TO the
-  // quick-add row (not inside it — the row has its own border/background
-  // that makes embedded buttons look like part of the input field).
-  // Wrap the row and button in a flex container so they share one line.
-  if (window.innerWidth <= 768) {
-    const addBtn = document.getElementById('cal-add');
-    const qaRow = document.getElementById('cal-quickadd-row');
-    if (addBtn && qaRow) {
-      let wrap = qaRow.parentElement;
-      if (!wrap?.classList.contains('cal-quickadd-wrap')) {
-        wrap = document.createElement('div');
-        wrap.className = 'cal-quickadd-wrap';
-        qaRow.parentElement?.insertBefore(wrap, qaRow);
-        wrap.appendChild(qaRow);
-      }
-      if (addBtn.parentElement !== wrap) wrap.appendChild(addBtn);
-    }
-  }
 
   // Search input — re-render rebuilds the day-detail DOM on each keystroke,
   // so refocus and restore caret position to keep typing smooth.
@@ -2296,30 +2160,7 @@ function _wireAll(body) {
     }
     searchInput.addEventListener('input', (e) => {
       _searchQuery = e.target.value.trim();
-      // Partial update: swap only the search results inside the day-detail
-      // panel, leaving the search input element itself in place. A full
-      // _render() destroys the input via innerHTML, and on iOS the
-      // keyboard dismisses even if a brand-new input is focused
-      // synchronously after. Keeping the same input element across
-      // keystrokes is the only way to keep the keyboard up.
       _updateDaySearchResults();
-    });
-    // Mobile: when the search input gains focus the on-screen keyboard
-    // pops up. Expand the day-detail pane to (near) the visible viewport
-    // height so the search bar sits at the top of the screen, well above
-    // the keyboard, instead of staying squashed behind it.
-    searchInput.addEventListener('focus', () => {
-      if (window.innerWidth > 768) return;
-      const calBody = document.getElementById('cal-body');
-      if (!calBody) return;
-      const vh = (window.visualViewport?.height) || window.innerHeight;
-      const target = vh - 24;
-      // Skip if already expanded — every keystroke triggers a re-render
-      // which re-focuses the input. Re-running this on each keystroke
-      // would shove the layout around as the user types.
-      const cur = parseInt(calBody.style.getPropertyValue('--cal-detail-h'), 10) || 0;
-      if (cur >= target - 24) return;
-      calBody.style.setProperty('--cal-detail-h', target + 'px');
     });
   }
 
@@ -2823,7 +2664,6 @@ function _showEventForm(existing, defaultDate, defaultEndDate) {
   const _expandedAtStart = isEdit && _hasDetails;
 
   body.innerHTML = `<div class="cal-form cal-form-bespoke${_expandedAtStart ? ' is-expanded' : ''}">
-    <button type="button" class="cal-form-mobile-cancel" id="cal-form-mobile-cancel" title="Cancel" aria-label="Cancel event">
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
     </button>
     <div class="cal-form-today" id="cal-form-today">Today is <span id="cal-form-today-text">${_clockDate(_today())} · ${_nowClock()}</span></div>
@@ -3129,7 +2969,6 @@ function _showEventForm(existing, defaultDate, defaultEndDate) {
   });
   const _cancelEventForm = () => _render();
   document.getElementById('cal-f-cancel')?.addEventListener('click', _cancelEventForm);
-  document.getElementById('cal-form-mobile-cancel')?.addEventListener('click', _cancelEventForm);
   document.getElementById('cal-f-save')?.addEventListener('click', async () => {
     const summary = document.getElementById('cal-f-sum').value.trim();
     if (!summary) { uiModule.showToast('Title required'); return; }
@@ -3246,10 +3085,6 @@ function _showEventForm(existing, defaultDate, defaultEndDate) {
     });
   }
 
-  // Location → Apple Maps. The pin button next to the input is enabled
-  // only when there's a non-empty location, and its href tracks the live
-  // input value. Apple's universal URL opens the native Maps app on
-  // iOS/macOS and falls back to a web view on everything else.
   const locInput = document.getElementById('cal-f-loc');
   const locMap = document.getElementById('cal-f-loc-map');
   const _syncLocMap = () => {
@@ -3331,9 +3166,6 @@ function _showEventForm(existing, defaultDate, defaultEndDate) {
   document.getElementById('cal-f-date')?.addEventListener('change', _syncHero);
   _syncHero();
 
-  // New events: expand the details up front (don't rely on the title's focus
-  // event — programmatic .focus() is often a no-op on mobile, which would leave
-  // the form showing only the title + buttons), then focus the title.
   if (!isEdit) { setExpanded(true); titleInput?.focus(); }
 
   // Live "Today is …" tick. Updates every 30s; auto-stops the moment the
@@ -3489,7 +3321,6 @@ function openCalendar() {
   if (_todayCount() > 0) { _markBadgeSeen(); _updateBadge(); }
   _collapseSidebar();
   const modal = _getModal();
-  // Clean up any leftover state from a previous swipe-dismiss
   modal.classList.remove('hidden', 'modal-minimized');
   const _content = modal.querySelector('.modal-content');
   if (_content) {
@@ -3676,13 +3507,6 @@ window.addEventListener('calendar-refresh', () => {
     .catch(() => {});
 });
 
-// Cross-session catch-up: when the tab/app becomes visible again (you alt-tab
-// back, the mobile app comes to the foreground, or you switch back from
-// another browser session), drop the range cache and re-fetch. Without this,
-// a delete or add on desktop never propagates to the still-open mobile tab
-// until the user does a full reload — so stale events sit there undeletable
-// (they 404 on the server). Triggers on every visibility change but the
-// fetch is cheap and already de-duped by _fetchPromise on line ~120.
 let _lastVisRefetchAt = 0;
 const _VIS_REFETCH_MIN_MS = 10 * 1000;  // throttle if user is rapidly tab-flipping
 document.addEventListener('visibilitychange', () => {

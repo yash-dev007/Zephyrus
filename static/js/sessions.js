@@ -31,7 +31,6 @@ let _loadSessionsPromise = null;
 let _sessionsDirty = false;
 const HISTORY_DISPLAY_CHAR_LIMIT = 160000;
 const HISTORY_DISPLAY_TAIL_CHARS = 20000;
-const HISTORY_PAGE_LIMIT_MOBILE = 8;
 const HISTORY_PAGE_LIMIT_DESKTOP = 24;
 
 const SIDEBAR_MAX_VISIBLE = 5;
@@ -41,7 +40,7 @@ let _expandedFolders = {};  // folderName -> true if "show more" clicked
 let _sortMode = Storage.get('zephyrus-session-sort') || 'active'; // default to last active
 let _autoCreateInProgress = false; // guard against recursive auto-create
 const _INCOGNITO_SESSIONS_KEY = 'zephyrus-incognito-sessions'; // sessionStorage key for incognito session IDs
-const _isMac = /Mac|iPhone|iPad/.test(navigator.platform);
+const _isMac = /Mac/.test(navigator.platform);
 const _mod = _isMac ? '⌘' : 'Ctrl';
 let _historyPager = null;
 // One poller per session. Prevents a second interval when the user leaves
@@ -116,7 +115,7 @@ function _stripUserVisionBlocks(text) {
 }
 
 function _historyPageLimit() {
-  return window.innerWidth <= 768 ? HISTORY_PAGE_LIMIT_MOBILE : HISTORY_PAGE_LIMIT_DESKTOP;
+  return HISTORY_PAGE_LIMIT_DESKTOP;
 }
 
 function _historyUrl(id, { limit = null, offset = null } = {}) {
@@ -308,6 +307,18 @@ function _deselectCurrentSession(sid) {
   if (window._updateSendBtnIcon) window._updateSendBtnIcon();
 }
 
+function clearDeletedChats() {
+  _loadSessionsPromise = null;
+  _sessionNavToken++;
+  sessions = [];
+  sessionStorage.removeItem('zephyrus-prefetch-sessions');
+  Storage.remove('session-order');
+  _exitSelectMode();
+  if (currentSessionId) _deselectCurrentSession(currentSessionId);
+  renderSessionList();
+  uiModule.el('sessions-section').classList.add('hidden');
+}
+
 function _removeSessionFromLocalState(sid) {
   if (!sid) return;
   _sessionsDirty = true;
@@ -478,35 +489,21 @@ function buildFolderSubmenu(sessionId, currentFolder, dropdown) {
       sub.style.display = 'none';
     } else {
       const rect = moveItem.getBoundingClientRect();
-      const isMobile = window.innerWidth <= 768;
       sub.style.top = '-9999px';
       sub.style.display = 'block';
       const subRect = sub.getBoundingClientRect();
 
-      if (isMobile) {
-        // On mobile: position below the dropdown, centered
-        const ddRect = dropdown.getBoundingClientRect();
-        sub.style.left = Math.max(8, ddRect.left) + 'px';
-        sub.style.width = Math.min(ddRect.width, window.innerWidth - 16) + 'px';
-        const topBelow = ddRect.bottom + 4;
-        if (topBelow + subRect.height > window.innerHeight) {
-          sub.style.top = Math.max(8, ddRect.top - subRect.height - 4) + 'px';
-        } else {
-          sub.style.top = topBelow + 'px';
-        }
+      // Desktop: to the right
+      sub.style.left = rect.right + 2 + 'px';
+      sub.style.width = '';
+      if (rect.top + subRect.height > window.innerHeight) {
+        sub.style.top = Math.max(2, window.innerHeight - subRect.height - 4) + 'px';
       } else {
-        // Desktop: to the right
-        sub.style.left = rect.right + 2 + 'px';
-        sub.style.width = '';
-        if (rect.top + subRect.height > window.innerHeight) {
-          sub.style.top = Math.max(2, window.innerHeight - subRect.height - 4) + 'px';
-        } else {
-          sub.style.top = rect.top + 'px';
-        }
-        // Clamp right edge
-        if (rect.right + 2 + subRect.width > window.innerWidth - 8) {
-          sub.style.left = Math.max(8, rect.left - subRect.width - 2) + 'px';
-        }
+        sub.style.top = rect.top + 'px';
+      }
+      // Clamp right edge
+      if (rect.right + 2 + subRect.width > window.innerWidth - 8) {
+        sub.style.left = Math.max(8, rect.left - subRect.width - 2) + 'px';
       }
     }
   });
@@ -617,72 +614,23 @@ function createSessionItem(s) {
       span.replaceWith(input);
       input.focus();
       input.select();
-      const _stopGuard = _guardSidebarDuringRename();
       const commit = async () => {
         try {
           await _commitSessionRename(s, input.value.trim());
         } finally {
-          _forceSidebarOpen();
           renderSessionList();
-          _stopGuard();
         }
       };
       input.addEventListener('blur', commit);
       input.addEventListener('keydown', (ev) => {
         if (ev.key === 'Enter') { ev.preventDefault(); input.blur(); }
-        if (ev.key === 'Escape') { input.removeEventListener('blur', commit); _forceSidebarOpen(); renderSessionList(); _stopGuard(); }
+        if (ev.key === 'Escape') { input.removeEventListener('blur', commit); renderSessionList(); }
       });
     });
   }
 
-  // Clicking anywhere on the row selects the session (except drag handle and menu)
-  // On mobile, suppress click if user was scrolling (touchmove detected)
-  // Long press on mobile shows context menu
-  let _touchMoved = false;
-  let _longPressTimer = null;
-  let _longPressed = false;
-  div.addEventListener('touchstart', (e) => {
-    _touchMoved = false;
-    _longPressed = false;
-    if (window.innerWidth > 768) return;
-    _longPressTimer = setTimeout(() => {
-      _longPressed = true;
-      // Haptic feedback if available
-      if (navigator.vibrate) navigator.vibrate(30);
-      // Show the session dropdown directly (menu button is hidden on mobile)
-      const dd = div._sessionDropdown;
-      if (dd) {
-        // Close any other open dropdowns
-        document.querySelectorAll('.dropdown').forEach(d => { if (d !== dd) d.style.display = 'none'; });
-        const rect = div.getBoundingClientRect();
-        dd.style.position = 'fixed';
-        dd.style.left = rect.left + 'px';
-        dd.style.top = (rect.bottom + 4) + 'px';
-        dd.style.right = 'auto';
-        dd.style.display = 'block';
-        dd.style.zIndex = '1000';
-        // Clamp to viewport
-        requestAnimationFrame(() => {
-          const mr = dd.getBoundingClientRect();
-          if (mr.bottom > window.innerHeight - 8) dd.style.top = (rect.top - mr.height - 4) + 'px';
-          if (mr.right > window.innerWidth - 8) { dd.style.left = 'auto'; dd.style.right = '8px'; }
-        });
-        // Close on tap outside
-        const close = (ev) => { if (!dd.contains(ev.target)) { dd.style.display = 'none'; document.removeEventListener('click', close, true); } };
-        setTimeout(() => document.addEventListener('click', close, true), 100);
-      }
-    }, 500);
-  }, { passive: true });
-  div.addEventListener('touchmove', () => {
-    _touchMoved = true;
-    if (_longPressTimer) { clearTimeout(_longPressTimer); _longPressTimer = null; }
-  }, { passive: true });
-  div.addEventListener('touchend', () => {
-    if (_longPressTimer) { clearTimeout(_longPressTimer); _longPressTimer = null; }
-  }, { passive: true });
   div.addEventListener('click', (e) => {
     if (e.target.closest('.item-drag-handle') || e.target.closest('.session-fav') || e.target.closest('.hamburger') || e.target.closest('.session-dropdown') || e.target.closest('.session-rename-input') || e.target.closest('.session-select-cb')) return;
-    if (_touchMoved || _longPressed) { _touchMoved = false; _longPressed = false; return; }
     // In select mode, toggle dot instead of navigating
     if (_selectMode) {
       const dot = div.querySelector('.session-select-cb');
@@ -798,13 +746,7 @@ function createSessionItem(s) {
       const dot = div.querySelector('.session-select-cb');
       if (dot) { dot._checked = true; dot.innerHTML = '●'; dot.style.opacity = '1'; dot.style.color = 'var(--accent, var(--red))'; _selectedIds.add(s.id); _updateBulkCount(); }
     });
-    // On mobile, "Select" is the primary multi-pick action — put it at the top
-    // of the menu. On desktop keep its original position.
-    if (window.innerWidth <= 768) {
-      dropdown.insertBefore(selectMoreItem, dropdown.firstChild);
-    } else {
-      dropdown.appendChild(selectMoreItem);
-    }
+    dropdown.appendChild(selectMoreItem);
   }
 
   // Copy & Move to folder
@@ -820,17 +762,6 @@ function createSessionItem(s) {
   dropdown.appendChild(archiveItem);
   dropdown.appendChild(deleteItem);
 
-  // Mobile-only Cancel — explicit close for touch users. CSS hides it on
-  // desktop (outside-click already dismisses cleanly there).
-  const _cancelIcon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
-  const cancelItem = document.createElement('div');
-  cancelItem.className = 'dropdown-item-compact dropdown-cancel-mobile';
-  cancelItem.innerHTML = _icon(_cancelIcon) + '<span>Cancel</span>';
-  cancelItem.addEventListener('click', (e) => {
-    e.stopPropagation();
-    dropdown.style.display = 'none';
-  });
-  dropdown.appendChild(cancelItem);
 
   // Add event listeners
   menuBtn.addEventListener('click', (e) => {
@@ -862,7 +793,6 @@ function createSessionItem(s) {
 
   renameItem.addEventListener('click', () => {
     dropdown.style.display = 'none';
-    _forceSidebarOpen();
     // Find the session row's name span and start inline editing
     const sessionEl = document.querySelector(`.list-item[data-session-id="${s.id}"]`);
     if (!sessionEl) return;
@@ -875,20 +805,17 @@ function createSessionItem(s) {
     span.replaceWith(input);
     input.focus();
     input.select();
-    const _stopGuard = _guardSidebarDuringRename();
     const commit = async () => {
       try {
         await _commitSessionRename(s, input.value.trim());
       } finally {
-        _forceSidebarOpen();
         renderSessionList();
-        _stopGuard();
       }
     };
     input.addEventListener('blur', commit);
     input.addEventListener('keydown', (ev) => {
       if (ev.key === 'Enter') { ev.preventDefault(); input.blur(); }
-      if (ev.key === 'Escape') { input.removeEventListener('blur', commit); _forceSidebarOpen(); renderSessionList(); _stopGuard(); }
+      if (ev.key === 'Escape') { input.removeEventListener('blur', commit); renderSessionList(); }
     });
   });
 
@@ -900,7 +827,6 @@ function createSessionItem(s) {
     }
     dropdown.style.display = 'none';
     if (!await uiModule.styledConfirm('Delete this session?', { confirmText: 'Delete', danger: true })) {
-      _forceSidebarOpen();
       return;
     }
     const wasCurrentSession = currentSessionId === s.id;
@@ -915,16 +841,6 @@ function createSessionItem(s) {
       const pm = await import('./presets.js');
       if (pm.removePersistentChat) pm.removePersistentChat(s.id);
     } catch (e) {}
-    // On mobile, close sidebar if we deleted the active session so user sees welcome screen
-    if (wasCurrentSession && window.innerWidth <= 768) {
-      const sidebar = document.getElementById('sidebar');
-      if (sidebar) sidebar.classList.add('hidden');
-      const backdrop = document.getElementById('sidebar-backdrop');
-      if (backdrop) backdrop.classList.remove('visible');
-    } else {
-      _forceSidebarOpen();
-    }
-    // Await API deletion, then reload the authoritative list from the server
     try {
       await fetch(`${API_BASE}/api/session/${s.id}`, { method: 'DELETE' });
     } catch (e) { /* network error — session may still exist server-side */ }
@@ -933,14 +849,12 @@ function createSessionItem(s) {
 
   archiveItem.addEventListener('click', async () => {
     dropdown.style.display = 'none';
-    _forceSidebarOpen();
     try {
       const response = await fetch(`${API_BASE}/api/session/${s.id}/archive`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' }
       });
       if (response.ok) {
-        _forceSidebarOpen();
         await loadSessions();
         dropdown.style.display = 'none';
         uiModule.showToast('Session archived');
@@ -1313,13 +1227,9 @@ function _renderSessionListImpl() {
     });
     header.appendChild(deleteBtn);
 
-    let _folderTouchMoved = false;
-    header.addEventListener('touchstart', () => { _folderTouchMoved = false; }, { passive: true });
-    header.addEventListener('touchmove', () => { _folderTouchMoved = true; }, { passive: true });
     header.addEventListener('click', (e) => {
       e.stopPropagation();
       if (e.target.closest('.folder-drag-handle') || e.target.closest('.folder-delete-btn')) return;
-      if (_folderTouchMoved) { _folderTouchMoved = false; return; }
       const state = loadFolderState();
       const isCollapsed = state[folderName] === false;
       state[folderName] = isCollapsed ? true : false;
@@ -1490,7 +1400,7 @@ function _renderSessionListImpl() {
   _postRenderSessionList(list);
 }
 
-/** Shared post-render: highlight, keyboard nav, swipe hint, drag sort */
+/** Shared post-render: highlight, keyboard nav, drag sort */
 function _postRenderSessionList(list) {
   if (currentSessionId) {
     const activeEl = document.querySelector(`.list-item[data-session-id="${currentSessionId}"]`);
@@ -1501,9 +1411,7 @@ function _postRenderSessionList(list) {
   }
 
   _initKeyboardNav(list);
-  _initSwipeToDelete(list);
   initDragSort();
-  _showSwipeHint(list);
   if (_selectMode) _addSelectDots();
 }
 
@@ -1518,64 +1426,6 @@ function _initKeyboardNav(list) {
   }
 }
 
-function _initSwipeToDelete(list) {
-  // handled by existing swipe code — placeholder for consistency
-}
-
-function _showSwipeHint(list) {
-  if ('ontouchstart' in window && !localStorage.getItem('zephyrus-swipe-hint-shown')) {
-    const firstItem = list.querySelector('.session-item');
-    if (firstItem) {
-      localStorage.setItem('zephyrus-swipe-hint-shown', '1');
-      const hint = document.createElement('div');
-      hint.className = 'swipe-hint';
-      hint.innerHTML = '<span class="swipe-hint-arrow">\u2190</span> swipe to delete';
-      firstItem.style.position = 'relative';
-      firstItem.appendChild(hint);
-      setTimeout(() => { hint.style.opacity = '0'; }, 3000);
-      setTimeout(() => { hint.remove(); }, 3500);
-    }
-  }
-}
-
-// ── Force sidebar open on mobile (after dropdown actions) ──
-function _forceSidebarOpen() {
-  if (window.innerWidth > 768) return;
-  // Suppress backdrop close
-  if (window._suppressSidebarClose !== undefined) {
-    window._suppressSidebarClose = true;
-    setTimeout(() => { window._suppressSidebarClose = false; }, 2000);
-  }
-  // Force sidebar visible
-  requestAnimationFrame(() => {
-    const sb = document.getElementById('sidebar');
-    if (sb && sb.classList.contains('hidden')) {
-      sb.classList.remove('hidden');
-      if (window.syncRailSide) window.syncRailSide();
-    }
-  });
-}
-
-// While an inline rename is in progress on mobile, several paths can hide the
-// sidebar (backdrop tap, soft-keyboard viewport resize, dropdown dismiss). Watch
-// the sidebar directly and re-open it if anything hides it — bulletproof against
-// whichever path fires. Returns a stopper to call once the rename is committed.
-function _guardSidebarDuringRename() {
-  if (window.innerWidth > 768 || !window.MutationObserver) return () => {};
-  const sb = document.getElementById('sidebar');
-  if (!sb) return () => {};
-  const obs = new MutationObserver(() => {
-    if (sb.classList.contains('hidden')) {
-      sb.classList.remove('hidden');
-      const bd = document.getElementById('sidebar-backdrop');
-      if (bd) bd.classList.add('visible');
-    }
-  });
-  obs.observe(sb, { attributes: true, attributeFilter: ['class'] });
-  // Keep guarding briefly after the caller stops, to catch the keyboard-dismiss
-  // resize that fires just after blur/commit.
-  return () => setTimeout(() => obs.disconnect(), 400);
-}
 
 // ── Bulk select mode ──
 let _selectMode = false;
@@ -1706,7 +1556,6 @@ function _initBulkSelect() {
         } catch (_) {}
       }
       _exitSelectMode();
-      if (window._suppressSidebarClose !== undefined) { window._suppressSidebarClose = true; setTimeout(() => { window._suppressSidebarClose = false; }, 1500); }
       await loadSessions();
       uiModule.showToast(`${count} session(s) archived`);
     });
@@ -1734,7 +1583,6 @@ function _initBulkSelect() {
       _sessionsDirty = true;
       await _animateSessionRowsRemoving(deletedIds, '#session-list .list-item[data-session-id]');
       _exitSelectMode();
-      if (window._suppressSidebarClose !== undefined) { window._suppressSidebarClose = true; setTimeout(() => { window._suppressSidebarClose = false; }, 1500); }
       await loadSessions();
       uiModule.showToast(`${deletedIds.length} session(s) deleted`);
     });
@@ -1781,6 +1629,7 @@ export async function loadSessions() {
       if (!res.ok) throw new Error(`Failed to load sessions (HTTP ${res.status})`);
       fetched = await res.json();
     }
+    if (_loadSessionsPromise !== _ownRun) return; // Chats were wiped during the fetch.
     sessions = _normalizeSessionsList(fetched);
     renderSessionList();
 
@@ -1827,10 +1676,6 @@ export async function loadSessions() {
           if (currentSessionId || _pendingChat) return;
           if (dc.endpoint_url && dc.model) {
             await createDirectChat(dc.endpoint_url, dc.model, dc.endpoint_id);
-            if (window.innerWidth <= 768) {
-              const sb = document.getElementById('sidebar');
-              if (sb) sb.classList.add('hidden');
-            }
             return;
           }
         } catch (_) { /* no default model configured */ }
@@ -1842,7 +1687,7 @@ export async function loadSessions() {
 
     if (targetId && targetId !== currentSessionId) {
       const showLoading = !suppressSessionLoading && !(_isFirstLoad && !hashId);
-      await selectSession(targetId, { keepSidebar: true, showLoading });
+      await selectSession(targetId, { showLoading });
     } else if (targetId && targetId === currentSessionId) {
       // Same session — just refresh the header name in case it was auto-generated
       const s = sessions.find(x => x.id === targetId);
@@ -1855,7 +1700,7 @@ export async function loadSessions() {
       const msgInput = document.getElementById('message');
       if (msgInput) {
         msgInput.disabled = false;
-        if (window.innerWidth > 768) msgInput.focus();
+        if (document.activeElement === document.body) msgInput.focus();
       }
       if (window.chatModule && window.chatModule.showWelcomeScreen) {
         window.chatModule.showWelcomeScreen();
@@ -1883,7 +1728,7 @@ export async function loadSessions() {
   }
 }
 
-export async function selectSession(id, { keepSidebar = false, showLoading = true, immediateLoading = false } = {}) {
+export async function selectSession(id, { showLoading = true, immediateLoading = false } = {}) {
   try {
     const navToken = ++_sessionNavToken;
     const prevSessionId = currentSessionId;
@@ -1956,15 +1801,6 @@ export async function selectSession(id, { keepSidebar = false, showLoading = tru
       if (window._updateSendBtnIcon) window._updateSendBtnIcon();
     }
 
-    // On mobile manual chat switches, move the drawer away before showing the
-    // loader so the status sits over the chat pane instead of being hidden by
-    // the sidebar. Startup auto-restore passes keepSidebar + showLoading=false.
-    if (showLoading && !keepSidebar && window.innerWidth <= 768) {
-      const sidebar = document.getElementById('sidebar');
-      const backdrop = document.getElementById('sidebar-backdrop');
-      if (sidebar) sidebar.classList.add('hidden');
-      if (backdrop) backdrop.classList.remove('visible');
-    }
 
     // Highlight active session in sidebar
     document.querySelectorAll('.list-item.active-session').forEach(el => el.classList.remove('active-session'));
@@ -1994,7 +1830,7 @@ export async function selectSession(id, { keepSidebar = false, showLoading = tru
     let loadingPaintReady = Promise.resolve();
     if (!isOC) {
       if (showLoading && chatHistory && prevSessionId !== id) {
-        const loadingDelayMs = immediateLoading ? 0 : (window.innerWidth <= 768 ? 900 : 500);
+        const loadingDelayMs = immediateLoading ? 0 : (500);
         loadingTimer = setTimeout(() => {
           if (navToken !== _sessionNavToken || currentSessionId !== id) return;
           _paintSessionLoading(chatHistory, 'Loading chat');
@@ -2190,12 +2026,7 @@ export async function selectSession(id, { keepSidebar = false, showLoading = tru
         if (!busy) window.memoryModule.loadMemories().catch(() => {});
       }, 2500);
     }
-    // Auto-focus message input (unless session list has keyboard focus).
-    // Skip on mobile — focusing the textarea pops up the on-screen keyboard,
-    // which is intrusive when the user is just navigating between chats
-    // (e.g. picking a chat from the Library). They can tap the input to
-    // bring up the keyboard when they actually want to type.
-    if (!_sessionListFocused && window.innerWidth > 768) {
+    if (!_sessionListFocused) {
       const msgInput = document.getElementById('message');
       if (msgInput) msgInput.focus();
     }
@@ -2760,9 +2591,6 @@ function _initDropdownDismiss() {
     if (e.target.closest('.session-dropdown-menu, .session-folder-submenu')) return;
     document.querySelectorAll('.session-dropdown-menu, .session-folder-submenu').forEach(d => d.style.display = 'none');
   });
-  // Watch the sidebar — when it's hidden (any path: hamburger, swipe, mobile
-  // collapse), close any open session dropdowns so they don't orphan over
-  // the page.
   const _sb = document.getElementById('sidebar');
   if (_sb) {
     new MutationObserver(() => {
@@ -3637,7 +3465,7 @@ export function openArchive() {
     else _arc.selected.clear();
     _arcRefreshUI();
   });
-  modal.addEventListener('click', (e) => { if (uiModule.isTouchInsideModal()) return; if (e.target === modal) closeArchive(); });
+  modal.addEventListener('click', (e) => { if (e.target === modal) closeArchive(); });
 
   _arcFetch(false);
 }
@@ -3685,6 +3513,7 @@ export function setSessionWorkspace(sessionId, workspace) {
 // Export all functions to window for use in main app
 const sessionModule = {
   initDependencies,
+  clearDeletedChats,
   renderSessionList,
   loadSessions,
   selectSession,
