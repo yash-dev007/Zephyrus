@@ -1150,10 +1150,7 @@ if (!window._zepEscExpandGuard) {
 
   // Auto-promote any modal that becomes visible to the top of the z-stack.
   // Every modal shares `z-index: 250` from the base `.modal` rule, so visual
-  // stacking falls back to DOM order — which is unpredictable (cookbook is
-  // a static HTML node, calendar gets appended once and stays, compare and
-  // research get re-appended on each open). Result: opening compare AFTER
-  // cookbook can render compare UNDER it. Bumping the z-index on every
+  // stacking falls back to DOM order. Bumping the z-index on every
   // open guarantees most-recently-opened wins both visually AND for ESC.
   let _zCounter = 1000;
   const _isVisible = (m) => !m.classList.contains('hidden') && getComputedStyle(m).display !== 'none';

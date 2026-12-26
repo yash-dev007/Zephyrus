@@ -414,32 +414,6 @@ class McpServer(TimestampMixin, Base):
     oauth_tokens = Column(EncryptedText, nullable=True)  # JSON {tokens, client_info} for generic MCP OAuth, encrypted at rest
 
 
-class Comparison(TimestampMixin, Base):
-    """Stores A/B model comparison results."""
-    __tablename__ = "comparisons"
-
-    id = Column(String, primary_key=True, index=True)
-    session_id = Column(String, nullable=True)     # Parent session context (optional)
-    owner = Column(String, nullable=True, index=True)  # username
-    prompt = Column(Text, nullable=False)
-    model_a = Column(String, nullable=False)
-    model_b = Column(String, nullable=False)
-    endpoint_a = Column(String, nullable=False)
-    endpoint_b = Column(String, nullable=False)
-    response_a = Column(Text, nullable=True)
-    response_b = Column(Text, nullable=True)
-    metrics_a = Column(Text, nullable=True)         # JSON string
-    metrics_b = Column(Text, nullable=True)         # JSON string
-    winner = Column(String, nullable=True)           # "a", "b", "tie", or null
-    is_blind = Column(Boolean, default=True)
-    blind_mapping = Column(Text, nullable=True)      # JSON: {"left": "a"/"b", "right": "a"/"b"}
-    voted_at = Column(DateTime, nullable=True)
-
-    __table_args__ = (
-        Index('ix_comparisons_voted_at', 'voted_at'),
-    )
-
-
 class Signature(TimestampMixin, Base):
     """User-saved visual signatures (image stamps).
 
@@ -1184,11 +1158,10 @@ def _migrate_add_owner_to_table(table_name: str, index_name: str):
             pass
 
 def _migrate_add_multiuser_owner_columns():
-    """Add owner column to memories, gallery_images, user_tools, comparisons."""
+    """Add owner column to memories, gallery_images, user_tools."""
     _migrate_add_owner_to_table("memories", "ix_memories_owner")
     _migrate_add_owner_to_table("gallery_images", "ix_gallery_images_owner")
     _migrate_add_owner_to_table("user_tools", "ix_user_tools_owner")
-    _migrate_add_owner_to_table("comparisons", "ix_comparisons_owner")
     _migrate_add_owner_to_table("api_tokens", "ix_api_tokens_owner")
     # documents derived ownership from their session join until this column
     # existed; the legacy-owner sweep (below) backfills it on the next boot.
@@ -1294,7 +1267,7 @@ def _migrate_assign_legacy_owner():
         # exists; the explicit list documents intent.
         tables = [
             "sessions", "memories", "gallery_images", "user_tools",
-            "comparisons", "documents", "signatures", "notes",
+            "documents", "signatures", "notes",
             "calendars", "calendar_events", "integrations",
             "scheduled_tasks", "task_runs", "crew_members",
             "gallery_albums", "gallery_people", "user_tool_data",

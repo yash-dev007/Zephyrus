@@ -1,5 +1,5 @@
 /* Shared tool interiors. Keep the outer geometry and docking in style.css. */
-:is(#research-overlay, #cookbook-modal, #calendar-modal, #compare-model-overlay,
+:is(#research-overlay, #cookbook-modal, #calendar-modal,
     #gallery-modal, #doclib-modal, #tasks-modal) > .modal-content {
   padding-inline: clamp(12px, 1.5vw, 20px);
   font-family: var(--font-ui);
@@ -165,23 +165,6 @@
 #calendar-modal .cal-empty-msg { font: inherit; opacity: 1; max-width: 35ch; }
 #calendar-modal .cal-btn { min-height: 32px; font: 500 13px var(--font-ui); }
 #tasks-modal .admin-card:has(.tool-empty) > :is(.memory-toolbar, .memory-desc, div:first-child) { display: none !important; }
-#compare-model-overlay .compare-section-label {
-  font: 500 13px var(--font-ui);
-  color: var(--fg-muted);
-  text-transform: none;
-  letter-spacing: normal;
-}
-#compare-model-overlay .compare-section button:not(.active) { border-color: transparent; }
-#compare-model-overlay .compare-section button:enabled:not(.active) {
-  opacity: 1;
-  color: var(--fg-muted);
-}
-#compare-model-overlay .compare-section button:enabled:hover { color: var(--fg-strong); }
-#compare-model-overlay .compare-section button.active {
-  background: var(--surface-2);
-  color: var(--accent);
-  border-color: var(--border);
-}
 #notes-pane .notes-pane-header { background: var(--bg); border-color: var(--border-subtle); }
 #notes-pane .notes-pane-header .modal-minimize-btn { width: 32px; height: 32px; }
 #notes-pane .notes-pane-title { font: 600 16px var(--font-ui); }
@@ -203,24 +186,10 @@
 }
 
 #cookbook-modal .hwfit-toolbar .hwfit-engine-btn { width: 118px; }
-#compare-model-overlay .compare-section-label { opacity: 1; }
 #notes-pane .notes-quick-add::before { content: none; }
 #notes-pane .notes-quick-add { background: var(--bg); box-shadow: none; border-color: var(--border); }
 #notes-pane .notes-empty-msg { font: 13px var(--font-ui); color: var(--fg-muted); opacity: 1; }
 @media (max-width: 768px) {
-  #compare-model-overlay :is(.compare-mode-current, .compare-type-current) { display: none; }
-  #compare-model-overlay .compare-section .compare-toggle-label {
-    display: inline;
-    font: 11px var(--font-ui);
-    color: inherit;
-  }
-  #compare-model-overlay .compare-section button {
-    min-width: 0;
-    min-height: 40px;
-    padding-inline: 2px;
-    height: auto;
-  }
-  #compare-model-overlay .compare-section button > svg { display: none; }
   #notes-pane .notes-quick-add { top: 0; margin-top: 0; }
   #notes-pane.notes-view-grid .notes-labels-bar { grid-row: span 12; }
   #notes-pane.notes-view-grid .notes-quick-add { grid-row: span 17; }

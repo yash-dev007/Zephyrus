@@ -1602,51 +1602,6 @@ def setup_model_routes(model_discovery):
 
         return {"endpoints": results}
 
-    @router.post("/probe-selected")
-    def probe_selected(request: Request, request_body: dict = Body(...)):
-        """Probe specific models for compare pre-check. Body: {models: [{endpoint_id, model}]}."""
-        require_admin(request)
-        models_to_probe = request_body.get("models", [])
-        if not models_to_probe:
-            return {"results": []}
-
-        db = SessionLocal()
-        try:
-            endpoints_cache = {}
-            results = []
-            for item in models_to_probe:
-                ep_id = item.get("endpoint_id", "")
-                model_id = item.get("model", "")
-                if not model_id:
-                    results.append({"model": model_id, "status": "fail", "error": "No model specified"})
-                    continue
-
-                # Cache endpoint lookups
-                if ep_id and ep_id not in endpoints_cache:
-                    ep = db.query(ModelEndpoint).filter(ModelEndpoint.id == ep_id).first()
-                    if ep:
-                        endpoints_cache[ep_id] = {"base_url": ep.base_url, "api_key": ep.api_key}
-                ep_data = endpoints_cache.get(ep_id)
-                if not ep_data:
-                    # Try to find by base_url from the model's endpoint field
-                    endpoint_url = item.get("endpoint", "")
-                    if endpoint_url:
-                        ep_data = {"base_url": endpoint_url, "api_key": item.get("api_key", "")}
-                    else:
-                        results.append({"model": model_id, "status": "fail", "error": "Endpoint not found"})
-                        continue
-
-                base = _normalize_base(ep_data["base_url"])
-                _with_tools = item.get("with_tools", False)
-                result = _probe_single_model(base, ep_data.get("api_key"), model_id, timeout=8, with_tools=_with_tools)
-                result["model"] = model_id
-                result["endpoint_id"] = ep_id
-                results.append(result)
-
-            return {"results": results}
-        finally:
-            db.close()
-
     @router.get("/probe")
     def probe_models(request: Request, endpoint_id: Optional[str] = Query(None)):
         """Probe individual models with a tiny completion request. Streams SSE results."""

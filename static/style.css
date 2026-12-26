@@ -330,7 +330,7 @@
    * the app). A window is now a shape, not a per-module decision:
    *   --window-w          the default measure for a workspace window
    *   --window-w-wide     the opt-in for the four genuinely data-dense ones
-   *                       (Cookbook, Gallery, Compare, Settings)
+   *                       (Cookbook, Gallery, Settings)
    *   --window-title-h    one title-bar height for all of them, so the
    *                       chrome rhythm survives switching workspaces
    * --shell-scrim is the dim the app puts behind an overlay. The search
@@ -1069,7 +1069,6 @@ body.bg-pattern-perlin-flow {
     #tool-notes-btn.rail-minimized::after,
     #tool-library-btn.rail-minimized::after,
     #tool-gallery-btn.rail-minimized::after,
-    #tool-compare-btn.rail-minimized::after,
     #tool-calendar-btn.rail-minimized::after { right: 12px; }
     /* Cookbook already shows its own running/served-status dot
        (#cookbook-notif-dot, toggled with .cookbook-notif-active on the
@@ -2865,7 +2864,7 @@ body.bg-pattern-perlin-flow {
        — don't run the opacity fade transition so we never flash from
        0.5 → hover-1.0 → drop-back. The state holds steady. */
     .input-icon-btn.expanded { transition: none; }
-    /* Accent color for Research, Compare toolbar indicators */
+    /* Accent color for Research toolbar indicators */
     #research-toggle-btn.active,
     .tool-indicator.active {
       color: var(--accent-ink);
@@ -4584,7 +4583,6 @@ body.bg-pattern-perlin-flow {
       .scroll-nav-btn { width:44px; height:44px; font-size:var(--text-md); margin-bottom:0; }
       .send-btn { width:48px; height:48px !important; border-radius:12px; }
       .send-btn svg { width:22px; height:22px; }
-      #compare-toggle-btn { display:none !important; }
       .section[draggable] { -webkit-user-drag:none; }
       .drag-handle, .item-drag-handle, .folder-drag-handle { display:none !important; }
       /* Sidebar overlays chat on mobile */
@@ -5365,8 +5363,6 @@ body.bg-pattern-perlin-flow {
       #memory-modal,
       #doclib-modal,
       #cookbook-modal,
-      #compare-modal,
-      #compare-model-overlay,
       #research-overlay,
       #settings-modal{
         left: calc(var(--icon-rail-w, 48px) + var(--sidebar-w, 0px));
@@ -6141,26 +6137,6 @@ body.bg-pattern-perlin-flow {
     .vis-row:has(input:checked) .vis-icon {
       color: var(--fg);
     }
-    /* Compare model selector — match the calendar modal's clean header
-       (no border underline). */
-    #compare-model-overlay .modal-header h4 {
-      pointer-events: none;
-    }
-    /* Compare model selector: keep manually-resized/tiny windows contained.
-       Picker dropdowns are appended to document.body, so the card itself can
-       clip and scroll without cropping the dropdown list. */
-    #compare-model-overlay .modal-content {
-      display: flex;
-      flex-direction: column;
-      max-height: min(720px, calc(100dvh - 48px));
-      overflow: hidden;
-      min-height: 180px;
-    }
-    #compare-model-overlay .modal-body {
-      overflow: auto;
-      flex: 1 1 auto;
-      min-height: 0;
-    }
     .vis-hint {
       font-size: var(--text-xs);
       color: var(--fg-subtle);
@@ -6550,7 +6526,7 @@ body.bg-pattern-perlin-flow {
       color: var(--fg);
     }
 
-/* ── Search, Themes, Comparison, Censor, Print ── */
+/* ── Search, Themes, Censor, Print ── */
 
 /* SYNTAX HIGHLIGHTING — uses theme vars from style.css, no hardcoded overrides */
 .hljs { color: var(--hl-fg, #9cdef2); background: none !important; }
@@ -6715,8 +6691,7 @@ pre { background: var(--code-bg, var(--hl-bg, #282c34)) !important; }
       }
       .modal-content,
       .memory-modal-content,
-      .settings-modal-content,
-      #compare-model-overlay .modal-content {
+      .settings-modal-content {
         width: 100% !important;
         /* 85dvh leaves comfortable headroom above the sheet so the user can
            still see the chat behind it and the drag handle has breathing
@@ -6916,739 +6891,40 @@ pre { background: var(--code-bg, var(--hl-bg, #282c34)) !important; }
       }
     }
 
-    /* ── Model A/B Comparison ── */
-
-    /* -- Extracted inline-style classes -- */
-    .cmp-header-action-btn {
-      background: none; border: 1px solid var(--border); color: var(--fg);
-      cursor: pointer; padding: 3px 10px; font-size: var(--text-xs); font-weight: 600;
-      opacity: 0.7; transition: all 0.15s; line-height: 1; border-radius: 4px;
-      display: inline-flex; align-items: center; font-family: var(--font-ui);
-    }
-    .cmp-form-control {
-      padding: 8px; background: var(--bg); color: var(--fg);
-      border: 1px solid var(--border); border-radius: 6px; font-size: var(--text-md);
-    }
-    .cmp-btn-secondary {
-      background: transparent; color: var(--fg); border: 1px solid var(--border);
-      border-radius: 6px; cursor: pointer;
-    }
-    .cmp-btn-primary {
-      background: var(--fg); color: var(--bg); border: none;
-      border-radius: 6px; cursor: pointer; font-weight: 600;
-      transition: filter 0.12s, background 0.12s, color 0.12s;
-    }
-    /* Override global button:hover (which switches bg to --surface-3 =
-       very dark) — keep the bright primary look and just brighten slightly. */
-    .cmp-btn-primary:hover:not(:disabled) {
-      background: var(--fg); color: var(--bg);
-      filter: brightness(1.1);
-    }
-    .cmp-btn-primary:active:not(:disabled) { filter: brightness(0.95); }
-    .cmp-btn-secondary:hover:not(:disabled) {
-      background: color-mix(in srgb, var(--fg) 8%, transparent);
-      border-color: var(--fg); color: var(--fg);
-    }
-    .cmp-model-row {
-      display: flex; align-items: center; gap: 8px; margin-bottom: 8px;
-      transition: margin-left 0.25s cubic-bezier(0.34, 1.56, 0.64, 1);
-    }
-    .cmp-row-label {
-      color: var(--fg-subtle); font-size: var(--text-base); font-weight: 600; min-width: 20px; text-align: center; flex-shrink: 0;
-    }
-    .cmp-rm-btn {
-      background: none; border: none; color: var(--fg); cursor: pointer;
-      min-width: 20px; font-size: var(--text-lg); font-weight: 600; opacity: 0.3;
-      transition: all 0.15s; padding: 0; line-height: 1; text-align: center;
-      position: relative; top: -1px;
-    }
-    .cmp-prov-select {
-      flex: 0 0 auto; width: 120px; font-size: var(--text-base);
-    }
-    /* Eval-prompts picker — only shown during compare; absolute top-right
-       inside .chat-input-top, matching .model-picker-wrap's slot. */
-    .chat-input-top > .cmp-eval-wrap {
-      position: absolute;
-      top: var(--space-1); right: var(--space-1);
-      z-index: 2;
-    }
-    .cmp-eval-btn {
-      display: inline-flex; align-items: center; gap: 4px;
-      padding: 4px 8px;
-      background: transparent;
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      color: var(--fg);
-      font-size: var(--text-xs); font-weight: 500;
-      font-family: var(--font-ui);
-      cursor: pointer; opacity: 0.75;
-      transition: opacity 0.15s, border-color 0.15s;
-    }
-    .cmp-eval-btn:hover { opacity: 1; border-color: var(--fg); }
-    .cmp-eval-caret { opacity: 0.7; transform: rotate(180deg); }
-    .cmp-eval-menu {
-      position: absolute; bottom: calc(100% + 4px); right: 0;
-      min-width: 220px; max-width: 280px;
-      max-height: 360px; overflow-y: auto;
-      background: var(--bg);
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      var(--shadow-md)
-      padding: 4px;
-      z-index: 1000;
-    }
-    .cmp-eval-menu.hidden { display: none; }
-    .cmp-eval-group-label {
-      font-size: var(--text-xs); text-transform: uppercase; letter-spacing: 0.5px;
-      opacity: 0.45; font-weight: 600;
-      padding: 6px 8px 2px;
-    }
-    .cmp-eval-item {
-      display: block; width: 100%;
-      text-align: left;
-      padding: 5px 8px;
-      background: none; border: none;
-      color: var(--fg); font-size: var(--text-xs);
-      font-family: var(--font-ui);
-      border-radius: 4px;
-      cursor: pointer;
-    }
-    .cmp-eval-item:hover {
-      background: color-mix(in srgb, var(--fg) 8%, transparent);
-    }
-    .cmp-eval-empty {
-      padding: 10px; text-align: center;
-      font-size: var(--text-xs); opacity: 0.5;
-    }
-    /* Tick on items that ship a known expected answer */
-    .cmp-eval-item-tick {
-      float: right;
-      margin-left: 6px;
-      font-size: var(--text-xs);
-      color: var(--color-success, #4caf50);
-      opacity: 0.8;
-    }
-    /* Expected-answer panel — floats as its own little window above the
-       chat-input-bar. Distinct surface, padded, drop-shadow, slightly
-       lifted so it reads as a separate UI element, not part of the input. */
-    .chat-input-bar:has(.cmp-eval-expected) { position: relative; }
-    .cmp-eval-expected {
-      position: absolute;
-      bottom: calc(100% + 8px);
-      right: 0;
-      display: inline-flex; align-items: center; gap: 8px;
-      padding: 8px 12px;
-      font-size: var(--text-xs);
-      background: var(--surface-2);
-      border: 1px solid color-mix(in srgb, var(--color-success, #4caf50) 50%, transparent);
-      border-radius: 8px;
-      var(--shadow-md)
-      color: var(--fg);
-      width: fit-content;
-      z-index: 5;
-      pointer-events: auto;
-    }
-    .cmp-eval-expected.hidden { display: none; }
-    .cmp-eval-expected-label {
-      opacity: 0.6;
-      text-transform: uppercase;
-      font-size: var(--text-xs);
-      letter-spacing: 0.5px;
-      font-weight: 600;
-    }
-    .cmp-eval-expected-value {
-      font-family: var(--font-content);
-      font-size: var(--text-xs);
-    }
-    .cmp-eval-expected-close {
-      background: none; border: none; color: var(--fg);
-      font-size: var(--text-md); line-height: 1; padding: 0 0 0 4px;
-      opacity: 0.5; cursor: pointer; font-family: var(--font-ui);
-    }
-    .cmp-eval-expected-close:hover { opacity: 1; }
-    /* Auto-grade badge — stamped on a pane after stream completes when an
-       eval prompt with a known expected answer was used. */
-    .pane-grade-badge {
-      display: inline-flex; align-items: center; justify-content: center;
-      width: 18px; height: 18px;
-      margin: 0 4px;
-      font-size: var(--text-sm); font-weight: 700;
-      border-radius: 50%;
-      border: 1px solid currentColor;
-      flex-shrink: 0;
-    }
-    .pane-grade-badge.pass {
-      color: var(--color-success, #4caf50);
-      background: color-mix(in srgb, var(--color-success, #4caf50) 12%, transparent);
-    }
-    .pane-grade-badge.fail {
-      color: var(--color-error, #e55);
-      background: color-mix(in srgb, var(--color-error, #e55) 12%, transparent);
-    }
-
-    /* Compare probe overlay */
-    .compare-probe-overlay {
-      position: fixed; inset: 0; z-index: 300;
-      background: rgba(0,0,0,0.5); display: flex;
-align-items: center;
-      justify-content: center;
-      /* Chrome is --font-ui at a scale step. It measured 13.3333px at
-         runtime — a 10pt value inherited from somewhere upstream, which is
-         why the send button was the only control in the app off the type
-         scale. */
-      font-family: var(--font-ui);
-      font-size: var(--text-base);
-    }
-    .compare-probe-card {
-      background: var(--surface-2); border-radius: 12px; padding: 20px 24px;
-      display: flex; flex-direction: column; align-items: center; gap: 12px;
-      min-width: 280px; max-width: 90vw; var(--shadow-md)
-      overflow: hidden;
-    }
-    .compare-probe-title {
-      font-size: var(--text-base); font-weight: 600; opacity: 0.7;
-    }
-    .compare-probe-list {
-      display: grid; grid-template-columns: 1fr 1fr; gap: 6px; min-width: 320px; width: 100%;
-    }
-    .compare-probe-row {
-      display: flex; align-items: center; gap: 6px; padding: 6px 10px;
-      border-radius: 6px; background: color-mix(in srgb, var(--fg) 4%, transparent);
-      font-size: var(--text-sm); transition: background 0.2s; overflow: hidden;
-    }
-    .compare-probe-row.fail {
-      background: color-mix(in srgb, var(--color-error, #f44) 8%, transparent);
-    }
-    .compare-probe-spinner {
-      width: 24px; text-align: center; font-size: var(--text-xs); flex-shrink: 0;
-      letter-spacing: -1px; opacity: 0.6;
-    }
-    .compare-probe-spinner.ok { color: var(--color-success); animation: none; }
-    .compare-probe-spinner.fail { color: var(--color-error, #f44); animation: none; }
-    .compare-probe-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .compare-probe-status { font-size: var(--text-xs); opacity: 0.5; flex-shrink: 0; max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .compare-probe-status.ok { color: var(--color-success); opacity: 1; }
-    .compare-probe-status.fail { color: var(--color-error, #f44); opacity: 1; }
-    .compare-probe-action-btn {
-      padding: 2px 8px; background: transparent; color: var(--fg); border: 1px solid var(--border);
-      border-radius: 4px; cursor: pointer; font-size: var(--text-xs); font-family: var(--font-ui);
-      opacity: 0.7; transition: opacity 0.15s, border-color 0.15s; white-space: nowrap; flex-shrink: 0;
-    }
-    .compare-probe-action-btn:hover { opacity: 1; border-color: var(--accent-ink); }
-    @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
-    @keyframes pane-shake {
-      0%, 100% { transform: translateX(0); }
-      15% { transform: translateX(-3px) rotate(-0.5deg); }
-      30% { transform: translateX(3px) rotate(0.5deg); }
-      45% { transform: translateX(-2px); }
-      60% { transform: translateX(2px); }
-      75% { transform: translateX(-1px); }
-    }
-
-    .chat-container.compare-active {
-      display: flex;
-      flex-direction: column;
-      padding: 0;
-      overflow: hidden;
-      animation: compare-enter 0.3s ease-out;
-    }
-    @keyframes compare-enter {
-      from { opacity: 0; transform: translateY(8px); }
-      to { opacity: 1; transform: translateY(0); }
-    }
-    .chat-container.compare-active .chat-input-bar {
-      margin-bottom: 0;
-    }
-    .chat-container.compare-active #model-picker-wrap {
-      display: none !important;
-    }
-    .compare-grid {
-      display: grid;
-      gap: 4px;
-      flex: 1 1 0;
-      min-height: 0;
-      overflow: hidden;
-    }
-    .compare-grid[data-cols="2"] { grid-template-columns: 1fr 1fr; }
-    .compare-grid[data-cols="3"] { grid-template-columns: 1fr 1fr 1fr; }
-    .compare-grid[data-cols="4"] { grid-template-columns: repeat(4, 1fr); }
-    .compare-grid[data-cols="5"] { grid-template-columns: repeat(4, 1fr); }
-    .compare-grid[data-cols="6"] { grid-template-columns: repeat(4, 1fr); }
-    .compare-grid[data-cols="7"] { grid-template-columns: repeat(4, 1fr); }
-    .compare-grid[data-cols="8"] { grid-template-columns: repeat(4, 1fr); }
-    .compare-grid { grid-auto-rows: 1fr; }
-    /* Sequential waterfall layout — stacked rows, staggered left, flush right */
-    .compare-grid.sequential-layout {
-      display: flex !important;
-      flex-direction: column !important;
-      grid-template-columns: none !important;
-      gap: 4px;
-      overflow-y: auto;
-    }
-    .compare-grid.sequential-layout .compare-pane {
-      flex-shrink: 0;
-      min-height: 200px;
-      transition: margin-left 0.3s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.3s ease;
-    }
-    /* Herringbone diagonal cut on left side of sequential pane headers */
-    .compare-grid.sequential-layout .compare-pane .pane-header {
-      clip-path: polygon(20px 0, 100% 0, 100% 100%, 0 100%);
-      padding-left: 26px;
-    }
-    .compare-pane {
-      display: flex;
-      flex-direction: column;
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      overflow: hidden;
-      min-height: 0;
-      min-width: 0;
-    }
-    .compare-pane .pane-header {
-      display: flex;
-      align-items: center;
-      gap: 4px;
-      padding: 4px 10px;
-      background: color-mix(in srgb, var(--fg) 4%, transparent);
-      border-bottom: 1px solid var(--border-subtle);
-      font-size: var(--text-base);
-      font-weight: 600;
-      color: var(--fg);
-      transition: background 0.4s;
-      flex-shrink: 0;
-      overflow: hidden;
-      min-width: 0;
-      flex-wrap: wrap;
-    }
-    .pane-actions {
-      display: flex; gap: 4px; align-items: center; margin-left: auto; flex-shrink: 0;
-    }
-    .compare-pane-footer {
-      font-size: var(--text-sm); opacity: 0.4; padding: 4px 10px;
-      border-top: 1px solid color-mix(in srgb, var(--border) 40%, transparent);
-      text-align: center; flex-shrink: 0;
-    }
-    /* Per-pane vote button. Sits at the bottom of each compare pane so
-       the action lives right under the response it judges. */
-    .pane-vote-footer {
-      padding: 6px 8px;
-      border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
-      background: color-mix(in srgb, var(--fg) 3%, transparent);
-      flex-shrink: 0;
-    }
-    .pane-vote-btn {
-      width: 100%;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 4px;
-      background: var(--bg);
-      color: var(--fg);
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 6px 10px;
-      font-family: var(--font-ui);
-      font-size: var(--text-sm);
-      font-weight: 500;
-      cursor: pointer;
-      transition: background 0.15s, border-color 0.15s, opacity 0.15s;
-    }
-    .pane-vote-btn:hover:not(:disabled) {
-      background: color-mix(in srgb, var(--accent-ink, var(--fg)) 12%, var(--bg));
-      border-color: var(--accent-ink, var(--fg));
-    }
-    .pane-vote-btn:disabled { cursor: not-allowed; }
-    .pane-vote-label {
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      min-width: 0;
-    }
-    .pane-action-btn {
-      background: none; border: none; color: var(--fg); cursor: pointer;
-      opacity: 0.3; padding: 2px; border-radius: 4px;
-      display: flex; align-items: center; transition: all 0.15s;
-    }
-    .pane-action-btn:hover { opacity: 0.8; background: color-mix(in srgb, var(--fg) 6%, transparent); }
-    /* Pane title as clickable model-swap button */
-    .pane-title-btn {
-      background: none; border: none; cursor: pointer;
-      font-size: var(--text-xs); font-weight: 400; font-family: var(--font-ui);
-      color: var(--fg); padding: 0;
-      text-align: left; display: flex; align-items: center; gap: 4px;
-      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-      transition: opacity 0.15s;
-      min-width: 0; flex: 1 1 0;
-    }
-    .pane-title-btn:hover { opacity: 0.7; }
-    .pane-title-caret { font-size: 0.6em; opacity: 0.35; flex-shrink: 0; position: relative; top: 2px; }
-    .pane-title-btn:hover .pane-title-caret { opacity: 0.7; }
-    .compare-pane .pane-close-btn { opacity: 0.3; }
-    .compare-pane .pane-close-btn:hover { opacity: 1; color: var(--color-error); }
-    /* Model swap dropdown under pane title */
-    .pane-model-dropdown {
-      position: absolute;
-      z-index: 1000;
-      min-width: 220px;
-      max-height: 300px;
-      overflow-y: auto;
-      background: var(--bg);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      var(--shadow-md)
-      padding: 4px;
-    }
-    .pane-model-item {
-      display: block; width: 100%;
-      padding: 6px 10px; font-size: var(--text-xs);
-      text-align: left; background: none; border: none; border-radius: 4px;
-      color: var(--fg); cursor: pointer; transition: background 0.1s;
-      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-    }
-    .pane-model-item:hover { background: color-mix(in srgb, var(--fg) 10%, transparent); }
-    .pane-model-item.current { color: var(--accent-ink); font-weight: 600; }
-    .pane-timer {
-      font-size: var(--text-xs); font-weight: 400; opacity: 0.45; font-variant-numeric: tabular-nums;
-      white-space: nowrap; padding-right: 4px;
-    }
-    /* When 4+ panes, timer wraps to its own row */
-    .compare-grid[data-cols="4"] .pane-timer,
-    .compare-grid[data-cols="5"] .pane-timer,
-    .compare-grid[data-cols="6"] .pane-timer {
-      width: 100%; order: 99; margin-top: -4px; padding-bottom: 2px; padding-left: 2px;
-    }
-    .pane-finish-badge {
-      font-weight: 600; color: var(--green, #50fa7b);
-      position: relative;
-      top: 2px;
-    }
-    .compare-pane.winner .pane-header {
-      background: color-mix(in srgb, var(--green, #50fa7b) 12%, transparent);
-      border-bottom-color: color-mix(in srgb, var(--green, #50fa7b) 30%, var(--border));
-    }
-    .compare-pane.winner .pane-title {
-      color: var(--green, #50fa7b);
-    }
-    .compare-pane.loser .pane-header {
-      opacity: 0.5;
-    }
+    /* Confetti particles (notes celebrations; spawnConfetti in notes.js). */
     .confetti-piece {
       position: fixed;
       pointer-events: none;
       z-index: 1000000;
     }
-    .compare-pane.expanded { grid-column: 1 / -1; }
-    .compare-pane .chat-history {
-      flex: 1 1 0;
-      min-height: 0;
-      overflow-y: auto !important;
-      overflow-x: hidden;
-      padding: 8px;
-      display: flex;
-      flex-direction: column;
+    /* Group Chat parallel/sequential toggle. */
+    #group-mode-btn .group-toggle-label {
+      display: block; font-size: var(--text-xs); line-height: 1;
+      margin-top: 2px; font-weight: 500;
     }
-    .compare-pane .chat-history .msg {
-      flex-shrink: 0;
-    }
-    .compare-gen-image {
-      max-width: 100%;
-      max-height: 100%;
-      object-fit: contain;
-      border-radius: 4px;
-      cursor: pointer;
-    }
-    .compare-section {
-      margin-bottom: 14px;
-    }
-    .compare-section:last-child {
-      margin-bottom: 0;
-    }
-    .compare-section-label {
-      font-size: var(--text-xs);
-      text-transform: uppercase;
-      letter-spacing: 0.6px;
-      opacity: 0.5;
-      margin-bottom: 5px;
-      font-weight: 600;
-    }
-    /* Active-type/mode readout next to "Type:"/"Mode:" — only needed on mobile
-       (where the tab/toggle text labels are hidden); hidden on desktop. */
-    .compare-type-current,
-    .compare-mode-current { display: none; }
-    /* Contextual one-liner under the mode toggles describing what you just
-       changed — empty until the first toggle, then a subtle hint. */
-    .compare-mode-hint {
-      font-size: var(--text-xs);
-      opacity: 0.55;
-      margin-top: 6px;
-      min-height: 0;
-      line-height: 1.3;
-    }
-    .compare-mode-hint:empty { display: none; }
-    .compare-mode-tabs {
-      display: flex;
-      gap: 4px;
-      flex-wrap: wrap;
-      min-width: 0;
-    }
-    /* Type tabs match Mode toggles 1:1 (same flex column layout, same metrics) */
-    .compare-mode-tab {
+    #group-mode-btn {
       display: flex; flex-direction: column; align-items: center; justify-content: center;
-      width: 56px; height: auto; flex: 1 1 0;
       padding: 5px 4px 4px; border: 1px solid var(--border); border-radius: 6px;
       cursor: pointer; user-select: none; transition: all 0.15s;
-      background: none; color: var(--fg); opacity: 0.35;
-      flex-shrink: 0; gap: 0;
-      font-family: var(--font-ui);
+      background: none; color: var(--fg); opacity: 0.35; gap: 0;
     }
-    .compare-mode-tab:hover {
-      opacity: 0.7; background: color-mix(in srgb, var(--fg) 6%, transparent);
-    }
-    .compare-mode-tab.active {
-      opacity: 1; border-color: var(--fg);
-      background: color-mix(in srgb, var(--fg) 10%, transparent);
-    }
-    .compare-sources-box {
-      display: flex; align-items: center; gap: 6px;
-      padding: 6px 10px; margin-bottom: 8px;
-      border-radius: 6px; font-size: var(--text-sm);
-      background: color-mix(in srgb, var(--accent-ink) 8%, transparent);
-      border: 1px solid color-mix(in srgb, var(--accent-ink) 20%, transparent);
-      color: var(--fg-subtle);
-      cursor: default;
-    }
-    .compare-sources-box .sources-label { font-weight: 600; }
-    /* Compact tool blocks inside compare panes */
-    .compare-pane .agent-thread-node {
-      margin: 4px 0; font-size: var(--text-md);
-    }
-    .compare-pane .agent-thread-cmd {
-      max-height: 80px; overflow-y: auto;
-    }
-    .compare-pane .agent-tool-output pre {
-      max-height: 120px; overflow-y: auto;
-    }
-    .compare-vote-bar {
-      display: flex; justify-content: center; gap: 8px;
-      padding: 8px; border-top: 1px solid var(--border);
-      flex-shrink: 0; flex-wrap: wrap;
-    }
-    .compare-vote-bar.hidden { display: none; }
-    .compare-vote-btn {
-      padding: 6px 13px; border: 1px solid var(--border); border-radius: 6px;
-      background: var(--surface-2); color: var(--fg); cursor: pointer; font-size: var(--text-base);
-      transition: all 0.15s; white-space: nowrap;
-    }
-    .compare-vote-btn:hover { border-color: var(--accent-ink); background: color-mix(in srgb, var(--accent-ink) 11%, transparent); }
-    .compare-vote-tie { opacity: 0.7; }
-    .compare-rematch-btn { display: flex; align-items: center; gap: 6px; margin-left: 8px; border-color: color-mix(in srgb, var(--fg) 20%, transparent); opacity: 0.6; }
-    .compare-rematch-btn:hover { opacity: 1; }
-    /* Preview button accent in pane header */
-    .pane-preview-btn.active { color: var(--accent-ink); }
-    /* Full-pane iframe for HTML preview */
-    .compare-pane-iframe {
-      flex: 1;
-      width: 100%;
-      border: none;
-      border-radius: 0 0 8px 8px;
-      background: #fff;
-    }
-    /* ---- Add-pane "+" button in pane header (last pane only) ---- */
-    .pane-add-btn { display: none !important; font-size: var(--text-lg); font-weight: 600; }
-    .compare-pane:last-child .pane-add-btn { display: flex !important; }
-    /* Dropdown for adding a pane */
-    .add-pane-dropdown {
-      position: absolute;
-      right: 0;
-      z-index: 100;
-      background: var(--bg), var(--bg));
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      max-height: 300px;
-      overflow-y: auto;
-      min-width: 220px;
-      var(--shadow-md)
-      padding: 4px;
-    }
-    .add-pane-search {
-      width: 100%;
-      padding: 6px 8px;
-      border: 1px solid var(--border);
-      border-radius: 4px;
-      background: var(--bg);
-      color: var(--fg);
-      font-size: var(--text-md);
-      box-sizing: border-box;
-      margin-bottom: 4px;
-      position: sticky;
-      top: 0;
-      z-index: 1;
-    }
-    /* Compare toggle buttons — icon + label stacked */
-    .compare-toggle-label {
-      display: block;
-      font-size: var(--text-xs);
-      line-height: 1;
-      margin-top: 2px;
-      font-weight: 500;
-    }
-    .compare-blind-toggle,
-    .compare-save-toggle,
-    .compare-dice-toggle,
-    .compare-parallel-toggle,
-    .compare-reset-toggle {
-      display: flex; flex-direction: column; align-items: center; justify-content: center;
-      width: 56px; height: auto; flex: 1 1 0;
-      padding: 5px 4px 4px; border: 1px solid var(--border); border-radius: 6px;
-      cursor: pointer; user-select: none; transition: all 0.15s;
-      background: none; color: var(--fg); opacity: 0.35;
-      flex-shrink: 0; gap: 0;
-    }
-    .compare-blind-toggle:hover,
-    .compare-save-toggle:hover,
-    .compare-dice-toggle:hover,
-    .compare-parallel-toggle:hover,
-    .compare-reset-toggle:hover {
-      opacity: 0.7; background: color-mix(in srgb, var(--fg) 6%, transparent);
-    }
-    /* One selected treatment for the whole toggle row. Blind, Save, Dice and
-     * Parallel were four vocabularies for "this is on" in one panel — orange,
-     * green, white, and a saturated blue (#5b8def) that is not in the palette
-     * at all — and Parallel was painted orange unconditionally, so that row
-     * read as two selections at once. Selected is now the same four-part
-     * signal everywhere: full opacity, --fg-strong label ink, an --accent-ink
-     * border, and a 10% accent wash. The mode names still carry their own hue
-     * in their labels and icons; only the selection state is unified. */
-    .compare-blind-toggle.active,
-    .compare-save-toggle.active,
-    .compare-dice-toggle.active,
-    .compare-parallel-toggle.active {
-      opacity: 1;
-      color: var(--fg-strong);
-      border-color: var(--accent-ink);
+    #group-mode-btn:hover { opacity: 0.7; background: color-mix(in srgb, var(--fg) 6%, transparent); }
+    #group-mode-btn.active {
+      opacity: 1; color: var(--fg-strong); border-color: var(--accent-ink);
       background: color-mix(in srgb, var(--accent-ink) 10%, transparent);
     }
-    .compare-parallel-toggle {
-      opacity: 0.35;
-    }
     @media (max-width: 520px) {
-      .compare-toggle-label { display: none; }
-      /* Tab text labels are hidden on mobile, so spell out the active type next
-         to "Type:" with its icon. */
-      .compare-type-current {
-        display: inline-flex;
-        align-items: center;
-        gap: 4px;
-        margin-left: 5px;
-        font-weight: 600;
-        vertical-align: -3px;
-      }
-      .compare-type-current svg { width: 14px; height: 14px; }
-      /* Mode list — comma-separated, each name already coloured inline. */
-      .compare-mode-current {
-        display: inline;
-        margin-left: 5px;
-        font-weight: 600;
-      }
-      .compare-blind-toggle,
-      .compare-save-toggle,
-      .compare-dice-toggle,
-      .compare-parallel-toggle,
-      .compare-reset-toggle {
-        width: 32px; height: 32px; min-width: 32px; padding: 0;
-      }
-      /* The Group tab's seq/parallel toggle is a single full-width button (not
-         a row of compact icons like the Compare header), so keep its label and
-         make it a comfortable touch target with the text beside the icon. */
       #group-mode-btn {
-        flex-direction: row !important;
-        width: auto !important;
-        height: auto !important;
-        min-height: 44px;
-        padding: 8px 14px !important;
-        gap: 8px !important;
+        flex-direction: row !important; width: auto !important; height: auto !important;
+        min-height: 44px; padding: 8px 14px !important; gap: 8px !important;
         font-size: var(--text-base);
       }
-      #group-mode-btn .compare-toggle-label {
-        display: inline !important;
-        font-size: var(--text-base);
-        margin-top: 0;
+      #group-mode-btn .group-toggle-label {
+        display: inline !important; font-size: var(--text-base); margin-top: 0;
       }
       #group-mode-btn svg { width: 18px; height: 18px; }
-      /* Compare header: hide labels + close button, show icons only */
-      #compare-shuffle-btn span {
-        display: none;
-      }
-      #compare-shuffle-btn,
-      #compare-check-btn,
-      #compare-add-btn {
-        padding: 3px 6px;
-      }
-      /* Save space so the header buttons fit on one row: tighter padding +
-         smaller labels (icons kept full size). (Score now lives in the vote bar.) */
-      .compare-header-bar button { padding: 3px 5px !important; }
-      .compare-header-bar #compare-check-btn > span,
-      .compare-header-bar #compare-add-btn > span {
-        font-size: var(--text-xs); margin-left: 2px;
-      }
-      /* Compare mobile: keep the close X visible — it's the only way out
-         now that the hamburger is hidden during compare mode. */
-      .compare-header-bar {
-        padding: 14px 8px 10px 8px !important;
-        min-height: 44px;
-      }
-      .compare-pane .pane-header {
-        align-items: flex-start;
-        row-gap: 3px;
-      }
-      .compare-pane .pane-title-btn {
-        flex: 0 0 100%;
-        width: 100%;
-        order: 0;
-        padding-right: 2px;
-      }
-      .compare-pane .pane-timer,
-      .compare-pane .pane-finish-badge,
-      .compare-pane .pane-actions {
-        order: 1;
-      }
-      .compare-grid[data-cols="4"] .compare-pane .pane-timer,
-      .compare-grid[data-cols="5"] .compare-pane .pane-timer,
-      .compare-grid[data-cols="6"] .compare-pane .pane-timer {
-        width: auto;
-        order: 1;
-        margin-top: 0;
-        padding-bottom: 0;
-        padding-left: 0;
-      }
-      .compare-pane .pane-actions {
-        margin-left: auto;
-      }
-      /* Mode tabs: icons only, centered */
-      .compare-mode-tab span { display: none; }
-      .compare-mode-tabs { justify-content: center; }
-      /* Header action buttons: hide text labels on Export / Shuffle /
-         Model on mobile so the close X fits on the right. Score keeps
-         its "Score" label because its icon (4-square grid) reads too
-         similar to Shuffle's icon without text. */
-      .compare-header-bar #compare-export-btn > span,
-      .compare-header-bar #compare-shuffle-btn > span {
-        display: none;
-      }
-      /* Override the desktop override: on mobile the model picker overlay
-         MUST cap its height to the viewport so the dropdown doesn't run
-         past the bottom of the screen. */
-      #compare-model-overlay .modal-content {
-        max-height: 85dvh !important;
-        max-height: 85vh !important;
-        overflow: hidden !important;
-      }
-      #compare-model-overlay .modal-body {
-        overflow: auto !important;
-        flex: 1 1 auto !important;
-        min-height: 0 !important;
-      }
     }
+
     /* Hide number input spinners */
     input[type="number"]::-webkit-inner-spin-button,
     input[type="number"]::-webkit-outer-spin-button {
@@ -9439,7 +8715,7 @@ body.hide-thinking .thinking-section { display: none !important; }
   line-height: 1.5;
 }
 
-/* ===== PANE STYLES (shared by compare) ===== */
+/* ===== PANE STYLES (shared) ===== */
 
 .pane-header {
   display: flex;
@@ -13832,13 +13108,8 @@ mark.doc-find-mark.current {
   
 
   
-  /* Hide new-session button and hamburger when doc editor is open on mobile */
-  body.doc-view .mobile-new-chat-btn,
-  /* Hide the global hamburger while Compare Mode is active — the compare
-   header has its own close button in the top-right, and overlapping the
-   two looks like a bug. The .compare-active class lives on the chat
-   container, not body, so use :has(). */
-body:has(.compare-active) .hamburger-btn { display: none !important; }
+  /* Hide new-session button when doc editor is open on mobile */
+body.doc-view .mobile-new-chat-btn { display: none !important; }
 /* Mobile: hide the sidebar hamburger when a document panel (or notes pane)
    is open — those sheets cover the whole screen on mobile, so a floating
    hamburger sticking out over them is just clutter / mis-tap bait. */
@@ -18125,59 +17396,6 @@ body.gallery-selecting .gallery-dl-btn,
 }
 
 
-/* ── Scoreboard table ── */
-.scoreboard-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: var(--text-md);
-}
-.scoreboard-table th {
-  text-align: left;
-  padding: var(--space-2) var(--space-3);
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 45%, transparent);
-  font-weight: 600;
-  font-size: var(--text-sm);
-  color: var(--fg-strong);
-  text-transform: uppercase;
-  letter-spacing: var(--tracking-wide);
-}
-.scoreboard-table th:not(:first-child) {
-  text-align: center;
-}
-.scoreboard-table td {
-  padding: var(--space-2) var(--space-3);
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 45%, transparent);
-  text-align: center;
-}
-.scoreboard-table td.scoreboard-model {
-  text-align: left;
-  font-weight: 500;
-  max-width: 200px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.scoreboard-table td.scoreboard-pct {
-  font-weight: 600;
-  color: var(--accent-ink);
-}
-.scoreboard-table tbody tr:hover {
-  background: color-mix(in srgb, var(--fg) 5%, transparent);
-}
-
-/* ── Compare search results ── */
-.compare-search-results {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.compare-search-result {
-  padding: 6px 0;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 30%, transparent);
-}
-.compare-search-result:last-child {
-  border-bottom: none;
-}
 .search-result-title {
   color: var(--color-accent);
   text-decoration: none;
@@ -37558,16 +36776,6 @@ input.cp-swatch-input::selection { background: transparent; }
   color: var(--fg, #9cdef2);
 }
 
-/* The model-comparison grid hard-codes 2-4 equal columns with no phone
-   breakpoint that stacks them, so at 390px two models render ~178px columns and
-   four render ~88px columns. Each column is a full scrolling chat (code blocks,
-   tool output, vote footer), so the text is unreadably over-wrapped and clipped.
-   On phones, stack the panes into a single scrollable column instead. */
-@media (max-width: 768px) {
-  .compare-grid[data-cols] { grid-template-columns: 1fr !important; overflow-y: auto; }
-  .compare-pane { min-height: 60dvh; }
-}
-
 /* ============================================ */
 /* Screenshot replica — topo hero layout        */
 /* Keeps all IDs/hooks; visual-only overrides. */
@@ -38921,7 +38129,7 @@ select {
 
 /* ── 15. One window geometry ──
  * Nine workspaces, five widths, four centre axes, three title-bar heights
- * (Cookbook 17px, Compare 20px, Settings 63px). Nothing was on a grid, so
+ * (Cookbook 17px, Settings 63px). Nothing was on a grid, so
  * switching workspaces visibly re-laid-out the app. The width, the centring
  * and the title-bar height are now single tokens, and the four genuinely
  * data-dense surfaces opt into the wide measure explicitly. */
@@ -38939,7 +38147,6 @@ select {
 /* The dense four. */
 #cookbook-modal .modal-content,
 .gallery-modal-content,
-#compare-modal .modal-content,
 #settings-modal .settings-modal-content {
   width: min(920px, var(--window-w-wide));
   max-width: var(--window-w-wide);
@@ -39015,8 +38222,6 @@ select {
 .admin-btn-sm,
 .admin-add-form input,
 .settings-input,
-.compare-probe-card,
-.compare-vote-btn,
 .gallery-tabs,
 .gallery-album-card,
 .gallery-album-menu-pop,
@@ -39120,7 +38325,7 @@ select {
 /* ── 20. Native selects join the system ──
  * Five workspaces still shipped an unstyled <select> (Gallery's "All
  * sources" / "Newest first", Library, Cookbook's "Standard" / "Local" /
- * "Eng…?", Compare's model picker, Settings' LLM pickers). They were the
+ * "Eng…?", Settings' LLM pickers). They were the
  * last light-grey OS-chrome elements in a dark design system and they read
  * as breakage next to everything around them.
  *

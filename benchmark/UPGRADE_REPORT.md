@@ -33,7 +33,7 @@ Each synthetic case ran once per version, in order, with a single round, tempera
 | Control | Behavior and verification |
 |---|---|
 | Replay bounds | A single per-run event store replaces unbounded client queues. A cursor outside the retained window receives an SSE error with code replay_gap and status field 409, followed by DONE. This also covers an event larger than the window. No truncated answer is presented as a complete replay. |
-| Stream deadline | A detached run that exceeds its execution deadline receives cooperative cancellation, cleanup and a terminal SSE error with status field 504. A separate upstream TimeoutError stays distinct. Compare streams retain their original direct lifecycle. |
+| Stream deadline | A detached run that exceeds its execution deadline receives cooperative cancellation, cleanup and a terminal SSE error with status field 504. A separate upstream TimeoutError stays distinct. |
 | Instrumentation | Admin-only GET /api/harness/metrics returns per-process lifecycle counts, retained bytes and events, subscribers, replay gaps and configured limits without session identifiers or payloads. Counts describe drain status, not semantic answer correctness. |
 | Child scheduling | The session permit is acquired before the shared permit. A deterministic two-session test kept one session saturated and verified another could start. The cap remains local to the event loop. |
 | Child telemetry | Records, snapshots and manager overviews expose model_calls, model_failures, model_wait_ms and estimated_tokens. Counts include retries and failed or cancelled collector calls. Reported token_usage and total_tokens stay separate from estimates. Collector calls can include internal provider retries. |
@@ -43,7 +43,7 @@ Each synthetic case ran once per version, in order, with a single round, tempera
 
 A single-process stress run sent 100,001 events totaling 51,200,005 payload bytes. Four fast readers saw all events in sequence. All 16 stalled readers received explicit gap errors. The retained window held 16,384 events totaling 8,388,608 bytes and zero subscribers after disconnect. This measures UTF-8 payload size. Object overhead, total memory across sessions, network backpressure and process RSS are separate quantities.
 
-**Regression checks.** [740 selected Python cases](verification/upgrade_tests.json) passed with one warning in 71.53 seconds. Both frontend suites passed all 21 tests. The original 100 scripted batches passed again. The Python run used the baseline files.txt plus test_agent_reliability, test_compaction_summary_failure, test_compare_stop_disconnect_poll, test_history_compact_tool_calls, test_run_limits and test_chat_route_tool_policy in an isolated checkout with Docker available.
+**Regression checks.** [740 selected Python cases](verification/upgrade_tests.json) passed with one warning in 71.53 seconds. Both frontend suites passed all 21 tests. The original 100 scripted batches passed again. The Python run used the baseline files.txt plus test_agent_reliability, test_compaction_summary_failure, test_chat_stream_disconnect_poll, test_history_compact_tool_calls, test_run_limits and test_chat_route_tool_policy in an isolated checkout with Docker available.
 
 ## Operating limits
 

@@ -6,14 +6,14 @@
 2. Chat can ask the model to shorten the message into a query before running search. This can happen even for a stable question when the user enables pre-search. Agent mode exposes tools to the model. Detecting a web intent does not guarantee a tool call.
 3. The search service checks cache, tries providers, ranks rows, applies filters and fetches selected pages. A snippet can exist without a successful page download.
 4. The tool executor merges sources by URL across the turn, updates citation numbers and streams the full list. The chat route saves the latest list for reload. A listed source does not prove that the model used it correctly.
-5. Compare Search uses its own search endpoint. Compare Agent uses a separate opt-in. Deep research runs a separate report workflow.
+5. Deep research runs a separate report workflow.
 
 ## Repeat the review
 
 Start with the offline regression cases. Include the browser test on a host with a supported headless browser.
 
 ```powershell
-venv/Scripts/python.exe -m pytest -q tests/test_web_search_intent.py tests/test_chat_route_tool_policy.py tests/test_search_provider.py tests/test_search_core_unified_cache.py tests/test_web_search_evidence.py tests/test_compare_web_browser.py
+venv/Scripts/python.exe -m pytest -q tests/test_web_search_intent.py tests/test_chat_route_tool_policy.py tests/test_search_provider.py tests/test_search_core_unified_cache.py tests/test_web_search_evidence.py
 ```
 
 The live check sends three public prompts to the configured providers and fetches pages. It can consume quota. Run it in isolation so other tests cannot stub providers. The optional ddgs fallback can contact multiple search engines.

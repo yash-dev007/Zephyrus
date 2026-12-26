@@ -116,7 +116,6 @@ try {
   await import('/static/app.js');
   const { default: sessions } = await import('/static/js/sessions.js');
   const { handleChatSubmit } = await import('/static/js/chat.js');
-  const { default: compare } = await import('/static/js/compare/index.js');
   const requests = [];
   let shellRequests = 0;
   const slashHistory = [];
@@ -156,7 +155,6 @@ try {
   }
   sessions.createDirectChat('http://fixture.test', 'fixture-model', 'fixture');
   await submit('/plan on');
-  check(await compare.toggleMode() === false && !compare.isActive(), 'compare opened while planning');
   await submit('Propose a change');
   check(requests[0]?.plan_mode === 'true' && requests[0].mode === 'agent', 'missing planning request');
   await submit('/plan status');
@@ -360,7 +358,7 @@ try {
   document.querySelector('#app-loader')?.remove();
   for (const [tool,id] of Object.entries({
     memory:'memory-modal', calendar:'calendar-modal', cookbook:'cookbook-modal', research:'research-overlay',
-    gallery:'gallery-modal', library:'doclib-modal', tasks:'tasks-modal', compare:'compare-model-overlay'
+    gallery:'gallery-modal', library:'doclib-modal', tasks:'tasks-modal'
   })) {
     document.querySelector('#tool-' + tool + '-btn').click();
     await pause(400);

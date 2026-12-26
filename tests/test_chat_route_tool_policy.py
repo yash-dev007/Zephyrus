@@ -579,17 +579,6 @@ def test_incognito_strips_memory_history_skill_tools(monkeypatch):
         assert tool in captured["disabled_tools"]
 
 
-def test_compare_mode_strips_pane_breaking_tools(monkeypatch):
-    """compare_mode disables session/document-management tools (PASSES)."""
-    captured, _, _, _ = drive_chat_stream(
-        monkeypatch, {"compare_mode": "true"}, session_id="sess-p3",
-    )
-    for tool in ("create_document", "edit_document", "update_document",
-                 "chat_with_model", "create_session", "manage_memory",
-                 "generate_image", "ui_control"):
-        assert tool in captured["disabled_tools"]
-
-
 def test_can_use_agent_false_downgrades_to_direct_chat(monkeypatch):
     """can_use_agent=False never reaches the agent loop; the direct-chat
     branch runs instead (PASSES)."""

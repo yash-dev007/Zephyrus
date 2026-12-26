@@ -1,6 +1,6 @@
 """Pin matchModelKey (static/js/model/matchKey.js).
 
-Driven through `node --input-type=module` (same approach as test_compare_js.py);
+Driven through `node --input-type=module` (same approach as test_reply_recipients_js.py);
 skips when `node` is not installed.
 
 Regression: model name -> info/pricing lookups returned the FIRST substring

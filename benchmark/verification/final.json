@@ -3103,42 +3103,42 @@
       "status": "passed"
     },
     {
-      "name": "tests.test_compare_stop_disconnect_poll.test_detached_run_keeps_going_after_subscriber_disconnects",
+      "name": "tests.test_chat_stream_disconnect_poll.test_detached_run_keeps_going_after_subscriber_disconnects",
       "seconds": 0.002,
       "status": "passed"
     },
     {
-      "name": "tests.test_compare_stop_disconnect_poll.test_stop_cancels_detached_run_and_saves_partial_exactly_once",
+      "name": "tests.test_chat_stream_disconnect_poll.test_stop_cancels_detached_run_and_saves_partial_exactly_once",
       "seconds": 0.002,
       "status": "passed"
     },
     {
-      "name": "tests.test_compare_stop_disconnect_poll.test_normal_completion_saves_exactly_once_not_partial",
+      "name": "tests.test_chat_stream_disconnect_poll.test_normal_completion_saves_exactly_once_not_partial",
       "seconds": 0.002,
       "status": "passed"
     },
     {
-      "name": "tests.test_compare_stop_disconnect_poll.test_compare_pane_disconnect_cancels_promptly_mid_await",
+      "name": "archived-case-1",
       "seconds": 0.023,
       "status": "passed"
     },
     {
-      "name": "tests.test_compare_stop_disconnect_poll.test_compare_pane_full_stream_completes_and_saves_once",
+      "name": "archived-case-2",
       "seconds": 0.002,
       "status": "passed"
     },
     {
-      "name": "tests.test_compare_stop_disconnect_poll.test_cancellation_contract_holds_for_chat_and_agent_shaped_streams[mode_chunks0]",
+      "name": "tests.test_chat_stream_disconnect_poll.test_cancellation_contract_holds_for_chat_and_agent_shaped_streams[mode_chunks0]",
       "seconds": 0.014,
       "status": "passed"
     },
     {
-      "name": "tests.test_compare_stop_disconnect_poll.test_cancellation_contract_holds_for_chat_and_agent_shaped_streams[mode_chunks1]",
+      "name": "tests.test_chat_stream_disconnect_poll.test_cancellation_contract_holds_for_chat_and_agent_shaped_streams[mode_chunks1]",
       "seconds": 0.014,
       "status": "passed"
     },
     {
-      "name": "tests.test_compare_stop_disconnect_poll.test_compare_mode_branch_skips_agent_runs_in_source",
+      "name": "archived-case-3",
       "seconds": 0.002,
       "status": "passed"
     },

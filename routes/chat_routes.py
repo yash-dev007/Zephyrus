@@ -723,8 +723,7 @@ def setup_chat_routes(
         allow_bash = form_data.get("allow_bash") or (body or {}).get("allow_bash")
         allow_web_search = form_data.get("allow_web_search")
         use_rag = form_data.get("use_rag")
-        search_context = form_data.get("search_context")  # pre-fetched web search results (compare mode)
-        compare_mode = str(form_data.get("compare_mode", "")).lower() == "true"
+        search_context = form_data.get("search_context")  # pre-fetched web search results
         incognito = str(form_data.get("incognito", "")).lower() == "true"
         # Plan mode is a real client toggle (/plan) backed by the read-only
         # tool allowlist and the PLAN_MODE_DIRECTIVE in the agent loop. Accept
@@ -959,24 +958,6 @@ def setup_chat_routes(
             if not (_search_enabled and _explicit_web_intent and requests_site_navigation(message)):
                 disabled_tools.add("builtin_browser")
 
-        # Disable document tools in compare sessions — they break the pane UI
-        if sess.name and sess.name.startswith("[CMP]"):
-            disabled_tools.update({"create_document", "edit_document", "update_document"})
-
-        # Compare mode: disable tools based on compare type
-        if compare_mode:
-            _compare_strip = {
-                "create_document", "edit_document", "update_document",
-                "chat_with_model", "create_session", "list_sessions",
-                "send_to_session",
-                "pipeline", "manage_session", "manage_memory", "list_models",
-                "generate_image", "ui_control",
-            }
-            disabled_tools.update(_compare_strip)
-            # In chat mode compare, disable ALL agent tools (no bash, python, file ops)
-            if chat_mode == 'chat':
-                disabled_tools.update({"bash", "python", "read_file", "write_file", "web_search", "web_fetch", "search_chats", "manage_tasks"})
-
         # Plan mode: investigate read-only, propose a plan, don't mutate. Block
         # every tool not on the read-only allowlist. (stream_agent_loop enforces
         # this again + drops MCP, so this is belt-and-suspenders.)
@@ -1046,7 +1027,6 @@ def setup_chat_routes(
             incognito=incognito,
             no_memory=no_memory,
             search_context=search_context,
-            compare_mode=compare_mode,
             webhook_manager=webhook_manager,
             use_enhanced_message=True,
             # Skills index only ships when the model can actually call
@@ -1204,12 +1184,9 @@ def setup_chat_routes(
                 logger.info(f"Research endpoint resolved: model={_r_model}, endpoint={redact_url(_r_ep)}, auth_keys={_auth_keys}, sess_headers_keys={list(sess.headers.keys()) if isinstance(sess.headers, dict) else type(sess.headers)}")
 
                 # Clarification round: only for very short/vague queries on first research message.
-                # Skip in compare mode — each pane is a fresh session, so every one would
-                # ask clarifying questions and the user would have to answer each pane
-                # separately, breaking the parallel comparison.
                 _prior_json = research_handler._get_session_json(session)
                 _history_len = len(sess.history) if hasattr(sess, 'history') else 0
-                _is_first_research = not _prior_json and _history_len <= 2 and not compare_mode
+                _is_first_research = not _prior_json and _history_len <= 2
 
                 if _is_first_research:
                     logger.info(f"First research message — asking clarifying questions for: {message[:60]}")
@@ -1421,8 +1398,8 @@ def setup_chat_routes(
                         # Respect the preset; 0/unset = let the server decide (no
                         # cap), matching agent mode. The old hard 4096 fallback
                         # truncated reasoning models mid-<think> — they'd burn the
-                        # whole budget thinking and never emit the answer (seen in
-                        # Compare on heavy generation prompts).
+                        # whole budget thinking and never emit the answer (seen on
+                        # heavy generation prompts).
                         max_tokens=ctx.preset.max_tokens,
                         prompt_type=preset_id,
                         tools=None,
@@ -1524,7 +1501,7 @@ def setup_chat_routes(
                                 run_post_response_tasks(
                                     sess, session_manager, session, message, full_response,
                                     _metrics_to_save, ctx.uprefs, memory_manager, memory_vector, webhook_manager,
-                                    incognito=incognito, compare_mode=compare_mode,
+                                    incognito=incognito,
                                     character_name=ctx.preset.character_name,
                                     owner=_user,
                                     allow_background_extraction=not plan_mode and not tool_policy.block_all_tool_calls,
@@ -1690,7 +1667,7 @@ def setup_chat_routes(
                                 run_post_response_tasks(
                                     sess, session_manager, session, message, _response_to_save,
                                     _metrics_to_save, ctx.uprefs, memory_manager, memory_vector, webhook_manager,
-                                    incognito=incognito, compare_mode=compare_mode,
+                                    incognito=incognito,
                                     character_name=ctx.preset.character_name,
                                     agent_rounds=_agent_rounds,
                                     agent_tool_calls=_agent_tool_calls,
@@ -1727,29 +1704,12 @@ def setup_chat_routes(
             finally:
                 _active_streams.pop(session, None)
 
-        # Compare panes are short-lived, single-shot generations whose sessions
-        # exist only to drive that one pane — there's nothing to "resume" and
-        # the user expects the pane's Stop button (which aborts the fetch,
-        # closing this SSE) to promptly cancel the upstream LLM call. Detaching
-        # them would keep burning upstream tokens/compute after the pane is
-        # stopped or the comparison is abandoned, and would surface a stale
-        # "still streaming" /resume target for a session nobody will revisit.
-        #
-        # So: stream them directly (no agent_runs wrapping). Starlette cancels
-        # the underlying async generator (raising CancelledError/GeneratorExit
-        # inside it) as soon as it notices the client disconnected — which the
-        # mode-specific except blocks above already handle by saving the
-        # partial response exactly once. This stops the upstream call promptly
-        # without waiting on the next streamed chunk.
-        #
-        # Normal chat/agent streams keep the DETACHED behavior below: they
-        # survive the client closing the tab / navigating away. The SSE response just subscribes (replay
-        # buffered output + live); dropping the SSE only removes a subscriber —
-        # the run keeps going and saves the assistant message on completion
-        # regardless. Reconnect via /api/chat/resume.
-        if compare_mode:
-            return StreamingResponse(_safe_stream(), media_type="text/event-stream")
-
+        # Chat/agent streams run DETACHED (agent_runs): they survive the
+        # client closing the tab / navigating away. The SSE response just
+        # subscribes (replay buffered output + live); dropping the SSE only
+        # removes a subscriber — the run keeps going and saves the assistant
+        # message on completion regardless. Reconnect via /api/chat/resume.
+        # The Stop button cancels via POST /api/chat/stop/{session_id}.
         agent_runs.start(session, _safe_stream())
         return StreamingResponse(agent_runs.subscribe(session), media_type="text/event-stream")
 

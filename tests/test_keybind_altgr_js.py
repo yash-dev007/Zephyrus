@@ -1,8 +1,8 @@
 """Pin the AltGr-safety of the shared keybind predicate and the matcher.
 
 Driven through `node --input-type=module` so we exercise the real JS without a
-full Vitest/Jest setup (same approach as test_compare_js.py /
-test_reply_recipients_js.py). Skips when `node` is not installed rather than
+full Vitest/Jest setup (same approach as test_reply_recipients_js.py).
+Skips when `node` is not installed rather than
 failing.
 
 Bug: browsers report the AltGr key (right Alt, essential on AZERTY/QWERTZ and
@@ -35,8 +35,8 @@ _PLATFORM = _REPO / "static" / "js" / "platform.js"
 _HAS_NODE = shutil.which("node") is not None
 
 # Every test here shells out to `node`; skip the whole module when it is absent
-# rather than repeating the mark per test (same convention as test_compare_js.py
-# / test_reply_recipients_js.py).
+# rather than repeating the mark per test (same convention as
+# test_reply_recipients_js.py).
 pytestmark = pytest.mark.skipif(not _HAS_NODE, reason="node binary not on PATH")
 
 

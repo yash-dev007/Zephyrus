@@ -9,13 +9,12 @@ const HINT_SEEN_KEY = 'zephyrus-hint-drag-to-snap-seen';
 // Allow-list of modals where the snap/fullscreen hint makes sense.
 // These are the full-window "tool" modals where users commonly want to
 // reposition or fullscreen the pane (calendar, cookbook, gallery,
-// library, brain memories, tasks, compare). Transient modals
+// library, brain memories, tasks). Transient modals
 // like settings, prompts, rename dialogs, custom-preset picker, etc.
 // are excluded — opening those is task-focused and the snap tip would
 // be noise.
 const SHOW_MODALS = new Set([
   'calendar-modal',
-  'compare-modal',     // not currently a real id, defensive
   'cookbook-modal',
   'gallery-modal',
   'doclib-modal',

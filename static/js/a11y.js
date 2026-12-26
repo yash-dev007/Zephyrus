@@ -2,7 +2,7 @@
 //
 // Several primary controls in Zephyrus are authored as click-only <div>s
 // (most notably the whole sidebar navigation: New Chat, Search, Brain,
-// Calendar, Compare, Cookbook, Deep Research, Gallery, Library, Notes,
+// Calendar, Cookbook, Deep Research, Gallery, Library, Notes,
 // Tasks, Theme, plus the account row). <div>s are not in the tab order and
 // are not announced as buttons, so keyboard and screen-reader users cannot
 // reach or operate them.
@@ -168,8 +168,8 @@
   var lastTrigger = null;          // the control actually pressed, + when
   var reconcileQueued = false;
   // A press starts a short window in which it is still the reason a dialog is
-  // opening. Compare fetches its model list before building the picker, so the
-  // gap between the click and the window is a network round trip; anything
+  // opening. A tool that fetches data before building its window leaves a
+  // network-round-trip gap between the click and the window; anything
   // longer than this and the press is stale.
   var TRIGGER_TTL_MS = 4000;
 
@@ -248,9 +248,8 @@
   // of how well it answers "what did the user just press?":
   //   1. the control they pressed, if the window is still the consequence of
   //      that press. This has to outrank document.activeElement, because a
-  //      module can legitimately move focus while it sets itself up — the
-  //      Compare flow focuses the composer before it opens its model picker —
-  //      and the promise of the invariant is that focus goes back to the
+  //      module can legitimately move focus while it sets itself up — and
+  //      the promise of the invariant is that focus goes back to the
   //      trigger, not to wherever the module happened to leave it.
   //   2. whatever last held focus outside a window.
   // Never something inside a window: Gallery focuses its own search field

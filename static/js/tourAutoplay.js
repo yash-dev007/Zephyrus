@@ -16,7 +16,6 @@ const TOUR_FOR_MODAL = {
   'doclib-modal':           'tour-library',
   'cookbook-modal':         'tour-cookbook',
   'research-overlay':       'tour-research',
-  'compare-model-overlay':  'tour-compare',
   'settings-modal':         'tour-settings',
   'gallery-modal':          'tour-gallery',
 };

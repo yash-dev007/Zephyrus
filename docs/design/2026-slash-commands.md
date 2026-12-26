@@ -60,8 +60,8 @@ existing security contract for real.
 
 Planning belongs to the current chat. A draft carries its setting into the
 session created on first send. Proposal requests set `plan_mode=true`,
-`mode=agent`, and `use_research=false`. Comparison is unavailable while
-planning. The completed response's trailing Markdown checklist becomes the
+`mode=agent`, and `use_research=false`. The completed response's trailing
+Markdown checklist becomes the
 proposal for that chat and turn.
 
 `/plan approve` passes the reviewed checklist directly to its own submission.

@@ -37,7 +37,7 @@ def test_normalize_strips_leading_and_trailing_underscores():
     ("test_cookbook_helpers.py", "services", "cookbook"),
     ("test_routes_sessions.py", "routes", "routes"),
     ("test_backup_cli.py", "cli", "cli"),
-    ("test_compare_js.py", "js", "js"),
+    ("test_esc_menu_stack_js.py", "js", "js"),
     ("segmenter.test.mjs", "js", "js"),
     ("segmenter.test.js", "js", "js"),
     ("segmenter.test.ts", "js", "js"),

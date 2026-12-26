@@ -1,6 +1,6 @@
 """Pin the pure hexToRgb helper (static/js/color/hex.js).
 
-Driven through `node --input-type=module` (same approach as test_compare_js.py);
+Driven through `node --input-type=module` (same approach as test_reply_recipients_js.py);
 skips when `node` is not installed.
 
 Regression: the hex parser that used to live in the now-deleted theme module

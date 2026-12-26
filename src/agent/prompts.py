@@ -336,7 +336,6 @@ GENERIC LOOPBACK to allowed Zephyrus internal endpoints. Use this whenever the u
 - Sessions: `/api/sessions`, `/api/session/{id}`, `/api/session/{id}/truncate`
 - Settings: `/api/settings`, `/api/prefs/{key}`
 - Research: `/api/research/start` (note: `/api/research/report/{id}` renders HTML — to READ a report's text use the `manage_research` tool with `action:read`, not this endpoint)
-- Compare: `/api/compare/sessions`, `/api/compare/start`
 - Endpoints (model providers): `/api/endpoints`, `/api/endpoints/{id}`
 - Shell: do NOT use `app_api` for `/api/shell/*`; use named command tooling instead.
 

@@ -25,7 +25,45 @@ import documentModule from './document.js';
 import workspaceModule from './workspace.js';
 import settingsModule from './settings.js';
 import cookbookModule from './cookbook.js';
-import { EVAL_PROMPTS } from './compare/index.js';
+const PROMPT_TEMPLATES = {
+  chat: [
+    // ── ★ Featured — prompts that have actually broken frontier models ──
+    { sub: '★ Featured', label: 'Sum digits 2^100', answer: '115', prompt: 'Compute the sum of the decimal digits of 2^100. Do NOT use code execution — work it out by reasoning about the number. Show every step, then end with the final number on its own line.' },
+    { sub: '★ Featured', label: 'Three jugs',       answer: '2 pours: 7→5, 7→3', prompt: 'You have three jugs of capacities 7, 5, and 3 liters. The 7-liter jug starts full; the others empty. Using only pouring (no markings), produce the shortest sequence of pours that leaves exactly 2 liters in the 3-liter jug. Output each step as `pour A → B` on its own line. Then state the total number of pours on a final line.' },
+
+    { sub: 'Visual',         label: 'Draw SVG',         prompt: 'Output a complete self-contained HTML file (```html block, no explanation, no other text) that centers a single SVG illustration on a simple background. The SVG must use only inline shapes — no <img>, no external assets, no JavaScript. Make it expressive and detailed. The SVG should depict: a friendly robot' },
+    { sub: 'Visual explain', label: 'Black hole HTML',  prompt: 'Output a complete HTML file (```html block, no explanation outside the code) that visually explains how a black hole forms. Use four labeled "frames" laid out left-to-right (or stacked on small screens) showing: 1) a glowing massive star, 2) the star going supernova with shockwave rings, 3) collapse into a singularity, 4) the final black hole with a curved accretion disk and bent light around it. Use only vanilla HTML, CSS, and inline SVG — no JavaScript, no images. Each frame should have a one-sentence caption.' },
+    { sub: 'Visual explain', label: 'Butterfly ASCII',  prompt: 'Explain the butterfly lifecycle using ASCII art. Produce four separate frames in fenced code blocks, in order: egg, caterpillar, chrysalis, adult butterfly. Each frame must be drawn with monospace ASCII characters only and be visually recognizable as the creature/stage. Below each frame add one playful one-line caption (no longer than 15 words) describing what is happening at that stage.' },
+  ],
+  code: [
+    { sub: 'Algorithms',   label: 'LRU cache',       prompt: 'Implement an LRU cache with O(1) get and put operations. Support a configurable max capacity. Write it in any language with full comments.' },
+    { sub: 'Debugging',    label: 'Race condition',  prompt: 'This Go code has a race condition. Find it, explain why it happens, and fix it:\n\nvar counter int\nfunc increment(wg *sync.WaitGroup) {\n    defer wg.Done()\n    for i := 0; i < 1000; i++ {\n        counter++\n    }\n}' },
+    { sub: 'Debugging',    label: 'Security review', prompt: 'Review this code for bugs, security issues, and performance problems:\n\napp.get("/user/:id", (req, res) => {\n  const query = `SELECT * FROM users WHERE id = ${req.params.id}`;\n  db.query(query, (err, result) => {\n    res.json(result[0]);\n  });\n});' },
+    { sub: 'Architecture', label: 'URL shortener',   prompt: 'Design a URL shortener service. Cover the API, database schema, and how you would handle 1000 requests per second.' },
+    { sub: 'Refactoring',  label: 'Clean up',        prompt: 'Refactor this code to be more idiomatic and efficient:\n\nresults = []\nfor i in range(len(data)):\n    if data[i]["status"] == "active":\n        if data[i]["score"] > 50:\n            results.append(data[i]["name"].upper())' },
+  ],
+  agent: [
+    { sub: 'Web tasks',  label: 'Multi-step',     prompt: 'Search the web for the current population of the 3 largest cities in the world, then calculate what percentage of the world\'s total population lives in those cities.', toggles: ['web'] },
+    { sub: 'Web tasks',  label: 'Fact check',     prompt: 'Fact-check these claims: 1) The Great Wall of China is visible from space. 2) Humans only use 10% of their brains. 3) Lightning never strikes the same place twice. Cite sources.', toggles: ['web'] },
+    { sub: 'Web tasks',  label: 'Compare prices', prompt: 'Find and compare the pricing, features, and limitations of the top 3 cloud GPU providers for machine learning training. Create a markdown comparison table.', toggles: ['web'] },
+    { sub: 'Code tasks', label: 'Script + run',   prompt: 'Write a Python script that generates a bar chart of the 5 most common programming languages in 2025 and save it as chart.png. Then run it.' },
+    { sub: 'Math',       label: 'Proof + verify', prompt: 'Prove that the square root of 2 is irrational. Then write a Python program that approximates it using Newton\'s method to 50 decimal places and verify.' },
+  ],
+  html: [
+    { sub: 'Games',      label: 'Snake',         prompt: 'Output a complete HTML file (```html block) for a Snake game. ONLY use vanilla HTML, CSS, and JavaScript — no libraries, no Python, no imports, no external files. Canvas-based, neon green snake on dark grid, glowing food, score counter, speed increases, game over + restart. Skip any explanation, just output the code.' },
+    { sub: 'Games',      label: 'Breakout',      prompt: 'Output a complete HTML file (```html block) for a Breakout brick breaker game. ONLY use vanilla HTML, CSS, and JavaScript — no libraries, no Python, no imports, no external files. Canvas-based, colorful gradient brick rows, glowing paddle, ball with trail, score + lives, particle explosions on break. Skip any explanation, just output the code.' },
+    { sub: 'Animation',  label: 'Solar system',  prompt: 'Output a complete HTML file (```html block) for an animated solar system. ONLY use vanilla HTML, CSS, and JavaScript — no libraries, no Python, no imports, no external files. Canvas-based, glowing Sun center, 8 planets orbiting at correct relative speeds with real colors, orbit trails, starfield background, labels on hover. Skip any explanation, just output the code.' },
+    { sub: 'Animation',  label: 'Matrix rain',   prompt: 'Output a complete HTML file (```html block) for the Matrix digital rain effect. ONLY use vanilla HTML, CSS, and JavaScript — no libraries, no Python, no imports, no external files. Full-screen canvas, green katakana characters falling at varying speeds, glowing heads, fading trails, scan-line overlay. Skip any explanation, just output the code.' },
+    { sub: 'Generative', label: 'Fractal tree',  prompt: 'Output a complete HTML file (```html block) for an interactive fractal tree. ONLY use vanilla HTML, CSS, and JavaScript — no libraries, no Python, no imports, no external files. Canvas-based, tree grows from bottom with recursive branches, sliders for angle/depth/length/wind, gradient colors from brown trunk to green leaves. Skip any explanation, just output the code.' },
+  ],
+  search: [
+    { sub: 'Factual',    label: 'Current events', prompt: 'latest AI regulation news 2025' },
+    { sub: 'Technical',  label: 'Programming',    prompt: 'Rust vs Go performance benchmarks 2025' },
+    { sub: 'Research',   label: 'Academic',       prompt: 'transformer architecture improvements since attention is all you need' },
+    { sub: 'Comparison', label: 'GPU providers',  prompt: 'cloud GPU providers pricing comparison 2025' },
+    { sub: 'Factual',    label: 'Science',        prompt: 'CRISPR gene therapy breakthroughs' },
+  ],
+};
 import { PROVIDER_DEVICE_FLOWS, formatDeviceFlowError, runProviderDeviceFlow } from './providerDeviceFlow.js';
 
 // ── Module state ──────────────────────────────────────────────────────
@@ -1321,7 +1359,7 @@ async function _cmdToggleSidebar(args, ctx) {
 async function _cmdOpen(args, ctx) {
   const target = (args[0] || '').trim().toLowerCase();
   if (!target) {
-    slashReply('Open what? Try /open Cookbook, /open Settings, /open Gallery, /open Notes, /open Tasks, /open Library, /open Research, or /open Compare.');
+    slashReply('Open what? Try /open Cookbook, /open Settings, /open Gallery, /open Notes, /open Tasks, /open Library, or /open Research.');
     return true;
   }
   const clickFirst = (...ids) => {
@@ -1354,7 +1392,6 @@ async function _cmdOpen(args, ctx) {
       memory: ['tool-memory-btn', 'rail-memory'],
       memories: ['tool-memory-btn', 'rail-memory'],
       research: ['tool-research-btn', 'rail-research'],
-      compare: ['tool-compare-btn', 'rail-compare'],
     };
     const ids = targets[target];
     if (ids && clickFirst(...ids)) return true;
@@ -2638,145 +2675,12 @@ async function _cmdDemo(args, ctx) {
   return true;
 }
 
-// ── Compare tour ──
-async function _cmdTourCompare(args, ctx) {
-  // The slash dispatcher doesn't auto-clear the input, so explicitly
-  // wipe it — otherwise "/tour-compare" stays parked in the textarea
-  // and visually competes with the tour walkthrough.
-  _clearTourInput();
-  _ensureTourStyles();
-
-  let overlay = document.getElementById('compare-model-overlay');
-  if (!overlay) {
-    const opener = document.getElementById('tool-compare-btn') || document.getElementById('rail-compare');
-    if (opener) opener.click();
-    for (let i = 0; i < 20; i++) {
-      await new Promise(r => setTimeout(r, 80));
-      overlay = document.getElementById('compare-model-overlay');
-      if (overlay) break;
-    }
-  }
-  if (!overlay) {
-    slashReply('Could not open Model Comparison. Try clicking the Compare tool first.');
-    return true;
-  }
-
-  const tour = _createModalTour(0);
-
-  // ── Phase 1: model-selector modal ──
-  // Scope every selector to #compare-model-overlay so we don't accidentally
-  // match the Group Chat panel's .compare-parallel-toggle (line 1053 of
-  // index.html), which has the same class name and is hidden — its zero
-  // bounding-rect was putting the tooltip in the top-left corner.
-  const phase1 = [
-    { sel: '#compare-model-overlay .modal-body',
-      text: 'Pick what type of test you want to run. <b>Chat</b>, <b>Agent</b>, <b>Search</b> or <b>Deep Research</b>.',
-      placement: 'center-above',
-      before: () => {
-        const modalBody = document.querySelector('#compare-model-overlay .modal-body');
-        if (modalBody) modalBody.scrollTop = 0;
-      } },
-    { sel: '#compare-model-overlay .compare-blind-toggle',
-      text: '<b>Blind Mode</b> hides model names so you don’t know which model gives what output.' },
-    { sel: '#compare-model-overlay .compare-parallel-toggle',
-      text: '<b>Parallel</b> runs side by side, toggle to <b>Sequential</b> as well.' },
-    { sel: '#compare-model-overlay .compare-dice-toggle',
-      text: '<b>Shuffle</b> picks the models in your entire list of endpoints. Combine with <b>Blind Mode</b> and you get the cleanest evaluation.' },
-  ];
-
-  for (let i = 0; i < phase1.length; i++) {
-    const step = phase1[i];
-    const res = await tour.showStep(step.sel, step.text, {
-      isFirst: i === 0,
-      isLast: false,
-    });
-    if (res === 'skip') { tour.close(); return true; }
-    if (res === 'back') { if (i > 0) i -= 2; continue; }
-  }
-
-  // ── Wait for the modal to close and the compare panes to come up ──
-  const { tooltip } = tour;
-  tour.clearHighlight();
-  tooltip.innerHTML =
-    '<div class="tour-text">Click <b>Start</b> when ready — it will probe the models before beginning.</div>' +
-    '<div class="tour-nav">' +
-      '<button class="tour-btn-skip" data-act="skip">skip</button>' +
-    '</div>';
-  // Anchor the tooltip next to the actual "Start" button so
-  // the user's eye is drawn to the next click. Halo on it too so it
-  // glows the same way as the previous steps.
-  const startBtn = document.querySelector('#compare-model-overlay .research-start-btn');
-  if (startBtn) {
-    tour.highlight(startBtn);
-    requestAnimationFrame(() => _positionTourTooltip(tooltip, startBtn));
-  } else {
-    // Fallback: park near the top if the start button isn't around (yet).
-    tooltip.style.left = ((window.innerWidth / 2) - 140) + 'px';
-    tooltip.style.top  = '20px';
-  }
-
-  const waitRes = await new Promise(resolve => {
-    let timer;
-    const listeners = new AbortController();
-    const events = { signal: listeners.signal };
-    const finish = action => {
-      clearTimeout(timer);
-      listeners.abort();
-      resolve(action);
-    };
-    tooltip.addEventListener('click', e => {
-      if (e.target.closest('[data-act="skip"]')) finish('skip');
-    }, events);
-    tour.signal.addEventListener('abort', () => finish('skip'), events);
-    const tick = () => {
-      if (tour.signal.aborted) finish('skip');
-      else if (!document.getElementById('compare-model-overlay')
-          && (document.getElementById('compare-check-btn') || document.getElementById('cmp-eval-btn'))) finish('ready');
-      else timer = setTimeout(tick, 200);
-    };
-    tick();
-  });
-  if (waitRes === 'skip') { tour.close(); return true; }
-
-  // Small breather so any entry animation finishes before we measure.
-  await new Promise(r => setTimeout(r, 300));
-
-  // ── Phase 2: compare panes (post-modal) ──
-  // Note: the Probe button (`#compare-check-btn`) is dynamic — only
-  // visible when there's at least one unverified model — so we don't
-  // tour it here; the user will discover it naturally when needed.
-  const phase2 = [
-    { sel: '#compare-add-btn',
-      text: 'Add more <b>Models</b> here, keep stacking, who’s stopping ya? (you can also remove btw).' },
-    { sel: '#compare-shuffle-btn',
-      text: 'After adding, <b>Shuffle</b> to randomize the order again.' },
-    { sel: '#cmp-eval-btn',
-      text: 'When you’re ready to test, feel free to use curated <b>evaluation prompts</b>.',
-      advanceOnClick: true },
-  ];
-
-  for (let i = 0; i < phase2.length; i++) {
-    const step = phase2[i];
-    const res = await tour.showStep(step.sel, step.text, {
-      isFirst: i === 0,
-      isLast: i === phase2.length - 1,
-      advanceOnClick: !!step.advanceOnClick,
-    });
-    if (res === 'skip') { tour.close(); return true; }
-    if (res === 'back') { if (i > 0) i -= 2; continue; }
-  }
-
-  tour.close();
-  await typewriterReply('That’s it, you’ll figure out the rest! Have fun!');
-  return true;
-}
-
 // ── Cookbook tour ──
 async function _cmdTourCookbook(args, ctx) {
   // Clear the chat input so "/tour-cookbook" doesn't linger.
   _clearTourInput();
 
-  // Idempotent tour-styles injection (shared with /tour and /tour-compare).
+  // Idempotent tour-styles injection (shared with /tour).
   _ensureTourStyles();
 
   // Open the cookbook modal if it's not already up.
@@ -3354,7 +3258,7 @@ async function _cmdTourResearch(args, ctx) {
   // Clear the chat input so "/tour-research" doesn't linger.
   _clearTourInput();
 
-  // Shared tour-styles injection (same block as /tour, /tour-compare, /tour-cookbook).
+  // Shared tour-styles injection (same block as /tour, /tour-cookbook).
   _ensureTourStyles();
 
   // Open the research overlay if it's not already up.
@@ -3559,13 +3463,12 @@ async function _cmdTourLibrary(args, ctx) {
 // ── Prompt ──
 
 async function _cmdPrompt(args, ctx) {
-  // Pull chat-appropriate prompts from compare templates. Skip the
-  // `image` category (raw image-gen prompts — wrong for a text chat)
-  // and `search` (bare keyword queries, not full prompts).
+  // Pull a random chat-appropriate prompt from PROMPT_TEMPLATES. Skip
+  // the `search` category (bare keyword queries, not full prompts).
   const CHAT_CATS = ['chat', 'code', 'agent', 'html'];
   const all = [];
   for (const cat of CHAT_CATS) {
-    const list = EVAL_PROMPTS[cat] || [];
+    const list = PROMPT_TEMPLATES[cat] || [];
     for (const p of list) all.push(p.prompt);
   }
   if (!all.length) { slashReply('No prompts available'); return true; }
@@ -4982,13 +4885,6 @@ const COMMANDS = {
     handler: _cmdDemo,
     usage: '/demo'
   },
-  'tour-compare': {
-    alias: ['compare-tour'],
-    category: 'Tours',
-    help: 'Model comparison tour',
-    handler: _cmdTourCompare,
-    usage: '/tour-compare'
-  },
   'tour-cookbook': {
     alias: ['cookbook-tour'],
     category: 'Tours',
@@ -5115,13 +5011,6 @@ const COMMANDS = {
     help: 'Open Deep Research',
     handler: (args, ctx) => _cmdToolPanel('research', args, ctx),
     usage: '/research'
-  },
-  compare: {
-    alias: [],
-    category: 'Tools',
-    help: 'Open Compare',
-    handler: (args, ctx) => _cmdToolPanel('compare', args, ctx),
-    usage: '/compare'
   },
   mcp: {
     noUserBubble: true,

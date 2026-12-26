@@ -59,10 +59,7 @@ def setup_search_routes(config) -> APIRouter:
 
     @router.post("/api/search")
     async def do_web_search(request: Request):
-        """Standalone web search — returns context string + source list.
-
-        Used by Compare mode to pre-search once and share results across panes.
-        """
+        """Standalone web search — returns context string + source list."""
         values = await _request_values(request)
         query = str(values.get("query") or values.get("q") or "").strip()
         if not query:
@@ -112,7 +109,7 @@ def setup_search_routes(config) -> APIRouter:
 
     @router.post("/api/search/query")
     async def search_with_provider(request: Request):
-        """Search using a specific provider. Used by compare search mode."""
+        """Search using a specific provider."""
         values = await _request_values(request)
         query = str(values.get("query") or values.get("q") or "").strip()
         provider = str(values.get("provider") or "").strip()

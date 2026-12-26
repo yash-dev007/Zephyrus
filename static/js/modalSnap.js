@@ -240,7 +240,7 @@ function _collapseSidebarToRail() {
 }
 
 // Resolve the dock target. For .modal containers, the inner .modal-content
-// is what we position; for standalone panes (research, compare, etc.) the
+// is what we position; for standalone panes (such as research) the
 // passed element itself is both the container and the content. Returns
 // {modal, content} or null when nothing usable was passed in.
 function _resolveDockNodes(target) {

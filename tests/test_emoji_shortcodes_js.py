@@ -1,7 +1,7 @@
 """Pin the pure emoji shortcode → Unicode helpers in emojiShortcodes.js.
 
 Driven through `node --input-type=module` so we exercise the real JS without a
-full Vitest/Jest setup (same approach as test_reply_recipients_js.py / test_compare_js.py).
+full Vitest/Jest setup (same approach as test_reply_recipients_js.py).
 Skips when `node` is not installed rather than failing.
 
 Regression for issue #345: chat models emit GitHub-style :shortcode: text

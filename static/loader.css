@@ -180,7 +180,7 @@
 }
 .ai-spinner-banter__label { min-width: 0; overflow-wrap: anywhere; }
 .agent-thread-wave { display: inline-flex; align-items: center; }
-.compare-probe-spinner { min-width: 12px; }
+
 button.thinking-header {
   border: 0;
   background: transparent;

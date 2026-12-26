@@ -33,13 +33,12 @@ flowchart TD
     LLM -->|direct answer| OUT["Route generator · deltas, metrics, history"]
     PARSE -->|final answer| OUT
     OUT --> DB["SessionManager → SQLAlchemy"]
-    OUT -->|normal| RUN["agent_runs · background drain and replay"]
-    OUT -->|compare| SSE["StreamingResponse"]
-    RUN --> SSE
+    OUT --> RUN["agent_runs · background drain and replay"]
+    RUN --> SSE["StreamingResponse"]
     SSE --> UI
 ```
 
-Arrows show logical data flow. For normal chat, the background drain actively drives the generator while the HTTP response subscribes. The generator can persist messages as it runs. Compare mode streams directly, so disconnection can cancel upstream work. Scheduled tasks and the admin shell have independent entry points.
+Arrows show logical data flow. For normal chat, the background drain actively drives the generator while the HTTP response subscribes. The generator can persist messages as it runs. Scheduled tasks and the admin shell have independent entry points.
 
 ## Execution inventory
 

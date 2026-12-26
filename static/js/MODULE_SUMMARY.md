@@ -150,11 +150,10 @@ The largest and most central subsystem. Chat submission → backend SSE → prog
 
 ---
 
-## 11. Compare and Utility Modules
+## 11. Utility Modules
 
 | Module | Responsibility |
 |---|---|
-| **`compare/index.js`** (with `compare/state.js`, `compare/stream.js`, `compare/panes.js`, `compare/selector.js`, `compare/scoreboard.js`, `compare/probe.js`, `compare/vote.js`, `compare/icons.js`) | Model compare mode: parallel streams, panes, scoring, vote UI. |
 | **`censor.js`** | Text/image censor overlay toggles. |
 | **`bgEffect.js`** | Perlin-flow background effect. Owns the app's only background pattern and auto-spawns on DOM ready; the draw loop self-terminates when its body class is removed. |
 | **`a11y.js`** | Accessibility helpers. |
@@ -217,8 +216,8 @@ Foreground vs background streams:
   order is no longer authoritative.
 - `chat.js` is the streaming controller, but message rendering has been split
   into `chatRenderer.js`, `streamingRenderer.js`, `chatStream.js`, and `researchSynapse.js`.
-- New major subsystems added since the original summary: compare mode
-  (`compare/`), document editor streaming (`document.js`), research UI
+- New major subsystems added since the original summary: document editor
+  streaming (`document.js`), research UI
   (`research/`), model cookbook (`cookbook*.js`), group chat (`group.js`),
   skill UI (`skills.js`), and
   slash autocomplete (`slashAutocomplete.js`).

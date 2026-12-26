@@ -674,12 +674,6 @@ import agentsModule from './agentsPanel.js';
     
     const submitBtn = document.querySelector('.send-btn');
     
-    // If compare is active, stop all compare streams
-    if (window.compareModule && window.compareModule.isActive()) {
-      window.compareModule.handleCompareSubmit();
-      return;
-    }
-
     // If currently streaming, keyboard Enter can queue a non-empty composer.
     // Clicking the stop icon should still stop normally, even if text exists.
     if (isStreaming) {
@@ -5189,7 +5183,7 @@ import agentsModule from './agentsPanel.js';
 
   // Single delegated handler for tool-call fold/expand. One listener on
   // document.body covers every .agent-thread-node — running, completed,
-  // streaming, history-rendered, compare-mode, all of them. Re-attaching
+  // streaming, history-rendered, all of them. Re-attaching
   // per-node listeners on every innerHTML rewrite was the source of the
   // "needs many clicks" bug.
   if (!window.__zephyrus_thread_click_bound) {
