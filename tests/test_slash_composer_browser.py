@@ -139,6 +139,9 @@ try {
     if (path === '/api/chat_stream') {
       const fields = Object.fromEntries(options.body);
       requests.push(fields);
+      if (fields.workspace === '/missing') {
+        return Response.json({detail: 'This workspace is unavailable.'}, {status: 409});
+      }
       const delta = fields.plan_mode ? 'Proposed changes\n' + checklist : 'Done.';
       return new Response('data: ' + JSON.stringify({delta}) + '\n\n' +
                           (fields.plan_mode ? 'data: {"type":"plan_generated"}\n\n' : '') + 'data: [DONE]\n\n',
@@ -199,10 +202,14 @@ try {
   await import('/static/js/topbar.js');
   const ws = await import('/static/js/workspace.js');
   ws.setWorkspace('/demo');
+  document.getElementById('mode-chat-btn').click();
   const changes = document.querySelector('#git-panel');
   await submit('');
   check(changes.hidden, 'empty send opened Changes');
   await submit('Hi');
+  check(requests.at(-1).mode === 'chat' && !('workspace' in requests.at(-1)),
+        'plain chat submitted the selected folder');
+  check(ws.getWorkspace() === '/demo', 'chat cleared the selected folder');
   check(!changes.hidden, 'ordinary message did not open Changes');
   document.querySelector('#project-changes').click();
   check(requests.at(-1).allow_web_search === 'false', 'search leaked to following turn');
@@ -212,6 +219,12 @@ try {
   check(requests.at(-1).allow_web_search === 'true' && !requests.at(-1).use_web, 'toggle forced pre-search');
   check(!document.querySelector('#chat-history').textContent.includes('Prepared fixture procedure'),
         'prepared skill prompt leaked into the transcript');
+  document.getElementById('mode-agent-btn').click();
+  ws.setWorkspace('/missing');
+  await submit('Check this folder');
+  const transcript = document.querySelector('#chat-history').textContent;
+  check(transcript.includes('This workspace is unavailable.') && !transcript.includes('"detail"'),
+        'workspace error missing or rendered as JSON');
   check(!document.querySelector('#chat-history').textContent.includes('Inspect the repository read-only first'),
         'composed /init prompt leaked into the transcript');
   result.textContent = 'passed';

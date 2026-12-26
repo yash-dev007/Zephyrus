@@ -2,8 +2,8 @@
 //
 // Prefer the native folder picker on a local desktop. Remote clients browse
 // the server filesystem in a modal. Both paths store a validated project
-// folder, and show it as a removable pill in the chat input bar. While set, the
-// chat and agent requests use it for file access and as the shell's starting directory.
+// folder and show it as a removable pill in the chat input bar. Agent requests
+// use it for file access and as the shell's starting directory.
 
 import Storage, { KEYS } from './storage.js';
 import uiModule from './ui.js';

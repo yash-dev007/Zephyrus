@@ -731,12 +731,6 @@ def setup_chat_routes(
         _plan_value = form_data.get("plan_mode", (body or {}).get("plan_mode", False))
         plan_mode = str(_plan_value).strip().lower() in ("1", "true", "yes", "on")
         chat_mode = str(form_data.get("mode", "")).lower()  # 'chat' or 'agent'
-        # Workspace: confine the agent's file/shell tools to this folder.
-        workspace, workspace_rejected = _resolve_request_workspace(
-            request, form_data.get("workspace")
-        )
-        if workspace_rejected:
-            raise HTTPException(409, "This workspace is unavailable. Select a folder before continuing.")
         # Plan mode is a modifier on agent mode — it only makes sense with tools.
         if plan_mode:
             chat_mode = "agent"
@@ -748,8 +742,16 @@ def setup_chat_routes(
         approved_plan = ""
         if not plan_mode:
             approved_plan = str(form_data.get("approved_plan") or "").strip()[:8192]
+        # Older clients post the selected folder even for ordinary chat.
+        workspace = ""
+        if chat_mode != "chat" or approved_plan:
+            workspace, workspace_rejected = _resolve_request_workspace(
+                request, form_data.get("workspace")
+            )
             if approved_plan and form_data.get("workspace") and not workspace:
                 raise HTTPException(409, "The approved workspace is unavailable. Select it and request a new plan.")
+            if workspace_rejected:
+                raise HTTPException(409, "This workspace is unavailable. Select a folder before continuing.")
         # Did the USER explicitly pick agent mode? (vs. us auto-escalating
         # below). Skill extraction should only learn from real agent sessions,
         # not chats we quietly promoted for a notes/calendar intent.

@@ -315,6 +315,28 @@ def test_non_streaming_site_search(monkeypatch, topic, allowed, expected):
     assert options["use_web"] is expected
 
 
+def test_chat_ignores_stale_workspace(monkeypatch):
+    resolve = MagicMock(return_value=("", "/missing"))
+    monkeypatch.setattr(chat_routes, "_resolve_request_workspace", resolve)
+    agent, fallback, _, _ = drive_chat_stream(
+        monkeypatch, {"mode": "chat", "workspace": "/missing"},
+    )
+    resolve.assert_not_called()
+    assert fallback and not agent
+
+
+@pytest.mark.parametrize("options", [
+    {"mode": "agent"},
+    {"mode": "chat", "plan_mode": "true"},
+    {"mode": "chat", "approved_plan": "Update README"},
+])
+def test_workspace_actions_reject_stale_folder(monkeypatch, options):
+    monkeypatch.setattr(chat_routes, "_resolve_request_workspace", lambda *_: ("", "/missing"))
+    with pytest.raises(chat_routes.HTTPException) as exc:
+        drive_chat_stream(monkeypatch, {**options, "workspace": "/missing"})
+    assert exc.value.status_code == 409
+
+
 def test_agent_max_rounds_setting_is_forwarded(monkeypatch):
     """The Settings round cap must reach stream_agent_loop.
 

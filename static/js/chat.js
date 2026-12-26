@@ -1185,7 +1185,6 @@ import agentsModule from './agentsPanel.js';
       if (!isIncognito && !isAgentMode && documentModule && activeDocIdForSend) {
         isAgentMode = true;
       }
-      fd.append('mode', isAgentMode ? 'agent' : 'chat');
       const allowWeb = submission?.webSearch || el('web-toggle').checked;
       fd.append('allow_web_search', allowWeb ? 'true' : 'false');
       if (submission || planning) {
@@ -1193,8 +1192,9 @@ import agentsModule from './agentsPanel.js';
       } else if (el('research-toggle').checked) {
         fd.append('use_research', 'true');
         // Research always runs in chat mode — override agent if set
-        fd.set('mode', 'chat');
+        isAgentMode = false;
       }
+      fd.append('mode', isAgentMode ? 'agent' : 'chat');
       fd.append('allow_bash', el('bash-toggle').checked ? 'true' : 'false');
       const ragChk = el('rag-toggle');
       if (ragChk && !ragChk.checked) {
@@ -1203,7 +1203,7 @@ import agentsModule from './agentsPanel.js';
       if (isIncognito) {
         fd.append('incognito', 'true');
       }
-      const _ws = getWorkspace();
+      const _ws = isAgentMode ? getWorkspace() : '';
       function notifyWorkspaceTool(tool, done) {
         if (!_ws || !/^(read_file|write_file|edit_file|apply_patch|grep|glob|ls|bash|python)$/.test(tool)) return;
         window.dispatchEvent(new CustomEvent('zephyrus:workspace-tool', {
@@ -1213,7 +1213,7 @@ import agentsModule from './agentsPanel.js';
       if (_ws) {
         fd.append('workspace', _ws);
       }
-      if (streamSessionId && sessionModule.setSessionWorkspace) {
+      if (isAgentMode && streamSessionId && sessionModule.setSessionWorkspace) {
         sessionModule.setSessionWorkspace(streamSessionId, _ws);
       }
       if (presetsModule.getSelectedPreset()) {
@@ -1340,10 +1340,10 @@ import agentsModule from './agentsPanel.js';
         let errText = `Error ${res.status}`;
         try {
           const errBody = await res.text();
-          // Parse nested JSON error if present
-          const m = errBody.match(/"message"\s*:\s*"([^"]+)"/);
-          if (m) errText = m[1].replace(/\\"/g, '"');
-          else if (errBody.length < 200) errText = errBody;
+          if (errBody.length < 200) errText = errBody;
+          const error = JSON.parse(errBody);
+          const message = error.detail?.message ?? error.detail ?? error.error?.message ?? error.message;
+          if (typeof message === 'string') errText = message;
         } catch {}
         // Hint only — never rewrite the persisted mode from an error string.
         // The old substring test ("tool"/"auto") downgraded the user to Chat
