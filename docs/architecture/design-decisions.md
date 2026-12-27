@@ -9,7 +9,7 @@
 
 **Why:** the project favors direct, inspectable files over a build pipeline. `app.py` mounts `static/` with revalidation for `.js`, `.css`, and `.html` so raw modules do not stay stale after a deploy. The service worker cache version must be bumped when cached assets change.
 
-**Trade-off:** large files such as `static/style.css` and `static/app.js` are hard to navigate; frontend modularization is tracked as ongoing work in `ROADMAP.md`.
+**Trade-off:** large files such as `static/style.css` and `static/app.js` are hard to navigate; frontend modularization is ongoing work.
 
 ## SQLite by default, JSON for small state
 

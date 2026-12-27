@@ -3,7 +3,7 @@
 **What this covers:** acknowledged gaps, risks, and unfinished areas in the current tree.
 **Who it is for:** users planning deployments and contributors choosing work.
 
-This page collects limitations from `THREAT_MODEL.md`, `ROADMAP.md`, code comments, and the current module inventory. Items marked **Needs verification** should be confirmed against the current code before relying on them.
+This page collects limitations from `THREAT_MODEL.md`, code comments, and the current module inventory. Items marked **Needs verification** should be confirmed against the current code before relying on them.
 
 ## Security and isolation
 
@@ -63,6 +63,5 @@ These items were not confirmed against a running instance or current code path d
 
 - [Security](../security/README.md)
 - [Threat model](../../THREAT_MODEL.md)
-- [Roadmap](../../ROADMAP.md)
 - [Troubleshooting](troubleshooting.md)
 - [FAQ](faq.md)

@@ -71,7 +71,7 @@ For native Linux/macOS, Apple Silicon, Windows, GPU support, environment variabl
 | Review security | [Security](docs/security/README.md) |
 | Fix a problem | [Troubleshooting](docs/reference/troubleshooting.md) |
 
-Other project documents: [Contributing](CONTRIBUTING.md), [Security policy](SECURITY.md), [Threat model](THREAT_MODEL.md), [Roadmap](ROADMAP.md), [Acknowledgments](ACKNOWLEDGMENTS.md), [Agent instructions](AGENTS.md), [Test guide](tests/README.md).
+Other project documents: [Contributing](CONTRIBUTING.md), [Security policy](SECURITY.md), [Threat model](THREAT_MODEL.md), [Acknowledgments](ACKNOWLEDGMENTS.md), [Agent instructions](AGENTS.md), [Test guide](tests/README.md).
 
 ## Data and permissions
 

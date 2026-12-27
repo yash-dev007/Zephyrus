@@ -77,7 +77,6 @@ This index links every guide in the documentation set. Start with [Getting start
 - [Contributing](../CONTRIBUTING.md)
 - [Security policy](../SECURITY.md)
 - [Threat model](../THREAT_MODEL.md)
-- [Roadmap](../ROADMAP.md)
 - [Acknowledgments](../ACKNOWLEDGMENTS.md)
 - [Agent instructions](../AGENTS.md)
 - [Test guide](../tests/README.md)
