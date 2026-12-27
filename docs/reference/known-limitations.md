@@ -3,14 +3,14 @@
 **What this covers:** acknowledged gaps, risks, and unfinished areas in the current tree.
 **Who it is for:** users planning deployments and contributors choosing work.
 
-This page collects limitations from `THREAT_MODEL.md`, code comments, and the current module inventory. Items marked **Needs verification** should be confirmed against the current code before relying on them.
+This page collects limitations from the [threat model](../security/threat-model.md), code comments, and the current module inventory. Items marked **Needs verification** should be confirmed against the current code before relying on them.
 
 ## Security and isolation
 
 - **No shell/filesystem sandbox by default.** Agent `bash` and file tools run as the app process user with no network egress filtering or filesystem confinement. Use a dedicated restricted OS account for untrusted projects, or the opt-in container execution (`ZEPHYRUS_AGENT_CONTAINER_IMAGE`) / subagent sandbox.
 - **Host Docker access is high-trust.** The `docker/host-docker.yml` overlay mounts the Docker socket and can grant broad control over the host daemon.
 - **Prompt injection is mitigated, not eliminated.** Untrusted content is wrapped as data, but a shell-enabled admin session can still be influenced by malicious content.
-- **SSRF via `/api/v1/chat` `base_url`.** `THREAT_MODEL.md` notes a chat-scoped API token can supply an arbitrary `base_url`; PR #1039 is referenced as a fix. **Needs verification** for the current tree.
+- **SSRF via `/api/v1/chat` `base_url`.** The [threat model](../security/threat-model.md) notes a chat-scoped API token can supply an arbitrary `base_url`; PR #1039 is referenced as a fix. **Needs verification** for the current tree.
 - **Search compatibility shims.** `src/search/*.py` are compatibility shims to `services/search`; keep them as shims rather than reintroducing duplicate implementations.
 - **Single-process assumptions.** Subagents and some caches are in-memory and not multi-worker safe. Run a single uvicorn worker.
 
@@ -53,7 +53,7 @@ This page collects limitations from `THREAT_MODEL.md`, code comments, and the cu
 
 These items were not confirmed against a running instance or current code path during this documentation pass:
 
-- Whether the `/api/v1/chat` `base_url` SSRF fix referenced in `THREAT_MODEL.md` (PR #1039) is present in the current tree.
+- Whether the `/api/v1/chat` `base_url` SSRF fix referenced in the [threat model](../security/threat-model.md) (PR #1039) is present in the current tree.
 - Exact payload fields for every SSE event beyond the emitters inspected in `routes/chat_routes.py`, `src/agent_loop.py`, `src/agent/round_stream.py`, `routes/research/research_routes.py`, and `routes/shell_routes.py`.
 - Live behavior of optional integrations that require external services (Codex/Claude bundles, Copilot/ChatGPT subscription flows, CardDAV/CalDAV servers, Bitwarden CLI, remote Cookbook servers, GPU passthrough).
 - Whether any legacy email data or routes remain outside the files searched in this pass.
@@ -62,6 +62,6 @@ These items were not confirmed against a running instance or current code path d
 ## Related pages
 
 - [Security](../security/README.md)
-- [Threat model](../../THREAT_MODEL.md)
+- [Threat model](../security/threat-model.md)
 - [Troubleshooting](troubleshooting.md)
 - [FAQ](faq.md)

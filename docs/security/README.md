@@ -3,7 +3,7 @@
 **What this covers:** access control, roles and privileges, owner scoping, tokens, secrets handling, prompt-injection and outbound-request hardening, and known risks.
 **Who it is for:** operators deploying Zephyrus and developers changing security-sensitive code.
 
-Zephyrus is a self-hosted AI workspace with privileged local capabilities. Treat it like an admin console. It is designed for trusted users on a private network, not public exposure. The full trust boundary is in [THREAT_MODEL.md](../../THREAT_MODEL.md); reporting guidance is in [SECURITY.md](../../SECURITY.md).
+Zephyrus is a self-hosted AI workspace with privileged local capabilities. Treat it like an admin console. It is designed for trusted users on a private network, not public exposure. The full trust boundary is in the [threat model](threat-model.md); reporting guidance is in [SECURITY.md](../../SECURITY.md).
 
 ## Authentication
 
@@ -104,10 +104,10 @@ Untrusted surfaces include web search results, fetched URLs, saved memories, ski
 
 ## Known gaps and risks
 
-From `THREAT_MODEL.md` and the codebase:
+From the [threat model](threat-model.md) and the codebase:
 
 1. **No shell/filesystem sandbox by default.** Agent `bash` and file tools run as the app process user with no network egress filtering or filesystem confinement. A successful prompt injection in a shell-enabled admin session can make outbound requests to internal services. Use a dedicated restricted OS account for untrusted projects, or the opt-in container execution (`ZEPHYRUS_AGENT_CONTAINER_IMAGE`) / subagent sandbox.
-2. **SSRF via `/api/v1/chat` `base_url` parameter.** A chat-scoped API token can supply an arbitrary `base_url`; the server forwards the LLM request to that host without validating the scheme or address. `THREAT_MODEL.md` notes PR #1039 fixes this; verify the current code before relying on it. **Needs verification** for the current tree.
+2. **SSRF via `/api/v1/chat` `base_url` parameter.** A chat-scoped API token can supply an arbitrary `base_url`; the server forwards the LLM request to that host without validating the scheme or address. The [threat model](threat-model.md) notes PR #1039 fixes this; verify the current code before relying on it. **Needs verification** for the current tree.
 3. **Search compatibility shims.** `src/search/*.py` are compatibility shims to `services/search`; keep them as shims rather than reintroducing duplicate implementations.
 4. **Single-process assumptions.** Subagents and some caches are in-memory and not multi-worker safe. Run a single uvicorn worker.
 5. **Docker host access is high-trust.** The host-Docker overlay mounts the Docker socket and can grant broad control over the host daemon.
@@ -115,7 +115,7 @@ From `THREAT_MODEL.md` and the codebase:
 
 ## Related pages
 
-- [Threat model](../../THREAT_MODEL.md)
+- [Threat model](threat-model.md)
 - [Security policy](../../SECURITY.md)
 - [Configuration](../operations/configuration.md)
 - [Deployment](../operations/deployment.md)

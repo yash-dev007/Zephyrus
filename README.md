@@ -71,7 +71,7 @@ For native Linux/macOS, Apple Silicon, Windows, GPU support, environment variabl
 | Review security | [Security](docs/security/README.md) |
 | Fix a problem | [Troubleshooting](docs/reference/troubleshooting.md) |
 
-Other project documents: [Contributing](CONTRIBUTING.md), [Security policy](SECURITY.md), [Threat model](THREAT_MODEL.md), [Acknowledgments](ACKNOWLEDGMENTS.md), [Agent instructions](AGENTS.md), [Test guide](tests/README.md).
+Other project documents: [Contributing](CONTRIBUTING.md), [Security policy](SECURITY.md), [Threat model](docs/security/threat-model.md), [Acknowledgments](ACKNOWLEDGMENTS.md), [Agent instructions](AGENTS.md), [Test guide](tests/README.md).
 
 ## Data and permissions
 
@@ -79,7 +79,7 @@ The default SQLite installation stores conversations, settings, uploads, and ind
 
 Model providers can receive prompts, conversation context, document excerpts, and tool results. Web search and integrations can send queries and files to other services. Review your endpoints and tool permissions before working with sensitive material.
 
-Keep authentication enabled. Compose binds the UI to loopback by default. Review the [threat model](THREAT_MODEL.md) before enabling remote access or granting shell and filesystem permissions.
+Keep authentication enabled. Compose binds the UI to loopback by default. Review the [threat model](docs/security/threat-model.md) before enabling remote access or granting shell and filesystem permissions.
 
 ## Development
 

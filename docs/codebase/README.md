@@ -43,7 +43,7 @@ Zephyrus/
 | I want to change... | Start here | Also check |
 | --- | --- | --- |
 | An HTTP endpoint | `routes/<feature>_routes.py` | `app.py` router registration, `docs/api/endpoints.md` |
-| Authentication, users, privileges | `core/auth.py`, `routes/auth_routes.py` | `core/middleware.py`, `THREAT_MODEL.md`, security tests |
+| Authentication, users, privileges | `core/auth.py`, `routes/auth_routes.py` | `core/middleware.py`, [threat model](../security/threat-model.md), security tests |
 | Database schema or query | `core/database.py` | `docs/architecture/data-model.md`, migrations in `core/database.py` |
 | A new setting or feature flag | `src/settings.py` | `routes/auth_routes.py` settings/features endpoints, `docs/operations/configuration.md` |
 | Model calls or provider behavior | `src/llm_core.py`, `src/llm/`, `src/endpoint_resolver.py` | `routes/model_routes.py`, `docs/features/models-and-providers.md` |

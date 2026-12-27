@@ -41,7 +41,7 @@
 
 **Why:** tools need to call the same routes the UI uses without a user cookie. The token is restricted to direct loopback clients and is compared with `secrets.compare_digest`. The tool layer verifies the session owner is an admin or single-user before issuing the call.
 
-**Trade-off:** the loopback path is security-sensitive; `THREAT_MODEL.md` documents the trust boundary and reserved usernames such as `internal-tool`.
+**Trade-off:** the loopback path is security-sensitive; the [threat model](../security/threat-model.md) documents the trust boundary and reserved usernames such as `internal-tool`.
 
 ## Prompt-injection hardening
 
@@ -121,4 +121,4 @@
 - [Backend architecture](backend.md)
 - [Security](../security/README.md)
 - [Known limitations](../reference/known-limitations.md)
-- [Threat model](../../THREAT_MODEL.md)
+- [Threat model](../security/threat-model.md)

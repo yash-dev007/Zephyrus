@@ -63,7 +63,7 @@
 
 - Never commit real passwords, keys, tokens, `.env` values, `data/` contents, logs, backups, or personal documents.
 - Keep authentication enabled for network-accessible deployments.
-- Review `THREAT_MODEL.md` and `SECURITY.md` before changing auth, permissions, tools, or outbound requests.
+- Review the [threat model](../security/threat-model.md) and `SECURITY.md` before changing auth, permissions, tools, or outbound requests.
 - Rotate any secret that appears in logs, screenshots, demos, or shared chats.
 
 ## Documentation

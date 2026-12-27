@@ -63,7 +63,7 @@ This index links every guide in the documentation set. Start with [Getting start
 ## Security
 
 - [Security guide](security/README.md) - access control, roles, tokens, secrets, prompt-injection hardening, and known risks.
-- [Threat model](../THREAT_MODEL.md) and [security policy](../SECURITY.md).
+- [Threat model](security/threat-model.md) and [security policy](../SECURITY.md).
 
 ## Reference
 
@@ -76,7 +76,7 @@ This index links every guide in the documentation set. Start with [Getting start
 
 - [Contributing](../CONTRIBUTING.md)
 - [Security policy](../SECURITY.md)
-- [Threat model](../THREAT_MODEL.md)
+- [Threat model](security/threat-model.md)
 - [Acknowledgments](../ACKNOWLEDGMENTS.md)
 - [Agent instructions](../AGENTS.md)
 - [Test guide](../tests/README.md)
