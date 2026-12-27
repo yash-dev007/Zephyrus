@@ -51,11 +51,10 @@ Every new or refactored test should be:
 
 ## Test taxonomy
 
-Tests are classified by the categories below. Today the suite is mostly flat
-under `tests/` (the current `area_cli` set has moved to `tests/cli/`); the
-**Target dir** column is the phased layout from #2523 that we move toward
-*after* helpers and determinism are stable. Until a category is moved, new
-tests in that category stay in flat `tests/` but should still follow this
+Tests are classified by the categories below. The suite is organized into the
+area directories listed in the **Target dir** column; tests not yet matched by
+the filename taxonomy live in `tests/uncategorized/` as a staging area. New
+tests should go directly into the matching area directory and follow this
 standard.
 
 | Category | What it covers | Examples today | Target dir |
@@ -193,13 +192,17 @@ tests/
   conftest.py        # stays minimal
   README.md          # helper reference
   TESTING_STANDARD.md
-  helpers/           # plain helper functions (exists)
+  helpers/           # plain helper functions + helper self-tests
   unit/              # pure helper/module tests
   cli/               # scripts/ + CLI tests
-  js/                # node-subprocess + streaming tests
+  js/                # Python wrappers that drive Node/JS tests
+  frontend/          # Node node:test frontend tests
+  streaming/         # Node streaming/markdown tests
   security/          # owner-scope, auth, SSRF, confinement, regressions
   routes/            # TestClient integration (per-dir conftest for the client)
   services/          # service-layer tests
+  uncategorized/     # staging area for tests not yet matched by the taxonomy
+  tools/             # test tooling
   integration/       # only if a cross-cutting flow needs it, later
 ```
 

@@ -38,7 +38,7 @@ The Docker provider starts a container with:
 The host Docker daemon is trusted. A container escape via a kernel or Docker
 vulnerability is out of scope for this layer.
 
-### Verified by `tests/test_subagents_sandbox.py`
+### Verified by `tests/uncategorized/test_subagents_sandbox.py`
 
 The Docker test runs inside the container and asserts:
 

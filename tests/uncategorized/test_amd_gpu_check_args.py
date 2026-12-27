@@ -1,0 +1,23 @@
+import subprocess
+from pathlib import Path
+
+from core.platform_compat import find_bash
+
+
+SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "check-docker-amd-gpu.sh"
+
+
+def test_amd_gpu_check_rejects_unknown_extra_arg_before_diagnostics():
+    proc = subprocess.run(
+        [find_bash() or "bash", str(SCRIPT), "--bad-option"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert proc.returncode == 1
+    assert "Unknown option: --bad-option" in proc.stderr
+
+
+def test_amd_gpu_check_shell_syntax():
+    subprocess.run([find_bash() or "bash", "-n", str(SCRIPT)], check=True)

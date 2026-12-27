@@ -5,11 +5,17 @@
 
 ## Test layout
 
-- `tests/` - Python pytest suite (731 top-level Python test files at the time of writing, plus subdirectories).
+- `tests/` - pytest configuration, taxonomy, runners, and planning docs.
+- `tests/unit/` - pure unit/parsing tests.
+- `tests/security/` - auth, owner-scope, SSRF, confinement, and security regression tests.
+- `tests/routes/` - route/API integration tests.
+- `tests/services/` - service-layer tests.
+- `tests/js/` - Python wrappers that drive Node/JS tests.
+- `tests/uncategorized/` - tests not yet matched by the filename taxonomy (staging area).
 - `tests/cli/` - CLI/script tests.
-- `tests/frontend/` - Node `node:test` tests for frontend behavior.
-- `tests/streaming/` - Node tests for streaming/markdown invariants.
-- `tests/helpers/` - shared test helpers (CLI loader, DB stubs, SQLite helpers, calendar route helpers).
+- `tests/frontend/` - Node `node:test` tests for frontend behavior (plus `bombadil-spec.ts`).
+- `tests/streaming/` - Node tests for streaming/markdown invariants (plus the markdown regression script).
+- `tests/helpers/` - shared test helpers and helper self-tests.
 - `tests/tools/` - test tooling (oversized test split plan builder).
 - `tests/conftest.py` - shared configuration, in-memory default database, optional dependency stubs, taxonomy marker registration.
 - `tests/_taxonomy.py` - filename-based area/sub-area classification.
@@ -101,7 +107,7 @@ Some Python tests wrap Node checks (`*_js.py`). `node --check static/js/<file>.j
 
 Some checks require a running model, search provider, or Docker and are opt-in:
 
-- `ZEPHYRUS_LIVE_SEARCH_TESTS=1` enables live search tests (`tests/test_web_search_live.py`).
+- `ZEPHYRUS_LIVE_SEARCH_TESTS=1` enables live search tests (`tests/uncategorized/test_web_search_live.py`).
 - `venv/Scripts/python.exe -m scripts.check_search_answer` runs a live model/search acceptance check (consumes model requests).
 - `docker compose exec -T --user zephyrus zephyrus python -m scripts.check_search_runtime` checks browser MCP and embeddings in Compose.
 - `scripts/check_agent_docker.py` and `scripts/check_compose_agent.py` check agent container execution.

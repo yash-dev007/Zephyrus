@@ -248,7 +248,7 @@ POST /api/chat/{session_id}/agents/{agent_id}/message
 ## Tests
 
 ```bash
-python -m pytest -q tests/test_subagents.py
+python -m pytest -q tests/uncategorized/test_subagents.py
 node --test tests/frontend/agent-flow.test.mjs
 ```
 

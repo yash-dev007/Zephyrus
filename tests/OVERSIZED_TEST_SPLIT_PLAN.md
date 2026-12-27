@@ -1,5 +1,9 @@
 # Oversized Test File Split Plan
 
+> Historical planning document. Paths and counts below refer to the pre-move
+> flat `tests/` layout; regenerate with
+> `tests/tools/build_oversized_test_split_plan.py` after layout changes.
+
 ## Purpose
 
 This document plans future oversized test-file splits using current repo data.

@@ -111,7 +111,7 @@ GET  /api/subagents/history/{session_id}
   pending-approval queue across agents.
 - **Multi-agent batch integration:** staged artifacts are reviewed and
   approved/rejected per agent; there is no batch integrate.
-- **Browser E2E:** `tests/test_agents_browser.py` exists but skips when
+- **Browser E2E:** `tests/uncategorized/test_agents_browser.py` exists but skips when
   Chromium is unavailable. The panel is also covered by source/reducer/graph
   tests.
 

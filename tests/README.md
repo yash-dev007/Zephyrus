@@ -13,6 +13,15 @@ behavioral-vs-source-text policy, and helper/factory extraction rules - see
 [`TESTING_STANDARD.md`](./TESTING_STANDARD.md). This file is the concrete helper
 reference; that file is the standard the refactor works toward.
 
+## Test layout
+
+Tests are grouped by taxonomy area under `tests/<area>/` (`unit/`, `security/`,
+`routes/`, `services/`, `js/`, `cli/`, `uncategorized/`), with Node tests in
+`tests/frontend/` and `tests/streaming/`. See
+[`docs/development/testing.md`](../docs/development/testing.md) for the
+directory map and [`TESTING_STANDARD.md`](./TESTING_STANDARD.md) for placement
+rules.
+
 ## Running focused subsets (taxonomy markers)
 
 `tests/conftest.py` tags every test at collection time with two markers derived
@@ -79,7 +88,7 @@ replace the full suite before merge. A `slow` mark only excludes a test from the
 fast lane; the test stays runnable directly, e.g.:
 
 ```bash
-./venv/bin/python -m pytest tests/test_auth_config_lock_concurrency.py
+./venv/bin/python -m pytest tests/security/test_auth_config_lock_concurrency.py
 ./venv/bin/python -m pytest -m slow
 ```
 

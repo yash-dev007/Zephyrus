@@ -1,5 +1,9 @@
 # Test Layout Inventory
 
+> Historical planning document. Paths below refer to the pre-move flat
+> `tests/` layout; the current layout is described in
+> [`docs/development/testing.md`](../docs/development/testing.md).
+
 ## Purpose
 
 Inventory for the first low-risk split of the flat `tests/` directory
