@@ -43,6 +43,7 @@ services/data/
 # IDE / Editor
 .aider*
 .claude/
+.cursor/
 .vscode/
 .idea/
 *.swp
@@ -134,4 +135,5 @@ _scratch/
 
 # Skills
 skills/
+skills-lock.json
 
