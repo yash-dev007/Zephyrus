@@ -147,7 +147,7 @@ The Settings modal has these tabs:
 - **Search** - provider, keys, result count, SafeSearch.
 - **Integrations** - generic API integrations and Codex/Claude agent setup.
 - **Reminders** - browser or webhook delivery.
-- **Appearance** - font, density, text size, sidebar/chat visibility.
+- **Appearance** - sidebar/chat visibility and background motion.
 - **Shortcuts** - keybindings.
 - **Account** - password, 2FA, signup, contacts, vault.
 - **Admin: Tools** - built-in tool toggles and MCP servers.

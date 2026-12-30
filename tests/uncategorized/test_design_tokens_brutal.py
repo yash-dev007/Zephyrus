@@ -75,7 +75,6 @@ ROOT_VARS = dict(re.findall(r"(--[a-zA-Z0-9-]+)\s*:\s*([^;]+);", _first_root_blo
 DEFINED = set(re.findall(r"(--[a-zA-Z0-9-]+)\s*:", _NO_COMMENTS))
 # element/runtime-scoped properties written by JS or inline styles, not :root
 ELEMENT_SCOPED = {
-    "--font-family",  # written by settings.js font preference
     "--icon-rail-w", "--sidebar-w",  # synced by sidebar-layout.js
     "--composer-clearance",
     "--bg-effect-intensity", "--bg-effect-color",

@@ -20,7 +20,6 @@ export const KEYS = {
   ADMIN_LAST_TAB: 'admin-last-tab',
   DENSITY: 'zephyrus-density',
   UI_SCALE: 'zephyrus-ui-scale',
-  FONT: 'zephyrus-font',
   BG_EFFECT: 'zephyrus-bg-effect',
   WORKSPACE: 'zephyrus-workspace',
   WORKSPACE_RECENTS: 'zephyrus-workspace-recents'

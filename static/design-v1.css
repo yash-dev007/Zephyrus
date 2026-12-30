@@ -6,29 +6,12 @@
    message system. It intentionally overrides tokens and component rules rather
    than rewriting the 1.4 MB base stylesheet.
 
-   Fonts: Geist Pixel + Bubbledot are extracted from docs/design/chat-shell-v0.html.
+   Fonts: Zephyrus (body) + Bubbledot (display), declared in style.css.
    ========================================================================== */
 
-@font-face {
-  font-family: "Geist Pixel";
-  font-weight: 400;
-  font-style: normal;
-  font-display: swap;
-  src: url("/static/fonts/GeistPixel.woff2") format("woff2");
-}
-
-@font-face {
-  font-family: "Bubbledot";
-  font-weight: 400;
-  font-style: normal;
-  font-display: swap;
-  src: url("/static/fonts/Bubbledot.woff2") format("woff2");
-}
-
 :root {
-  /* Type — pixel display for brand/eyebrows, Inter for readable UI. */
-  --font-pixel: "Geist Pixel", ui-monospace, monospace;
-  --font-display: "Bubbledot", "Geist Pixel", ui-monospace, monospace;
+  /* Type — Bubbledot for brand/headings, Zephyrus for readable UI. */
+  --font-display: "Bubbledot", "Zephyrus", system-ui, sans-serif;
 
   /* Palette aliases used by the new shell. The base tokens stay intact. */
   --line: rgba(255, 255, 255, 0.14);
@@ -242,7 +225,7 @@ body {
 .topbar-pill .pill-cost {
   margin: 0;
   color: var(--dim);
-  font-family: var(--font-pixel);
+  font-family: var(--font-body);
   font-size: 9px;
   letter-spacing: 0.04em;
 }
@@ -337,7 +320,7 @@ body {
   place-items: center;
   border-radius: var(--radius-full);
   background: rgba(255, 255, 255, 0.1);
-  font-family: var(--font-pixel);
+  font-family: var(--font-body);
   font-size: 8px;
   line-height: 1;
   letter-spacing: 0.04em;
@@ -654,7 +637,7 @@ body.hamburger-right .hamburger-btn svg,
 }
 
 .sidebar .section-title {
-  font-family: var(--font-pixel);
+  font-family: var(--font-display);
   font-size: 9px;
   line-height: 1;
   letter-spacing: 0.18em;
@@ -693,7 +676,7 @@ body.hamburger-right .hamburger-btn svg,
   gap: 8px;
   margin: 15px 0 4px;
   padding: 0 9px;
-  font-family: var(--font-pixel);
+  font-family: var(--font-body);
   font-size: 9px;
   line-height: 1;
   letter-spacing: 0.16em;
@@ -982,7 +965,7 @@ body.hamburger-right .hamburger-btn svg,
   border: 1px solid var(--line-strong);
   border-radius: 50%;
   background: rgba(255, 255, 255, 0.06);
-  font-family: var(--font-pixel);
+  font-family: var(--font-body);
   font-size: 10px;
   line-height: 1;
   color: var(--text);
@@ -1022,7 +1005,7 @@ body.hamburger-right .hamburger-btn svg,
   align-items: center;
   gap: 14px;
   margin: 0 0 32px;
-  font-family: var(--font-pixel);
+  font-family: var(--font-body);
   font-size: 8.5px;
   line-height: 1;
   letter-spacing: 0.18em;
@@ -1120,7 +1103,7 @@ body.hamburger-right .hamburger-btn svg,
   margin-bottom: 8px;
   overflow: visible;
   white-space: normal;
-  font-family: var(--font-pixel);
+  font-family: var(--font-body);
   font-size: 9px;
   line-height: 1;
   letter-spacing: 0.16em;
@@ -1153,7 +1136,7 @@ body.hamburger-right .hamburger-btn svg,
   padding: 2px 4px;
   border: 1px solid var(--line);
   border-radius: var(--radius-xs);
-  font-family: var(--font-pixel);
+  font-family: var(--font-body);
   font-size: 8px;
   line-height: 1;
   letter-spacing: 0.12em;
@@ -1323,7 +1306,7 @@ body.hamburger-right .hamburger-btn svg,
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--faint);
-  font-family: ui-monospace, "Cascadia Code", Menlo, monospace;
+  font-family: var(--font-body);
   font-size: 11px;
 }
 
@@ -1331,7 +1314,7 @@ body.hamburger-right .hamburger-btn svg,
   flex: none;
   margin-left: auto;
   color: var(--faint);
-  font-family: var(--font-pixel);
+  font-family: var(--font-body);
   font-size: 8px;
   line-height: 1;
   letter-spacing: 0.12em;
@@ -1365,7 +1348,7 @@ body.hamburger-right .hamburger-btn svg,
   justify-content: center;
   gap: 11px;
   margin: 8px 0 10px;
-  font-family: var(--font-pixel);
+  font-family: var(--font-body);
   font-size: 8.5px;
   line-height: 1;
   letter-spacing: 0.24em;
@@ -1648,7 +1631,7 @@ body.hamburger-right .hamburger-btn svg,
 
 #welcome-screen .welcome-tagline,
 .workspace-ready #welcome-screen .welcome-tagline {
-  font-family: var(--font-pixel);
+  font-family: var(--font-body);
   font-size: 8.5px;
   line-height: 1;
   letter-spacing: 0.24em;
@@ -1657,7 +1640,7 @@ body.hamburger-right .hamburger-btn svg,
 }
 
 #welcome-screen .workbench-intro h2 {
-  font-family: var(--font-ui);
+  font-family: var(--font-display);
   font-size: 30px;
   font-weight: 600;
   line-height: 1.2;
@@ -1985,7 +1968,7 @@ body.hamburger-right .hamburger-btn svg,
 }
 .sidebar .section-title,
 .sidebar .section-title-label {
-  font-family: var(--font-ui);
+  font-family: var(--font-display);
   font-size: 10px;
   letter-spacing: 0.12em;
   color: var(--fg-subtle);
@@ -2103,16 +2086,16 @@ body.hamburger-right .hamburger-btn svg,
 .msg.msg-ai .body p { margin: 0 0 14px; }
 .msg.msg-ai .body p:has(> strong:only-child) {
   margin: 22px 0 8px;
-  color: var(--fg-strong);
+  color: var(--fg);
   font-size: 15.5px;
-  font-weight: 600;
+  font-weight: 500;
 }
 .msg.msg-ai .body h1,
 .msg.msg-ai .body h2,
 .msg.msg-ai .body h3,
 .msg.msg-ai .body h4 {
-  color: var(--fg-strong);
-  font-weight: 600;
+  color: var(--fg);
+  font-weight: 400;
   line-height: 1.35;
   margin: 24px 0 10px;
 }
@@ -2120,7 +2103,7 @@ body.hamburger-right .hamburger-btn svg,
 .msg.msg-ai .body h2 { font-size: 17px; }
 .msg.msg-ai .body h3 { font-size: 15.5px; }
 .msg.msg-ai .body h4 { font-size: 15px; }
-.msg.msg-ai .body strong { color: var(--fg-strong); font-weight: 600; }
+.msg.msg-ai .body strong { color: var(--fg); font-weight: 500; }
 .msg.msg-ai .body a { color: var(--fg-strong); text-decoration: underline; text-underline-offset: 2px; }
 .msg.msg-ai .body ul,
 .msg.msg-ai .body ol { margin: 12px 0 16px; padding-left: 22px; }

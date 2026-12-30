@@ -86,12 +86,14 @@ Referenced from `cdn.jsdelivr.net` / `cdnjs.cloudflare.com` at runtime — not v
 
 Bundled in `static/fonts/`:
 
-| Font | License | Author |
-|---|---|---|
-| [Fira Code](https://github.com/tonsky/FiraCode) | SIL Open Font License 1.1 | Nikita Prokopov & contributors |
-| [Inter](https://github.com/rsms/inter) | SIL Open Font License 1.1 | Rasmus Andersson |
-| [GohuFont](https://font.gohu.org/) (`fonts/custom/GohuFont.ttf`) | WTFPL | Hugo Chargois |
-| [OpenDyslexic](https://opendyslexic.org/) (`fonts/OpenDyslexic-{Regular,Bold}.woff2`) | SIL Open Font License 1.1 ([`licenses/OpenDyslexic-OFL.txt`](licenses/OpenDyslexic-OFL.txt)) | Abbie Gonzalez |
+| Font | File | Role | Author / Copyright | License |
+|---|---|---|---|---|
+| Zephyrus ("Season Mix") | `fonts/ZephyrusRegular.woff2` | Body text | Displaay Type Foundry s.r.o. (Martin Vácha) — © 2024 Displaay. All rights reserved. | Not bundled in this repository — see the copyright notice in the font file. |
+| Bubbledot ("BubbledotICG FinePos") | `fonts/Bubbledot.woff2` | Headings and display text | Image Club Graphics, Inc. — © 1995 Image Club Graphics, Inc. | Not bundled in this repository — see the copyright notice in the font file. |
+
+The copyright and author details above are read from each font's embedded
+name table. License texts for these two faces are not included in `licenses/`;
+add them here before redistributing the bundled fonts.
 
 ## Python dependencies
 
@@ -122,7 +124,7 @@ Core (`requirements.txt`) and optional (`requirements-optional.txt`):
 | qrcode\[pil] | BSD-3-Clause |
 | croniter | MIT |
 | pytest / pytest-asyncio | MIT / Apache-2.0 |
-| duckduckgo-search (optional) | MIT |
+| ddgs | MIT |
 | markitdown (optional — Office/EPUB text extraction) | MIT |
 | **PyMuPDF** *(optional — form-filling only)* | **AGPL-3.0** — see note below |
 

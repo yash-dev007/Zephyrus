@@ -32,7 +32,7 @@ Zephyrus/
 ├── docker-compose.yml         # Default stack
 ├── docker-compose.gpu-*.yml   # Standalone GPU stacks for stack UIs
 ├── requirements.txt           # Core Python dependencies
-├── requirements-optional.txt  # Optional extras (ddgs, PyMuPDF, markitdown)
+├── requirements-optional.txt  # Optional extras (PyMuPDF, markitdown)
 ├── pyproject.toml             # pytest config and taxonomy markers
 ├── package.json               # Node dev dependency (bombadil)
 └── .env.example               # Environment variable reference

@@ -3,7 +3,7 @@
 
 import uiModule from './ui.js';
 import searchModule from './search.js';
-import Storage, { KEYS } from './storage.js';
+import { KEYS } from './storage.js';
 import * as bgEffect from './bgEffect.js';
 import { makeWindowDraggable } from './windowDrag.js';
 import { clearDockSide } from './modalSnap.js';
@@ -1525,234 +1525,23 @@ function syncPrivacyCheckboxes() {
 }
 
 /* ═══════════════════════════════════════════
-   APPEARANCE TAB — TEXT & LAYOUT CARD
+   APPEARANCE TAB — BACKGROUND
    ═══════════════════════════════════════════ */
 
-const _APPEARANCE_PREFS_KEY = 'appearance';
-const _APPEARANCE_FONT_MAP = {
-  mono: "'Fira Code', monospace",
-  sans: "system-ui, -apple-system, 'Segoe UI', sans-serif",
-  serif: "Georgia, 'Times New Roman', serif",
-  opendyslexic: "'OpenDyslexic', sans-serif",
-};
-const _APPEARANCE_DEFAULTS = { font: 'mono', density: 'compact', uiScale: '100' };
-// Density and text size are fixed (compact / Default) — the Appearance
-// options were removed, so these are constants, not user choices.
-const _APPEARANCE_DENSITY = 'compact';
-const _APPEARANCE_UI_SCALE = '100';
-
-// Discovered custom font families: { "Family Name": [ {file, url, format} ] }
-let _appearanceCustomFonts = {};
-const _appearanceInjectedFonts = new Set();
-let _appearanceState = Object.assign({}, _APPEARANCE_DEFAULTS);
-let _appearanceInitStarted = false;
-
-function _injectCustomFontFace(family, variants) {
-  if (_appearanceInjectedFonts.has(family)) return;
-  const style = document.createElement('style');
-  style.dataset.customFont = family;
-  const fmtMap = { woff2: 'woff2', woff: 'woff', ttf: 'truetype', otf: 'opentype' };
-  for (const v of variants) {
-    style.textContent += `@font-face { font-family: '${family}'; src: url('${v.url}') format('${fmtMap[v.format] || v.format}'); font-display: swap; }\n`;
-  }
-  document.head.appendChild(style);
-  _appearanceInjectedFonts.add(family);
-}
-
-function _applyAppearanceFontDensity(font) {
-  const f = font || _APPEARANCE_DEFAULTS.font;
-  let family = _APPEARANCE_FONT_MAP[f];
-  if (!family && _appearanceCustomFonts[f]) {
-    _injectCustomFontFace(f, _appearanceCustomFonts[f]);
-    family = "'" + f + "', sans-serif";
-  }
-  if (!family) family = _APPEARANCE_FONT_MAP[_APPEARANCE_DEFAULTS.font];
-  document.documentElement.style.setProperty('--font-family', family);
-  // Density is fixed to compact — always on, stale spacious never applied.
-  document.documentElement.classList.remove('density-spacious');
-  document.documentElement.classList.add('density-compact');
-}
-
-function _applyAppearanceUiScale() {
-  // Text size is fixed to Default (100) — strip any zoom class stored by an
-  // older build and never add one.
-  document.documentElement.classList.remove('ui-scale-110', 'ui-scale-125', 'ui-scale-140');
-}
-
-function _applyAppearance() {
-  _applyAppearanceFontDensity(_appearanceState.font);
-  _applyAppearanceUiScale();
-}
-
-// One-time. Font used to live inside the single `zephyrus-theme` blob,
-// which is gone with the theme system. Copy whatever the user had picked
-// into the new per-setting key before dropping the blob, so nobody silently
-// loses their choice on upgrade. (Density is fixed to compact now, so the
-// legacy density value is intentionally discarded, not migrated.)
-function _migrateLegacyThemePrefs() {
-  try {
-    const raw = localStorage.getItem('zephyrus-theme');
-    if (raw) {
-      let legacy = null;
-      try { legacy = JSON.parse(raw); } catch (e) { legacy = null; }
-      if (legacy && typeof legacy === 'object') {
-        if (legacy.font && localStorage.getItem(KEYS.FONT) === null) {
-          localStorage.setItem(KEYS.FONT, legacy.font);
-        }
-      }
-    }
-  } catch (e) {
-    console.warn('Legacy theme prefs migration failed:', e);
-  }
-  try { localStorage.removeItem('zephyrus-theme'); } catch (e) {}
-}
-
-function _readLocalAppearancePrefs() {
-  // Density / text size are fixed: apply the fixed outcome (compact / 100)
-  // in-memory only. Stored density/scale values (comfortable/spacious/125
-  // from older builds) are never overwritten here, so a future large-text
-  // path can still reuse them.
-  return {
-    font: Storage.get(KEYS.FONT, _APPEARANCE_DEFAULTS.font),
-    density: _APPEARANCE_DENSITY,
-    uiScale: _APPEARANCE_UI_SCALE,
-  };
-}
-
-async function _loadAppearancePrefsFromServer() {
-  try {
-    const res = await fetch('/api/prefs/' + _APPEARANCE_PREFS_KEY, { credentials: 'same-origin' });
-    const data = await res.json();
-    const value = data && data.value;
-    return (value && typeof value === 'object' && !Array.isArray(value)) ? value : null;
-  } catch (e) {
-    return null;
-  }
-}
-
-function _persistAppearance() {
-  // Density / text size are fixed: persist the font only. Stored
-  // density/scale values (local keys and the server blob) are never
-  // overwritten here, so spacious/125 choices survive a font change.
-  Storage.set(KEYS.FONT, _appearanceState.font);
-  try {
-    fetch('/api/prefs/' + _APPEARANCE_PREFS_KEY, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'same-origin',
-      body: JSON.stringify({ value: {
-        font: _appearanceState.font,
-      } }),
-    }).catch(e => console.warn('Appearance prefs sync failed:', e));
-  } catch (e) {
-    console.warn('Appearance prefs sync error:', e);
-  }
-}
-
-function _syncAppearanceSelects() {
-  const fontSelect = el('appearance-font-select');
-  if (fontSelect) fontSelect.value = _appearanceState.font;
-}
-
-function _populateCustomFontOptions(fontSelect) {
-  try {
-    return fetch('/api/fonts/custom', { credentials: 'same-origin' })
-      .then(r => r.json())
-      .then(data => {
-        _appearanceCustomFonts = (data && data.fonts) || {};
-        if (!fontSelect) return;
-        fontSelect.querySelectorAll('option[data-custom-font]').forEach(o => o.remove());
-        for (const fam of Object.keys(_appearanceCustomFonts)) {
-          const opt = document.createElement('option');
-          opt.value = fam;
-          opt.textContent = fam;
-          opt.dataset.customFont = '1';
-          fontSelect.appendChild(opt);
-        }
-      });
-  } catch (e) {
-    console.warn('Custom fonts fetch failed:', e);
-    return Promise.resolve();
-  }
-}
-
-async function initTextLayout() {
-  const fontSelect = el('appearance-font-select');
-
-  // The state half has to run at load, not just when the Settings modal
-  // opens: the pre-paint head script in index.html reads only localStorage, so
-  // without this the legacy migration never fires, a second browser never
-  // picks up the server value, and a custom font never applies on first paint.
-  if (!_appearanceInitStarted) {
-    _appearanceInitStarted = true;
-    _migrateLegacyThemePrefs();
-
-    // Custom fonts first: a saved font name that isn't one of the built-ins is
-    // only resolvable once the discovery list is in hand.
-    await _populateCustomFontOptions();
-
-    const local = _readLocalAppearancePrefs();
-    const server = await _loadAppearancePrefsFromServer();
-    const merged = Object.assign({}, local, server || {});
-    // Only a stored font value naming no known family is repaired; a
-    // missing font just falls back to the default with no write-back.
-    const needsFontMigrate = merged.font != null && !_APPEARANCE_FONT_MAP[merged.font] && !_appearanceCustomFonts[merged.font];
-    if (!_APPEARANCE_FONT_MAP[merged.font] && !_appearanceCustomFonts[merged.font]) {
-      merged.font = _APPEARANCE_DEFAULTS.font;
-    }
-    // Density / text size are fixed (compact / Default) — applied in-memory
-    // only. A server blob from an older build may still carry other values;
-    // those stored values are intentionally left untouched (never normalized
-    // locally or on the server) so spacious/125 choices survive for a future
-    // large-text path.
-    _appearanceState = { font: merged.font, density: _APPEARANCE_DENSITY, uiScale: _APPEARANCE_UI_SCALE };
-
-    _applyAppearance();
-    // Persist only when the font itself needed repair — density/scale drift
-    // alone never triggers a server write-back.
-    if (needsFontMigrate) _persistAppearance();
-  }
-
-  // The wiring half needs the select, so it waits for the modal markup. It
-  // runs once per initTextLayout call and the boot call plus initAll() both
-  // reach here, so the binding is marked to avoid a double persist.
-  if (!fontSelect) return;
-  _syncAppearanceSelects();
-
-  if (fontSelect.dataset.bound !== '1') {
-    fontSelect.dataset.bound = '1';
-    fontSelect.addEventListener('change', () => {
-      _appearanceState.font = fontSelect.value;
-      _applyAppearance();
-      _persistAppearance();
-    });
-  }
-
+function initTextLayout() {
   const bgToggle = el('appearance-bg-effect-toggle');
-  if (bgToggle && bgToggle.dataset.bound !== '1') {
-    bgToggle.dataset.bound = '1';
-    let on = true;
-    try { on = localStorage.getItem(KEYS.BG_EFFECT) !== '0'; } catch (e) { on = true; }
-    bgToggle.checked = on;
-    bgToggle.addEventListener('change', () => {
-      try { localStorage.setItem(KEYS.BG_EFFECT, bgToggle.checked ? '1' : '0'); } catch (e) {}
-      if (bgToggle.checked) bgEffect.startBackgroundEffect();
-      else bgEffect.stopBackgroundEffect();
-    });
-  }
-
-  // Custom fonts may have finished discovering after the boot call above, so
-  // re-run the apply in case the saved family is one of them.
-  if (fontSelect && !fontSelect.querySelector('option[data-custom-font]') && Object.keys(_appearanceCustomFonts).length) {
-    _populateCustomFontOptions(fontSelect);
-    _applyAppearance();
-    _syncAppearanceSelects();
-  }
+  if (!bgToggle || bgToggle.dataset.bound === '1') return;
+  bgToggle.dataset.bound = '1';
+  let on = true;
+  try { on = localStorage.getItem(KEYS.BG_EFFECT) !== '0'; } catch (e) { on = true; }
+  bgToggle.checked = on;
+  bgToggle.addEventListener('change', () => {
+    try { localStorage.setItem(KEYS.BG_EFFECT, bgToggle.checked ? '1' : '0'); } catch (e) {}
+    if (bgToggle.checked) bgEffect.startBackgroundEffect();
+    else bgEffect.stopBackgroundEffect();
+  });
 }
 
-// Load state at page load, not only when Settings is opened: the pre-paint
-// head script reads localStorage directly, so migration, cross-device sync and
-// custom fonts all have to be applied before the user visits the panel.
 (function () {
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', () => { initTextLayout(); }, { once: true });
@@ -2184,7 +1973,7 @@ function initAccount() {
                 <div style="font-size:11px;opacity:0.5;text-align:center;margin-bottom:8px;">
                   Scan with your authenticator app, or enter manually:
                 </div>
-                <div style="font-family:monospace;font-size:12px;text-align:center;padding:6px;background:var(--bg);border:1px solid var(--border);border-radius:4px;margin-bottom:12px;word-break:break-all;user-select:all;cursor:text;">${esc(setup.secret)}</div>
+                <div style="font-family:var(--font-body);font-size:12px;text-align:center;padding:6px;background:var(--bg);border:1px solid var(--border);border-radius:4px;margin-bottom:12px;word-break:break-all;user-select:all;cursor:text;">${esc(setup.secret)}</div>
                 <input id="tfa-verify-code" type="text" placeholder="Enter 6-digit code to verify" autocomplete="one-time-code" inputmode="numeric" maxlength="8" style="width:100%;padding:8px;background:var(--bg);border:1px solid var(--border);border-radius:4px;color:var(--fg);font-family:inherit;font-size:13px;box-sizing:border-box;text-align:center;letter-spacing:3px;margin-bottom:6px;">
                 <div class="settings-row" style="justify-content:flex-end;">
                   <span id="tfa-msg" style="font-size:11px;margin-right:auto;"></span>
@@ -2210,7 +1999,7 @@ function initAccount() {
                   tfaContent.innerHTML = `
                     <div style="color:var(--color-save-green, #4caf50);font-size:13px;font-weight:600;margin-bottom:8px;">&#x2713; 2FA Enabled!</div>
                     <div style="font-size:12px;opacity:0.7;margin-bottom:8px;">Save these backup codes somewhere safe. Each can be used once if you lose your authenticator:</div>
-                    <div style="font-family:monospace;font-size:12px;padding:8px;background:var(--bg);border:1px solid var(--border);border-radius:4px;columns:2;column-gap:16px;margin-bottom:8px;">${codes.map(c => '<div style="margin-bottom:2px;">' + c + '</div>').join('')}</div>
+                    <div style="font-family:var(--font-body);font-size:12px;padding:8px;background:var(--bg);border:1px solid var(--border);border-radius:4px;columns:2;column-gap:16px;margin-bottom:8px;">${codes.map(c => '<div style="margin-bottom:2px;">' + c + '</div>').join('')}</div>
                     <button class="admin-btn-add" id="tfa-done-btn">Done</button>`;
                   el('tfa-done-btn').addEventListener('click', () => render2FA());
                 } catch (e) { vmsg.textContent = e.message; vmsg.style.color = 'var(--red)'; }
@@ -3122,7 +2911,7 @@ async function initUnifiedIntegrations() {
       .join('');
     // Letter-in-brand-color logo for each API preset; outline plug icon for
     // "Custom (no preset)".
-    const _apiLetter = (letter, bg) => `<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" style="flex-shrink:0"><circle cx="12" cy="12" r="11" fill="${bg}"/><text x="12" y="16.5" font-size="13" font-weight="700" text-anchor="middle" fill="#fff" font-family="system-ui,sans-serif">${letter}</text></svg>`;
+    const _apiLetter = (letter, bg) => `<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" style="flex-shrink:0"><circle cx="12" cy="12" r="11" fill="${bg}"/><text x="12" y="16.5" font-size="13" font-weight="700" text-anchor="middle" fill="#fff" font-family="Zephyrus,sans-serif">${letter}</text></svg>`;
     const _apiCustomIco = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex-shrink:0;opacity:0.7"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>';
     const API_PRESET_LOGO = {
       miniflux:        _apiLetter('M', '#214c87'),

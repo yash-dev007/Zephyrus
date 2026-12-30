@@ -643,11 +643,13 @@ def _oauth_authorize_page(
 <html><head>
 <meta charset="UTF-8"><title>Authorize — Zephyrus</title>
 <style>
-  body {{ font-family: 'Fira Code', monospace; background: #0f0f0f; color: #e0e0e0;
+  @font-face {{ font-family: 'Zephyrus'; font-display: swap; src: url('/static/fonts/ZephyrusRegular.woff2') format('woff2'); }}
+  @font-face {{ font-family: 'Bubbledot'; font-display: swap; src: url('/static/fonts/Bubbledot.woff2') format('woff2'); }}
+  body {{ font-family: 'Zephyrus', system-ui, sans-serif; background: #0f0f0f; color: #e0e0e0;
     display: flex; justify-content: center; align-items: center; min-height: 100vh; }}
   .card {{ background: #1a1a1a; border: 1px solid #333; border-radius: 12px;
     padding: 2rem; max-width: 480px; text-align: center; }}
-  h2 {{ color: #e06c75; margin-bottom: 0.5rem; font-size: 1.1rem; }}
+  h2 {{ color: #e06c75; margin-bottom: 0.5rem; font-size: 1.1rem; font-family: 'Bubbledot', 'Zephyrus', sans-serif; font-weight: 400; font-synthesis-weight: none; }}
   p {{ color: #aaa; font-size: 0.82rem; line-height: 1.6; margin: 0.8rem 0; }}
   .step {{ text-align: left; color: #ccc; font-size: 0.82rem; line-height: 1.7; margin: 1rem 0; }}
   .step b {{ color: #e06c75; }}
@@ -660,13 +662,13 @@ def _oauth_authorize_page(
   input[type=text] {{
     width: 100%; padding: 0.5rem; margin: 0.5rem 0;
     background: #0f0f0f; border: 1px solid #333; border-radius: 6px;
-    color: #e0e0e0; font-family: 'Fira Code', monospace; font-size: 0.8rem;
+    color: #e0e0e0; font-family: 'Zephyrus', system-ui, sans-serif; font-size: 0.8rem;
   }}
   input:focus {{ outline: none; border-color: #e06c75; }}
   button {{
     padding: 0.5rem 1.5rem; border: none; border-radius: 6px;
     background: #e06c75; color: #fff; font-weight: 600; cursor: pointer;
-    font-family: 'Fira Code', monospace; font-size: 0.85rem; margin-top: 0.3rem;
+    font-family: 'Zephyrus', system-ui, sans-serif; font-size: 0.85rem; margin-top: 0.3rem;
   }}
   button:hover {{ background: #c55; }}
   .divider {{ border-top: 1px solid #333; margin: 1.2rem 0; }}
@@ -699,12 +701,14 @@ def _oauth_result_page(title: str, message: str, success: bool = False) -> str:
 <html><head>
 <meta charset="UTF-8"><title>{safe_title}</title>
 <style>
-  body {{ font-family: 'Fira Code', monospace; background: #0f0f0f; color: #e0e0e0;
+  @font-face {{ font-family: 'Zephyrus'; font-display: swap; src: url('/static/fonts/ZephyrusRegular.woff2') format('woff2'); }}
+  @font-face {{ font-family: 'Bubbledot'; font-display: swap; src: url('/static/fonts/Bubbledot.woff2') format('woff2'); }}
+  body {{ font-family: 'Zephyrus', system-ui, sans-serif; background: #0f0f0f; color: #e0e0e0;
     display: flex; justify-content: center; align-items: center; min-height: 100vh; }}
   .card {{ background: #1a1a1a; border: 1px solid #333; border-radius: 12px;
     padding: 2rem; max-width: 420px; text-align: center; }}
   .icon {{ font-size: 3rem; color: {color}; margin-bottom: 1rem; }}
-  h2 {{ color: {color}; margin-bottom: 0.5rem; font-size: 1.1rem; }}
+  h2 {{ color: {color}; margin-bottom: 0.5rem; font-size: 1.1rem; font-family: 'Bubbledot', 'Zephyrus', sans-serif; font-weight: 400; font-synthesis-weight: none; }}
   p {{ color: #aaa; font-size: 0.85rem; line-height: 1.5; }}
 </style></head>
 <body><div class="card">

@@ -11,7 +11,7 @@ Zephyrus supports these search providers (implemented in `services/search/provid
 | --- | --- |
 | SearXNG | Instance URL (`SEARXNG_INSTANCE` or Settings). |
 | Brave Search | API key (`brave_api_key` or `DATA_BRAVE_API_KEY`). |
-| DuckDuckGo | Optional `ddgs` package for the library path; HTML fallback. |
+| DuckDuckGo | No key; uses `ddgs` (with HTML fallback when the package is missing). |
 | Google Programmable Search | API key + search engine ID (`google_pse_key`, `google_pse_cx`). |
 | Tavily | API key (`tavily_api_key`). |
 | Serper | API key (`serper_api_key`). |

@@ -411,7 +411,6 @@ The live OpenAPI schema at `/openapi.json` and Swagger UI at `/docs` are authori
 | POST | `/api/vault/lock` | Vault lock. |
 | POST | `/api/vault/logout` | Vault logout. |
 | GET | `/api/emoji/{code}.svg` | Emoji SVG. |
-| GET | `/api/fonts/custom` | Custom fonts. |
 | GET | `/api/assistant/session` | Assistant session. |
 | GET/PATCH | `/api/assistant/settings` | Assistant settings. |
 | POST | `/api/assistant/run/{task_id}` | Run assistant check-in. |

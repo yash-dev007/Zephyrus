@@ -6675,7 +6675,8 @@ import { bindMenuDismiss, dismissOrRemove } from './escMenuStack.js';
     if (lang === 'markdown' && markdownModule?.mdToHtml) {
       body = markdownModule.mdToHtml(text, { shortcodes: false }); // export: keep :shortcodes: literal
     } else {
-      body = '<pre style="white-space:pre-wrap;font-size:12px;font-family:monospace;">' +
+      // Standalone export has no @font-face, so reference a generic family.
+      body = '<pre style="white-space:pre-wrap;font-size:12px;font-family:sans-serif;">' +
         text.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;') + '</pre>';
     }
     const title = docs.get(activeDocId)?.title || 'document';
@@ -6706,7 +6707,7 @@ import { bindMenuDismiss, dismissOrRemove } from './escMenuStack.js';
     if (lang === 'markdown' && markdownModule?.mdToHtml) {
       html = markdownModule.mdToHtml(text, { shortcodes: false }); // export: keep :shortcodes: literal
     } else {
-      html = '<pre style="white-space:pre-wrap;font-size:11px;font-family:monospace;color:#000;background:#fff;">' +
+      html = '<pre style="white-space:pre-wrap;font-size:11px;font-family:sans-serif;color:#000;background:#fff;">' +
         text.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;') + '</pre>';
     }
     const container = document.createElement('div');

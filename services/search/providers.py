@@ -1,5 +1,6 @@
 """Search provider implementations: SearXNG, Brave, DuckDuckGo, Google PSE, Tavily, Serper."""
 
+import base64
 import json
 import logging
 import os
@@ -224,6 +225,8 @@ def _safesearch_for(provider: str) -> Optional[str]:
         return {"strict": "on", "moderate": "moderate", "off": "off"}[level]
     if provider == "duckduckgo_html":
         return {"strict": "1", "moderate": "-1", "off": "-2"}[level]
+    if provider == "bing":
+        return {"strict": "strict", "moderate": "moderate", "off": "off"}[level]
     if provider == "google_pse":
         return None if level == "off" else "active"
     if provider == "serper":
@@ -586,8 +589,133 @@ class VerificationRequired(RateLimitError):
     """Provider requires human verification. An immediate retry cannot help."""
 
 
+def _normalize_ddgs_results(raw, count: int) -> List[dict]:
+    """Keep only usable absolute links from ddgs results.
+
+    ddgs 9.x aggregates several engines. Its ``auto`` backend can return
+    relative redirect URLs (e.g. ``/go/v1/...`` from Brave) or Bing ad
+    redirects; both are useless to callers and fail ``_usable_rows``.
+    """
+    results = []
+    for item in raw or []:
+        if not isinstance(item, dict):
+            continue
+        url = (item.get("href") or item.get("url") or "").strip()
+        if not url.startswith(("http://", "https://")):
+            continue
+        if "bing.com/aclick" in url or url.startswith("https://duckduckgo.com/y.js"):
+            continue
+        results.append({
+            "title": item.get("title", ""),
+            "url": url,
+            "snippet": item.get("body", "") or item.get("snippet", ""),
+            "age": item.get("date") or item.get("age") or "",
+        })
+        if len(results) >= count:
+            break
+    return results
+
+
+def _decode_bing_result_url(raw: str) -> str:
+    """Unwrap Bing's /ck/a?u=a1<base64> redirect links."""
+    if not raw:
+        return ""
+    if "bing.com/ck/a" not in raw:
+        return raw
+    try:
+        qs = parse_qs(urlparse(raw).query)
+        u = (qs.get("u") or [""])[0]
+        if u.startswith("a1"):
+            encoded = u[2:]
+            encoded += "=" * (-len(encoded) % 4)
+            return base64.urlsafe_b64decode(encoded).decode("utf-8", "ignore")
+    except Exception:
+        pass
+    return ""
+
+
+def _bing_html_fallback(query: str, count: int, timelimit: Optional[str], deadline) -> List[dict]:
+    """No-key fallback that avoids DuckDuckGo's bot challenge.
+
+    Uses the regular Bing web page with an explicit US market. Results are
+    served server-side and do not require the ddgs package.
+    """
+    try:
+        params = {
+            "q": query,
+            "mkt": "en-US",
+            "setlang": "en-US",
+            "cc": "US",
+            "adlt": _safesearch_for("bing"),
+        }
+        freshness = {"d": 'ex1:"ez1"', "w": 'ex1:"ez2"', "m": 'ex1:"ez3"'}.get(timelimit)
+        if timelimit == "y":
+            today = int(time.time() // 86400)
+            freshness = f'ex1:"ez5_{today - 365}_{today}"'
+        if freshness:
+            params["filters"] = freshness
+        response = httpx.get(
+            "https://www.bing.com/search",
+            params=params,
+            headers={
+                "User-Agent": WEB_FETCH_USER_AGENT,
+                "Accept-Language": "en-US,en;q=0.9",
+            },
+            timeout=_remaining_timeout(deadline, REQUEST_TIMEOUT),
+            follow_redirects=True,
+        )
+        if getattr(response, "status_code", None) == 429:
+            raise RateLimitError("Bing rate limit hit")
+        response.raise_for_status()
+        soup = BeautifulSoup(response.text, "html.parser")
+        parsed = []
+        for result in soup.select("li.b_algo"):
+            link = result.select_one("h2 a")
+            if not link:
+                continue
+            url = _decode_bing_result_url(link.get("href", ""))
+            if not url.startswith(("http://", "https://")):
+                continue
+            if "bing.com/aclick" in url:
+                continue
+            snippet_el = result.select_one(".b_caption p") or result.select_one("p")
+            parsed.append({
+                "title": link.get_text(" ", strip=True),
+                "url": url,
+                "snippet": snippet_el.get_text(" ", strip=True) if snippet_el else "",
+                "age": "",
+            })
+            if len(parsed) >= count:
+                break
+        logger.info(f"Bing HTML fallback returned {len(parsed)} results")
+        return parsed
+    except RateLimitError:
+        raise
+    except Exception as e:
+        logger.warning("Bing HTML fallback failed (%s)", type(e).__name__)
+        return []
+
+
+def _ddgs_backend_order() -> tuple[str, ...]:
+    """ddgs backends to try, honoring the configured SafeSearch level.
+
+    ddgs 9.x's Yahoo and DuckDuckGo engines ignore the ``safesearch``
+    argument. When SafeSearch is not off, query only engines that apply it
+    (Startpage is the enabled one in ddgs 9.x); the Bing HTML fallback also
+    applies SafeSearch. With SafeSearch off, Yahoo is tried first because it
+    avoids DuckDuckGo's bot challenge.
+    """
+    if _get_safesearch_level() == "off":
+        return ("yahoo", "auto")
+    return ("startpage",)
+
+
 def duckduckgo_search(query: str, count: Optional[int] = None, time_filter: Optional[str] = None, timeout: Optional[float] = None) -> List[dict]:
-    """Search using the optional ddgs library. No API key needed."""
+    """Search using the ddgs metasearch library (no API key needed).
+
+    Falls back to DuckDuckGo's HTML endpoint and then Bing's HTML endpoint
+    when the library path fails or is unavailable.
+    """
     count = count if count is not None else _get_result_count()
     if _provider_is_down("duckduckgo"):
         logger.debug("Skipping DuckDuckGo search: provider breaker tripped")
@@ -641,39 +769,85 @@ def duckduckgo_search(query: str, count: Optional[int] = None, time_filter: Opti
                 return ProviderFailure.http(e.response.status_code)
             return ProviderFailure("network failure", retryable=True)
 
+    def _html_or_bing_fallback() -> List[dict]:
+        ddg_error = None
+        ddg_failure = None
+        try:
+            rows = _html_fallback()
+            if rows:
+                return rows
+            if isinstance(rows, ProviderFailure):
+                ddg_failure = rows
+        except RateLimitError as e:
+            # Includes VerificationRequired; try Bing before giving up so a
+            # DuckDuckGo challenge/429 does not lose the provider attempt.
+            ddg_error = e
+        bing_rows = _bing_html_fallback(query, count, timelimit, deadline)
+        if bing_rows:
+            _record_provider_success("duckduckgo")
+            return bing_rows
+        if ddg_error is not None:
+            raise ddg_error
+        if ddg_failure is not None:
+            return ddg_failure
+        return []
+
     try:
         from ddgs import DDGS
     except ImportError:
         logger.warning("Optional ddgs package unavailable; using HTML fallback")
-        return _html_fallback()
+        return _html_or_bing_fallback()
 
-    try:
-        ddgs = DDGS(timeout=_remaining_timeout(deadline, 10)) if deadline is not None else DDGS()
-        raw = ddgs.text(
-            query,
-            max_results=count,
-            timelimit=timelimit,
-            safesearch=_safesearch_for("duckduckgo_lib"),
-        )
-        results = []
-        for item in raw:
-            url = item.get("href", "")
-            if not url:
-                continue
-            results.append({
-                "title": item.get("title", ""),
-                "url": url,
-                "snippet": item.get("body", ""),
-                "age": item.get("date") or item.get("age") or "",
-            })
-        logger.info(f"DuckDuckGo search returned {len(results)} results")
-        if results:
-            _record_provider_success("duckduckgo")
-            return results
-    except Exception as e:
+    last_exc = None
+    supports_backend = True
+    for backend in _ddgs_backend_order():
+        if deadline is not None and time.monotonic() >= deadline:
+            break
+        try:
+            ddgs = (
+                DDGS(timeout=_remaining_timeout(deadline, 10))
+                if deadline is not None else DDGS()
+            )
+            kwargs = {
+                "max_results": count,
+                "timelimit": timelimit,
+                "safesearch": _safesearch_for("duckduckgo_lib"),
+            }
+            if supports_backend:
+                try:
+                    raw = ddgs.text(query, backend=backend, **kwargs)
+                except TypeError:
+                    # Older ddgs releases do not accept the backend keyword.
+                    # Run the default backend once and stop trying alternates.
+                    supports_backend = False
+                    raw = ddgs.text(query, **kwargs)
+            else:
+                raw = ddgs.text(query, **kwargs)
+            results = _normalize_ddgs_results(raw, count)
+            logger.info(f"DuckDuckGo search via ddgs/{backend} returned {len(results)} results")
+            if results:
+                _record_provider_success("duckduckgo")
+                return results
+        except Exception as e:
+            last_exc = e
+            logger.warning("DuckDuckGo search via ddgs/%s failed (%s)", backend, type(e).__name__)
+        if not supports_backend:
+            break
+        if deadline is not None and time.monotonic() >= deadline:
+            break
+
+    # Do not fall through to DuckDuckGo's HTML endpoint after a ddgs failure:
+    # from many hosts html.duckduckgo.com answers 202 with a bot challenge,
+    # which used to replace a retryable failure with a fatal "human
+    # verification required" error. Use the Bing HTML fallback instead.
+    bing_rows = _bing_html_fallback(query, count, timelimit, deadline)
+    if bing_rows:
+        _record_provider_success("duckduckgo")
+        return bing_rows
+    if last_exc is not None:
         _record_provider_failure("duckduckgo")
-        logger.warning("DuckDuckGo search failed (%s)", type(e).__name__)
-    return _html_fallback()
+        return ProviderFailure("network failure", retryable=True)
+    return []
 
 
 # ── Google Programmable Search Engine ──

@@ -74,7 +74,7 @@
   padding-top: 8px;
 }
 :is(#cookbook-modal, #doclib-modal, #tasks-modal, #gallery-modal) .admin-card h2 {
-  font: 600 14px/1.4 var(--font-ui);
+  font: 600 14px/1.4 var(--font-display);
   color: var(--fg-strong);
   border: 0;
   text-decoration: none;
@@ -162,7 +162,7 @@
 #tasks-modal .admin-card:has(.tool-empty) > :is(.memory-toolbar, .memory-desc, div:first-child) { display: none !important; }
 #notes-pane .notes-pane-header { background: var(--bg); border-color: var(--border-subtle); }
 #notes-pane .notes-pane-header .modal-minimize-btn { width: 32px; height: 32px; }
-#notes-pane .notes-pane-title { font: 600 16px var(--font-ui); }
+#notes-pane .notes-pane-title { font: 600 16px var(--font-display); }
 #notes-pane .notes-search-bar { gap: 8px; }
 
 @media (max-width: 540px) {

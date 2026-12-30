@@ -29,7 +29,6 @@
 | `editor_draft_routes.py` | Persisted gallery editor drafts. |
 | `embedding_routes.py` | FastEmbed model listing/download/status/delete and custom embedding endpoint config. |
 | `emoji_routes.py` | Cached emoji SVG serving. |
-| `font_routes.py` | Custom font discovery. |
 | `gallery_helpers.py` | Backward-compat shim for `routes/gallery/gallery_helpers.py`. |
 | `gallery_routes.py` | Backward-compat shim for `routes/gallery/gallery_routes.py`. |
 | `harness_routes.py` | Read-only harness metrics and runtime inventory. |

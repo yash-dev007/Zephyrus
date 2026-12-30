@@ -23,7 +23,7 @@ This page collects limitations from the [threat model](../security/threat-model.
 - **Cookbook GPU serving depends on host setup.** GPU passthrough is not the same as CUDA/ROCm userspace or an inference engine build; install engines via Cookbook -> Dependencies.
 - **Docker on Apple Silicon cannot use Metal.** Run natively for GPU-accelerated Cookbook.
 - **Docker ChromaDB volume is outside `./data`.** `zephyrus-backup` does not capture it; back it up separately.
-- **Optional dependencies unlock features.** PDF form/viewer tools need `PyMuPDF` (AGPL); Office/EPUB extraction needs `markitdown`; DuckDuckGo library search needs `ddgs`.
+- **Optional dependencies unlock features.** PDF form/viewer tools need `PyMuPDF` (AGPL); Office/EPUB extraction needs `markitdown`.
 - **Open registration and demo users.** Disable open signup and remove demo/test users on serious deployments.
 - **No public share links.** `/share` is intentionally absent.
 - **No undo journal.** `/undo` is intentionally absent.

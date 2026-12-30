@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Zephyrus — Login</title>
 <link rel="preload" href="/static/fonts/Bubbledot.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/static/fonts/ZephyrusRegular.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="icon" type="image/png" sizes="32x32" href="/static/icons/favicon-32x32.png">
 <link rel="stylesheet" href="/static/loader.css?v=20261126banter2">
 <script nonce="{{CSP_NONCE}}">
@@ -18,13 +19,8 @@
 </script>
 <script defer src="/static/js/focusMode.js"></script>
 <style>
+  @font-face { font-family: 'Zephyrus'; font-weight: 400; font-style: normal; font-display: swap; src: url('/static/fonts/ZephyrusRegular.woff2') format('woff2'); }
   @font-face { font-family: 'Bubbledot'; font-weight: 400; font-style: normal; font-display: swap; src: url('/static/fonts/Bubbledot.woff2') format('woff2'); }
-  @font-face { font-family: 'Geist Pixel'; font-weight: 400; font-style: normal; font-display: swap; src: url('/static/fonts/GeistPixel.woff2') format('woff2'); }
-  @font-face { font-family: 'Fira Code'; font-weight: 400; font-style: normal; font-display: swap; src: url('/static/fonts/FiraCode-Regular.woff2') format('woff2'); }
-  @font-face { font-family: 'Fira Code'; font-weight: 600; font-style: normal; font-display: swap; src: url('/static/fonts/FiraCode-SemiBold.woff2') format('woff2'); }
-  @font-face { font-family: 'Inter'; font-weight: 400; font-style: normal; font-display: swap; src: url('/static/fonts/Inter-Regular.woff2') format('woff2'); }
-  @font-face { font-family: 'Inter'; font-weight: 500; font-style: normal; font-display: swap; src: url('/static/fonts/Inter-Medium.woff2') format('woff2'); }
-  @font-face { font-family: 'Inter'; font-weight: 600; font-style: normal; font-display: swap; src: url('/static/fonts/Inter-SemiBold.woff2') format('woff2'); }
 
   /* Pinned palette tokens synced with static/style.css (:root) — verified by tests/test_select_dropdown_theme_css.py */
   :root {
@@ -37,10 +33,10 @@
     --surface-4: #1e1e1e; --elevated: #242424;
     --border-subtle: #1f1f1f;
     --fg-strong: #f1f1f1;
-    --font-ui: 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
-    --font-display: 'Bubbledot', 'Geist Pixel', ui-monospace, monospace;
-    --font-pixel: 'Geist Pixel', ui-monospace, monospace;
-    --font-content: 'Fira Code', ui-monospace, monospace;
+    --font-body: 'Zephyrus', system-ui, -apple-system, 'Segoe UI', sans-serif;
+    --font-display: 'Bubbledot', 'Zephyrus', system-ui, sans-serif;
+    --font-ui: var(--font-body);
+    --font-content: var(--font-body);
     --text-xs: 11px; --text-sm: 12px; --text-base: 13px; --text-md: 14px;
     --text-lg: 16px; --text-xl: 22px; --text-2xl: 26px; --text-3xl: 32px;
     --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px;
@@ -213,6 +209,8 @@
 
   .brand-wordmark {
     font-family: var(--font-display);
+    font-synthesis-weight: none;
+    font-weight: 400;
     font-size: 27px;
     line-height: 1;
     letter-spacing: 0.16em;
@@ -228,6 +226,7 @@
 
   .auth-title {
     font-family: var(--font-display);
+    font-synthesis-weight: none;
     font-size: 28px;
     font-weight: 400;
     letter-spacing: 0.04em;
@@ -860,7 +859,7 @@
     ctx.fillStyle = accent;
     for (let i = 0; i < projected.length; i++) {
       const pt = projected[i];
-      ctx.font = `500 ${pt.size.toFixed(1)}px "Fira Code", ui-monospace, monospace`;
+      ctx.font = `500 ${pt.size.toFixed(1)}px "Bubbledot", sans-serif`;
       ctx.globalAlpha = pt.alpha;
       if (pt.glow > 0.45) {
         ctx.shadowColor = `rgba(255, 255, 255, ${Math.min(0.85, pt.glow * 0.6).toFixed(2)})`;

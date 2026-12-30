@@ -1,6 +1,8 @@
 ﻿"""Offline provider-chain acceptance probes with controlled HTTP responses."""
 
+import base64
 import sys
+import types
 
 import httpx
 import pytest
@@ -57,6 +59,178 @@ def test_ddg_html_respects_day(monkeypatch):
     assert calls[0].get("df") == "d"
 
 
+def test_ddgs_uses_backend_and_drops_relative_results(monkeypatch):
+    calls = []
+
+    class _FakeDDGS:
+        def text(self, query, **kwargs):
+            calls.append(kwargs)
+            return [
+                {"title": "Relative", "href": "/go/v1/abc", "body": "skip"},
+                {"title": "Absolute", "href": "https://example.org", "body": "keep"},
+            ]
+
+    monkeypatch.setitem(sys.modules, "ddgs", types.SimpleNamespace(DDGS=_FakeDDGS))
+    rows = providers.duckduckgo_search("topic", count=2)
+    assert [r["url"] for r in rows] == ["https://example.org"]
+    # Default SafeSearch is strict; only a backend that honors safesearch is used.
+    assert calls[0]["backend"] == "startpage"
+    assert calls[0]["safesearch"] == "on"
+
+
+def test_ddgs_safesearch_off_uses_yahoo_backend(monkeypatch):
+    calls = []
+
+    class _FakeDDGS:
+        def text(self, query, **kwargs):
+            calls.append(kwargs)
+            return [{"title": "Example", "href": "https://example.org", "body": "S"}]
+
+    monkeypatch.setitem(sys.modules, "ddgs", types.SimpleNamespace(DDGS=_FakeDDGS))
+    monkeypatch.setattr(providers, "_get_search_settings", lambda: {"search_safesearch": "off"})
+    rows = providers.duckduckgo_search("topic", count=1)
+    assert rows[0]["url"] == "https://example.org"
+    assert calls[0]["backend"] == "yahoo"
+    assert calls[0]["safesearch"] == "off"
+
+
+def test_old_ddgs_without_backend_kwarg_empty_is_not_a_failure(monkeypatch):
+    calls = []
+
+    class _FakeDDGS:
+        def text(self, query, **kwargs):
+            if "backend" in kwargs:
+                raise TypeError("unexpected keyword argument 'backend'")
+            calls.append(kwargs)
+            return []
+
+    monkeypatch.setitem(sys.modules, "ddgs", types.SimpleNamespace(DDGS=_FakeDDGS))
+    monkeypatch.setattr(providers, "_bing_html_fallback", lambda *a, **k: [])
+    rows = providers.duckduckgo_search("topic", count=1)
+    assert rows == []
+    assert not isinstance(rows, providers.ProviderFailure)
+    assert len(calls) == 1
+    assert providers._PROVIDER_BREAKERS.get("duckduckgo", {}).get("failures", 0) == 0
+
+
+def test_ddgs_failure_uses_bing_html_fallback(monkeypatch):
+    class _FakeDDGS:
+        def text(self, query, **kwargs):
+            raise RuntimeError("temporary failure")
+
+    encoded = base64.urlsafe_b64encode(b"https://example.org").decode().rstrip("=")
+    bing_html = f"""
+    <html><body><ol>
+      <li class="b_algo">
+        <h2><a href="https://www.bing.com/ck/a?u=a1{encoded}&amp;ntb=1">Example</a></h2>
+        <div class="b_caption"><p>Snippet</p></div>
+      </li>
+    </ol></body></html>
+    """
+    seen = {}
+
+    class _Response:
+        status_code = 200
+        text = bing_html
+
+        def raise_for_status(self):
+            return None
+
+    def fake_get(url, **kwargs):
+        seen["url"] = url
+        seen["params"] = kwargs.get("params", {})
+        return _Response()
+
+    monkeypatch.setitem(sys.modules, "ddgs", types.SimpleNamespace(DDGS=_FakeDDGS))
+    monkeypatch.setattr(providers.httpx, "get", fake_get)
+    rows = providers.duckduckgo_search("topic", count=1)
+    assert rows[0]["url"] == "https://example.org"
+    assert seen["url"] == "https://www.bing.com/search"
+    assert seen["params"]["mkt"] == "en-US"
+    assert seen["params"]["adlt"] == "strict"
+
+
+def test_bing_html_fallback_applies_year_filter(monkeypatch):
+    seen = {}
+    bing_html = """
+    <html><body><ol>
+      <li class="b_algo">
+        <h2><a href="https://example.org">Example</a></h2>
+        <p>Snippet</p>
+      </li>
+    </ol></body></html>
+    """
+
+    class _Response:
+        status_code = 200
+        text = bing_html
+
+        def raise_for_status(self):
+            return None
+
+    def fake_get(url, **kwargs):
+        seen["url"] = url
+        seen["params"] = kwargs.get("params", {})
+        return _Response()
+
+    monkeypatch.setitem(sys.modules, "ddgs", None)
+    monkeypatch.setattr(providers.httpx, "get", fake_get)
+    rows = providers.duckduckgo_search("topic", count=1, time_filter="year")
+    assert rows[0]["url"] == "https://example.org"
+    assert seen["url"] == "https://www.bing.com/search"
+    assert seen["params"]["adlt"] == "strict"
+    assert seen["params"]["filters"].startswith('ex1:"ez5_')
+
+
+def test_ddg_html_rate_limit_still_uses_bing_fallback(monkeypatch):
+    monkeypatch.setitem(sys.modules, "ddgs", None)
+    encoded = base64.urlsafe_b64encode(b"https://example.org").decode().rstrip("=")
+    bing_html = f"""
+    <ol><li class="b_algo">
+      <h2><a href="https://www.bing.com/ck/a?u=a1{encoded}">Example</a></h2>
+    </li></ol>
+    """
+    calls = []
+
+    class _Response:
+        def __init__(self, status_code, text):
+            self.status_code = status_code
+            self.text = text
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                req = httpx.Request("GET", "https://example.org")
+                raise httpx.HTTPStatusError(
+                    "error", request=req,
+                    response=httpx.Response(self.status_code, request=req),
+                )
+
+    def fake_get(url, **kwargs):
+        calls.append(url)
+        if "duckduckgo" in url:
+            return _Response(429, "")
+        return _Response(200, bing_html)
+
+    monkeypatch.setattr(providers.httpx, "get", fake_get)
+    rows = providers.duckduckgo_search("topic", count=1)
+    assert rows[0]["url"] == "https://example.org"
+    assert len(calls) == 2
+
+
+def test_ddg_html_failure_diagnosis_survives_empty_bing_fallback(monkeypatch):
+    monkeypatch.setitem(sys.modules, "ddgs", None)
+
+    def fake_get(url, **kwargs):
+        if "duckduckgo" in url:
+            return httpx.Response(503, request=httpx.Request("GET", url), text="")
+        return httpx.Response(200, request=httpx.Request("GET", url), text="<html></html>")
+
+    monkeypatch.setattr(providers.httpx, "get", fake_get)
+    rows = providers.duckduckgo_search("topic", count=1)
+    assert isinstance(rows, providers.ProviderFailure)
+    assert rows.reason == "HTTP 503"
+
+
 def test_ddg_challenge_is_actionable_and_not_retried(monkeypatch):
     monkeypatch.setitem(sys.modules, "ddgs", None)
     monkeypatch.setattr(core, "_get_search_settings", lambda: {"search_provider": "duckduckgo"})
@@ -64,7 +238,8 @@ def test_ddg_challenge_is_actionable_and_not_retried(monkeypatch):
     rows, attempts = core._run_provider_chain("topic", 5)
     assert not rows
     assert attempts["duckduckgo"] == "error: human verification required"
-    assert len(calls) == 1
+    # One provider attempt: DuckDuckGo HTML (challenged) + Bing HTML fallback (empty).
+    assert len(calls) == 2
 
 
 def test_invalid_rows_do_not_suppress_fallback(monkeypatch):

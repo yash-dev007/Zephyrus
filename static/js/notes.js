@@ -3854,7 +3854,7 @@ function _wireCanvas(container, initialImageUrl) {
       'position:absolute',
       `left:${px}px`,
       `top:${Math.max(0, py - sizeCss * 0.7)}px`,
-      `font:${sizeCss}px Arial, sans-serif`,
+      `font:${sizeCss}px Zephyrus, sans-serif`,
       `color:${color}`,
       'background:#ffffff',
       'border:2px solid var(--accent)',
@@ -3889,7 +3889,7 @@ function _wireCanvas(container, initialImageUrl) {
       // user just saw in the HTML input.
       const sx = cssW / r.width;
       const logicalSize = sizeCss * sx;
-      ctx.font = `${logicalSize}px sans-serif`;
+      ctx.font = `${logicalSize}px Zephyrus, sans-serif`;
       ctx.textBaseline = 'top';
       ctx.fillText(text, logical.x, logical.y - logicalSize * 0.7);
       ctx.restore();

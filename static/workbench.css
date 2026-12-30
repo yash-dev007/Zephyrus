@@ -96,7 +96,7 @@
 .git-totals { display:flex; gap:6px; font-variant-numeric:tabular-nums; }
 .git-added, .git-totals span:first-child { color:var(--success); }
 .git-removed, .git-totals span:last-child { color:var(--danger); }
-.git-content pre { font:13px/1.65 Consolas,monospace; white-space:pre-wrap; overflow-wrap:anywhere; padding:12px; tab-size:4; }
+.git-content pre { font:13px/1.65 var(--font-body); white-space:pre-wrap; overflow-wrap:anywhere; padding:12px; tab-size:4; }
 .git-content input { display:block; width:100%; margin:8px 0; min-height:42px; }
 .git-content form { margin:18px 8px; }
 .git-content .git-primary, .git-content .git-primary:hover { background:var(--fg); color:var(--bg); text-align:center; }
@@ -135,7 +135,7 @@
 .workspace-ready #welcome-screen .welcome-sub { margin:24px auto 0; }
 .workbench-intro[hidden] { display:none; }
 .workbench-intro { max-width:620px; width:100%; margin:0 auto; text-align:left; }
-.workbench-intro h2 { font:600 30px/1.2 var(--font-ui); letter-spacing:-.025em; color:var(--fg-strong); margin:0 0 12px; }
+.workbench-intro h2 { font:600 30px/1.2 var(--font-display); letter-spacing:-.025em; color:var(--fg-strong); margin:0 0 12px; }
 .workbench-intro > p { font:14px/1.6 var(--font-ui); color:var(--fg-muted); margin:0 0 24px; max-width:52ch; }
 .workbench-start { display:flex; flex-direction:row; align-items:center; justify-content:space-between; gap:16px; padding:0; margin:0; border:0; background:transparent; font:12px var(--font-ui); color:var(--fg-muted); text-align:left; }
 .workbench-start button { background:var(--accent); color:var(--bg); border:0; border-radius:8px; min-height:36px; padding:8px 16px; font:500 12px var(--font-ui); cursor:pointer; transition:background 150ms ease, transform 100ms ease; }
@@ -165,7 +165,7 @@
 #activity-panel { padding:6px 12px 10px; box-sizing:border-box; }
 #chat-container.git-wide #activity-panel { padding-top:14px; }
 #activity-panel .git-heading { color:var(--fg); }
-#activity-panel h2 { margin:0; font:inherit; }
+#activity-panel h2 { margin:0; font:inherit; font-family:var(--font-display); font-weight:400; font-synthesis-weight:none; }
 #activity-panel .workbench-close { width:32px; }
 .workbench-filters { display:flex; align-items:center; gap:10px; padding:4px 0 8px; }
 .workbench-filters input[type=search] { width:100%; min-width:0; box-sizing:border-box; min-height:34px; background:var(--bg); color:var(--fg); border:1px solid var(--border-control); border-radius:6px; padding:10px; font:inherit; }
@@ -257,7 +257,7 @@
 #chat-history .msg-ai .body > :first-child { margin-top:0; }
 #chat-history .msg-ai .body > :last-child { margin-bottom:0; }
 #chat-history .msg-ai p { margin:0 0 14px; }
-#chat-history .msg-ai :is(h1,h2,h3,h4) { color:var(--fg-strong); line-height:1.35; margin:24px 0 12px; padding:0; }
+#chat-history .msg-ai :is(h1,h2,h3,h4) { color:var(--fg); line-height:1.35; margin:24px 0 12px; padding:0; }
 #chat-history .msg-ai h1 { font-size:24px; }
 #chat-history .msg-ai h2 { font-size:21px; }
 #chat-history .msg-ai :is(h3,h4) { font-size:18px; }

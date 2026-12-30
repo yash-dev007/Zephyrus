@@ -196,7 +196,6 @@ That installs `@playwright/mcp` plus Playwright (~300 MB total). Restart Zephyru
 
 | Package | Feature unlocked |
 | --- | --- |
-| `ddgs` | DuckDuckGo as a search provider option. |
 | `PyMuPDF` | PDF page rendering in the side viewer panel and form-filling. Note: AGPL-3.0. |
 | `markitdown` | Office/EPUB document text extraction (converts `.docx`, `.xlsx`, `.pptx`, `.xls`, `.epub` to Markdown). |
 

@@ -9,6 +9,8 @@ pydantic-settings>=2.14.1
 SQLAlchemy
 pypdf
 beautifulsoup4
+# Metasearch backend for the default no-key DuckDuckGo fallback.
+ddgs
 charset-normalizer
 numpy
 # Vector store + local embeddings for RAG, semantic memory, and tool
