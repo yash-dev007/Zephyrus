@@ -1221,8 +1221,8 @@ body.hamburger-right .hamburger-btn svg,
 .thinking-header {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 4px 7px 4px 6px;
+  gap: 10px;
+  padding: 8px 14px 8px 12px;
   border: 1px solid transparent;
   border-radius: var(--radius-xs);
   color: var(--dim);
@@ -1395,8 +1395,7 @@ body.hamburger-right .hamburger-btn svg,
   padding: 0;
   gap: 0;
   border: 1px solid var(--line-strong);
-  /* Match the 17px send radius plus the inset and 1px border. */
-  border-radius: 28px;
+  border-radius: 14px;
   background: var(--bg);
   overflow: visible;
 }
@@ -2295,8 +2294,18 @@ body.hamburger-right .hamburger-btn svg,
   flex: 0 1 auto;
   margin-inline: auto;
 }
-#app-topbar .topbar-right { margin-left: 0; flex: none; }
-#app-topbar .crumb { max-width: 24%; min-width: 0; }
+/* Equal-width side groups: with the pill's auto margins alone it centered
+   in the leftover space between the narrow crumb and the wide right group,
+   visibly left of the topbar's middle. Flexing both sides equally makes
+   the leftover space symmetric, so the pill sits on the true center.
+   min-width:0 lets the right group shrink to its half at narrow widths
+   instead of clamping to its min-content width and pushing the pill off
+   center; Activity is hidden below 300px so its content cannot overflow. */
+#app-topbar .topbar-right { margin-left: 0; flex: 1 1 0; min-width: 0; justify-content: flex-end; }
+#app-topbar .crumb { flex: 1 1 0; min-width: 0; }
+@container (max-width: 300px) {
+  #app-topbar .activity { display: none; }
+}
 #app-topbar .crumb-project { min-width: 0; }
 @container (max-width: 620px) {
   #app-topbar :is(.topbar-status, #current-meta-count, #session-cost-display, #topbar-project-name) { display: none !important; }

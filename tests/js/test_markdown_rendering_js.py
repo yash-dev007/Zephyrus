@@ -184,6 +184,31 @@ def test_extract_thinking_blocks_handles_thought_tag(node_available):
     assert result["content"] == "Final answer."
 
 
+def test_should_animate_thinking_threshold_and_live_blocks(node_available):
+    result = _run_markdown_case(
+        "",
+        "({"
+        "short: mod.shouldAnimateThinking(300, false),"
+        "atLimit: mod.shouldAnimateThinking(720, false),"
+        "overLimit: mod.shouldAnimateThinking(721, false),"
+        "long: mod.shouldAnimateThinking(5000, false),"
+        "live: mod.shouldAnimateThinking(100, true),"
+        "zero: mod.shouldAnimateThinking(0, false),"
+        "nan: mod.shouldAnimateThinking(NaN, false)"
+        "})",
+    )
+
+    assert result == {
+        "short": True,
+        "atLimit": True,
+        "overLimit": False,
+        "long": False,
+        "live": False,
+        "zero": True,
+        "nan": False,
+    }
+
+
 def test_url_inside_inline_code_is_not_autolinked(node_available):
     # A URL inside a backtick span is preceded by a space, so the bare-URL
     # autolink used to wrap it in an <a> tag (then swap it for an

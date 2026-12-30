@@ -1498,14 +1498,6 @@ body.bg-pattern-perlin-flow {
       outline: 2px solid var(--accent-ink);
       outline-offset: 2px;
     }
-    /* outline paints outside the border box and does not clobber box-shadow,
-       so a focused selected row keeps its 2px selection bar with no restating.
-       Kept as an explicit safety net: if a future rule reintroduces a
-       box-shadow ring here, the bar survives. */
-    .list-item.active:focus-visible,
-    .list-item.active-session:focus-visible {
-      box-shadow: inset 2px 0 0 var(--accent-ink);
-    }
     /* Drag handles hidden by default, shown via body.rearrange-mode */
     .drag-handle, .item-drag-handle, .folder-drag-handle { display: none; }
     body.rearrange-mode .drag-handle,
@@ -4230,26 +4222,6 @@ body.bg-pattern-perlin-flow {
     @keyframes spin {
       to { transform: rotate(360deg); }
     }
-    .spinner {
-      width: 24px;
-      height: 24px;
-      margin: 8px auto;
-      border: 3px solid var(--border);
-      border-top-color: var(--accent-ink);
-      border-radius: 50%;
-      animation: spin 0.9s linear infinite;
-    }
-    /* Inline spinner for buttons */
-    .btn-spinner {
-      display: inline-block;
-      width: 12px;
-      height: 12px;
-      border: 2px solid transparent;
-      border-top-color: currentColor;
-      border-radius: 50%;
-      animation: spin 1s linear infinite;
-      margin-right: 6px;
-    }
     .search-status {
       font-size: var(--text-md);
       color: var(--fg-muted);
@@ -6003,32 +5975,6 @@ button.hamburger {
 
 /* Scrollbar takes its colours from :root. */
 
-/* Loading spinner */
-@keyframes spin {
-  to { transform: rotate(360deg); }
-}
-.spinner {
-  width: 24px;
-  height: 24px;
-  margin: 8px auto;
-  border: 3px solid var(--border);
-  border-top-color: var(--accent-ink);
-  border-radius: 50%;
-  animation: spin 0.9s linear infinite;
-}
-
-/* Inline spinner for buttons */
-.btn-spinner {
-  display: inline-block;
-  width: 12px;
-  height: 12px;
-  border: 2px solid transparent;
-  border-top-color: currentColor;
-  border-radius: 50%;
-  animation: spin 1s linear infinite;
-  margin-right: 6px;
-}
-
 /* Loading indicator for messages */
 .loading-indicator {
   display: flex;
@@ -6515,7 +6461,6 @@ body.hide-thinking .thinking-section { display: none !important; }
   border-radius: 0;
   background: transparent;
   overflow: hidden;
-  transition: all 0.3s ease;
 }
 
 .thinking-header {
@@ -6592,14 +6537,29 @@ body.hide-thinking .thinking-section { display: none !important; }
 .thinking-content {
   max-height: 0;
   overflow: hidden;
-  transition: max-height 0.3s ease, padding 0.3s ease;
+  /* Height only: animating padding would re-wrap every line per frame. */
+  transition: max-height 0.3s ease;
   padding: 0 12px;
+  scrollbar-gutter: stable;
 }
 
 .thinking-content.expanded {
   max-height: 300px;
   overflow-y: auto;
   padding: 12px;
+}
+
+/* Long or live-streaming blocks skip the height animation (markdown.js
+   adds this class when the content is over the animate threshold):
+   instant open, compositor-only fade. */
+.thinking-content.thinking-no-anim {
+  transition: none;
+}
+.thinking-content.thinking-no-anim.expanded {
+  animation: thinkingFadeIn 0.15s ease;
+}
+@keyframes thinkingFadeIn {
+  from { opacity: 0; }
 }
 
 .thinking-content-inner {
@@ -7184,7 +7144,10 @@ body.hide-thinking .thinking-section { display: none !important; }
   font-size: var(--text-sm);
   line-height: 1.45;
 }
-.diff-pre span { display: block; white-space: pre; }
+/* max-content so add/del tints cover the full line length (a plain block
+   box stops at the pane width and long lines overflow past the tint);
+   min-width:100% keeps short lines tinted edge-to-edge. */
+.diff-pre span { display: block; width: max-content; min-width: 100%; white-space: pre; }
 /* Band tints carry the same two hues as the summary counts above, at the same
    22% strength, so "+12/−3" and the row it summarises never disagree. */
 .diff-pre .diff-add { background: color-mix(in srgb, var(--success) 22%, transparent); }
@@ -11416,74 +11379,11 @@ mark.doc-find-mark.current {
 }
 
 
-/* Peek opacity toggle — lets the user see the page behind the Settings modal.
-   Class name is historical (it lived in the theme tabs row); keep it, since
-   settings.js references it in its drag-guard skipSelector. */
-.theme-opacity-wrap {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  margin-left: auto;
-  margin-right: 6px;
-  padding: 2px 9px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  opacity: 0.65;
-  transition: opacity 0.15s, border-color 0.15s, background 0.15s, color 0.15s;
-  height: 22px;
-  align-self: center;
-  /* Now a <button> toggle, not a slider wrapper. */
-  cursor: pointer;
-  color: var(--fg);
-  font: inherit;
-  background: transparent;
-}
-.theme-opacity-wrap.hidden { display: none; }
-.theme-opacity-wrap:hover { opacity: 1; }
 /* The title h4 already carries margin-right:auto to group header controls
-   on the right. BOTH the Peek button AND the injected minimize button also
-   have margin-left:auto — and multiple competing auto-margins split the
-   free space, stranding Peek in the middle. Zero their left-autos here so
-   the h4 alone pushes Peek + minimize + close together, flush right. */
-.modal-header .theme-opacity-wrap,
+   on the right. The injected minimize button also has margin-left:auto —
+   zero its left-auto here so the h4 alone pushes minimize + close together,
+   flush right. */
 .modal-header .modal-minimize-btn { margin-left: 0 !important; }
-/* On = peeking through; highlight with the accent so the state is obvious. */
-.theme-opacity-wrap.active {
-  opacity: 1;
-  border-color: var(--accent-ink, var(--red));
-  background: color-mix(in srgb, var(--accent-ink, var(--red)) 14%, transparent);
-  color: var(--accent-ink, var(--red));
-}
-.theme-opacity-label { font-size: var(--text-xs); font-weight: 600; letter-spacing: 0.02em; }
-.theme-opacity-wrap > svg { flex-shrink: 0; opacity: 0.7; }
-.theme-opacity-wrap input[type="range"] {
-  width: 92px;
-  height: 4px;
-  -webkit-appearance: none;
-  appearance: none;
-  background: color-mix(in srgb, var(--fg) 18%, transparent);
-  border-radius: 2px;
-  outline: none;
-  margin: 0;
-}
-.theme-opacity-wrap input[type="range"]::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: var(--accent-ink, var(--red));
-  border: none;
-  cursor: pointer;
-}
-.theme-opacity-wrap input[type="range"]::-moz-range-thumb {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: var(--accent-ink, var(--red));
-  border: none;
-  cursor: pointer;
-}
 
 
 /* ---- Doc fullscreen ---- */
@@ -12207,20 +12107,7 @@ span[id$="-logo"] svg:not([width]) {
   background: var(--surface-3);
   border-color: color-mix(in srgb, var(--accent-ink) 55%, var(--border));
 }
-.admin-spinner {
-  display: inline-block;
-  width: 12px;
-  height: 12px;
-  border: 2px solid var(--border);
-  border-top-color: var(--accent-ink);
-  border-radius: 50%;
-  animation: admin-spin 0.6s linear infinite;
-  vertical-align: -2px;
-  margin-right: 2px;
-}
-@keyframes admin-spin {
-  to { transform: rotate(360deg); }
-}
+
 
 /* Forms */
 .admin-add-form {
@@ -23472,15 +23359,7 @@ details.hwfit-serve-advanced > .hwfit-serve-checks:last-of-type {
   border-radius: 8px;
   pointer-events: auto;
 }
-.ge-canvas-loading-spinner {
-  width: 32px; height: 32px;
-  border: 3px solid color-mix(in srgb, var(--fg) 25%, transparent);
-  border-top-color: var(--accent-ink, var(--red));
-  border-radius: 50%;
-  animation: ge-canvas-spin 0.8s linear infinite;
-}
 .ge-canvas-loading-msg { font-size: var(--text-sm); opacity: 0.85; }
-@keyframes ge-canvas-spin { to { transform: rotate(360deg); } }
 
 /* Missing-dependency notice in tool sections (Bg Remove etc.). */
 .ge-dep-notice {
@@ -30109,11 +29988,6 @@ body.research-panel-view #research-divider { display:none; }
 .research-start-btn:disabled, .research-start-btn.research-start-busy {
   opacity:0.7; cursor:wait;
 }
-.research-start-spinner {
-  display:inline-block; width:11px; height:11px; vertical-align:-1px; margin-right:4px;
-  border:2px solid currentColor; border-right-color:transparent; border-radius:50%;
-  animation: spin 0.7s linear infinite;
-}
 .research-category-row {
   display:flex; gap:4px; margin-top:8px; flex-wrap:wrap;
 }
@@ -32904,10 +32778,9 @@ select {
  *
  * Hover is now a quiet lift: `--surface-2`, one rung below the open state,
  * and no accent anywhere. The open workspace is the only thing in the list
- * that carries accent ink, and it carries it as a left rule in the gutter
- * plus a `--surface-3` fill plus `--fg-strong` label ink. Three signals,
- * one of which is a hue, so the state survives both a still frame and a
- * greyscale print. The rule is inset so it costs no layout width. */
+ * that carries accent ink, and it carries it in its icon plus a
+ * `--surface-3` fill plus `--fg-strong` label ink — no left rule — so the
+ * state survives both a still frame and a greyscale print. */
 #tools-section .list-item:hover,
 #sessions-section .list-item:hover {
   background: var(--surface-2);
@@ -32925,8 +32798,6 @@ select {
    through the shadow property is borrowing the wrong channel for it anyway:
    this is a mark in the gutter, not a drop, so it gets its own element and
    costs no layout width. */
-#tools-section .list-item.active::before,
-#tools-section .list-item[aria-current="page"]::before,
 #sessions-section .list-item.active-session::before {
   content: "";
   position: absolute;
@@ -32942,8 +32813,18 @@ select {
 #sessions-section .list-item.active-session svg {
   color: var(--accent-ink);
 }
-/* The open row keeps its accent rule when hovered, or hovering would erase
-   the one cue that says which workspace is open. */
+/* Inline research mode ON is not a sidebar selection: it gets its own class
+   (app.js toggles it from the persisted mode toggle) so the row never shows
+   the `.active` fill reserved for the open panel — otherwise Deep Research
+   looks permanently selected next to whichever tool is actually open. */
+#tools-section #tool-research-btn.research-mode-active {
+  color: var(--fg-strong);
+}
+#tools-section #tool-research-btn.research-mode-active svg {
+  color: var(--accent-ink);
+}
+/* The open row keeps its fill when hovered, or hovering would erase
+   the cue that says which workspace is open. */
 #tools-section .list-item.active:hover,
 #tools-section .list-item[aria-current="page"]:hover,
 #sessions-section .list-item.active-session:hover {

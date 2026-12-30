@@ -790,8 +790,20 @@ function _hashThinkingContent(el) {
   }
   return String(h);
 }
+// Height animation relayouts the whole block (and everything below it) per
+// frame, so only short, finished blocks animate; long or still-streaming
+// blocks open instantly with a fade (see .thinking-no-anim in style.css).
+const THINK_ANIM_MAX_HEIGHT_PX = 720;
+export function shouldAnimateThinking(heightPx, isLive) {
+  return !isLive && Number.isFinite(heightPx) && heightPx <= THINK_ANIM_MAX_HEIGHT_PX;
+}
 function _setThinkingExpanded(content, toggle, header, expanded) {
   if (!content || !toggle) return;
+  if (expanded) {
+    const isLive = String(content.id || '').startsWith('live-think-');
+    const animate = shouldAnimateThinking(content.scrollHeight, isLive);
+    content.classList.toggle('thinking-no-anim', !animate);
+  }
   content.classList.toggle('expanded', expanded);
   toggle.classList.toggle('expanded', expanded);
   header?.setAttribute('aria-expanded', String(expanded));

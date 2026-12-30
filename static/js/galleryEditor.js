@@ -611,10 +611,10 @@ function _showCanvasLoading(message) {
   if (!overlay) {
     overlay = document.createElement('div');
     overlay.className = 'ge-canvas-loading ge-frosted';
-    overlay.innerHTML = `
-      <div class="ge-canvas-loading-spinner"></div>
-      <div class="ge-canvas-loading-msg"></div>
-    `;
+    overlay.appendChild(spinnerModule.createIndicator(32));
+    const msg = document.createElement('div');
+    msg.className = 'ge-canvas-loading-msg';
+    overlay.appendChild(msg);
     state.container.appendChild(overlay);
   }
   overlay.querySelector('.ge-canvas-loading-msg').textContent = message || 'Working…';

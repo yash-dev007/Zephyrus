@@ -814,7 +814,7 @@ function initializeEventListeners() {
       overflow.classList.toggle('active', active);
       overflow.style.display = active ? 'none' : '';
     }
-    if (toolBtn) toolBtn.classList.toggle('active', active);
+    if (toolBtn) toolBtn.classList.toggle('research-mode-active', active);
     if (chk) chk.checked = active;
     // Research disables shell access
     const bashChk = el('bash-toggle');
@@ -1890,7 +1890,7 @@ function initializeEventListeners() {
       const overflowRes = el('overflow-research-btn');
       if (overflowRes) overflowRes.classList.toggle('active', resState);
       const toolRes = el('tool-research-btn');
-      if (toolRes) toolRes.classList.toggle('active', resState);
+      if (toolRes) toolRes.classList.toggle('research-mode-active', resState);
       // On load: if both research and web are ON, research wins
       if (resState) {
         const webChk = el('web-toggle');

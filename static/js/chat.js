@@ -1510,7 +1510,7 @@ import agentsModule from './agentsPanel.js';
         if (_textPauseTimer) clearTimeout(_textPauseTimer);
         _textPauseTimer = setTimeout(() => {
           if (!document.querySelector('.agent-thinking-dots') && isStreaming) {
-            _showThinkingSpinner(_lastToolName ? _thinkingLabel() : 'Waiting for more text');
+            _showThinkingSpinner(_thinkingLabel());
           }
         }, 1800);
       }
@@ -2365,7 +2365,7 @@ import agentsModule from './agentsPanel.js';
                 if (spinner && spinner.element) spinner.destroy();
                 // Show spinner while waiting for text (skip for research — has its own progress)
                 if (!_researchingStreamIds.has(streamSessionId)) {
-                  spinner = spinnerModule.create('Waiting for a response', 'right', 'wave');
+                  spinner = spinnerModule.create('Processing request', 'right', 'wave');
                   newBody.appendChild(spinner.createElement());
                   spinner.start();
                 }
@@ -3132,7 +3132,7 @@ import agentsModule from './agentsPanel.js';
         const _overflowRes = _el('overflow-research-btn');
         if (_overflowRes) _overflowRes.classList.remove('active');
         const _toolRes = _el('tool-research-btn');
-        if (_toolRes) _toolRes.classList.remove('active');
+        if (_toolRes) _toolRes.classList.remove('research-mode-active');
 
       }
 

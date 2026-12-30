@@ -6,6 +6,7 @@
 <title>Zephyrus — Login</title>
 <link rel="preload" href="/static/fonts/Bubbledot.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="icon" type="image/png" sizes="32x32" href="/static/icons/favicon-32x32.png">
+<link rel="stylesheet" href="/static/loader.css?v=20261126banter2">
 <script nonce="{{CSP_NONCE}}">
 (function(){
   try {
@@ -530,16 +531,13 @@
   }
 
   .login-spinner {
-    display: inline-block;
-    width: 16px;
-    height: 16px;
-    border: 2px solid color-mix(in srgb, var(--bg) 28%, transparent);
-    border-top-color: var(--bg);
-    border-radius: 50%;
-    animation: login-spin 0.7s linear infinite;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
   }
-
-  @keyframes login-spin { to { transform: rotate(360deg); } }
+  /* Square-blocks loader sits on the light accent button, so its boxes use
+     the button's dark ink instead of the loader's default white. */
+  .login-spinner .zeph-banter-loader__box::before { background: var(--bg); }
 
   /* Stack the login panels in narrow windows */
   @media (max-width: 780px) {
@@ -1168,7 +1166,8 @@
       if (_rem) localStorage.setItem('zephyrus-last-user', username);
       else localStorage.removeItem('zephyrus-last-user');
       sessionStorage.removeItem('zephyrus-session-active');
-      submitBtn.innerHTML = '<span class="login-spinner" aria-hidden="true"></span>';
+      const _spinnerBoxes = '<span class="zeph-banter-loader__box"></span>'.repeat(9);
+      submitBtn.innerHTML = '<span class="zeph-banter-loader login-spinner" aria-hidden="true" style="--zeph-loader-size:16px;--zeph-loader-scale:0.2222222222"><span class="zeph-banter-loader__boxes">' + _spinnerBoxes + '</span></span>';
       submitBtn.disabled = true;
       Promise.all([
         fetch('/api/sessions', { credentials: 'same-origin' }).then(r => r.json()),

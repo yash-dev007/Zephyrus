@@ -6,6 +6,7 @@ import settingsModule from './settings.js';
 import { providerLogo, providerLogoFromUrl } from './providers.js';
 import { sortModelObjects } from './modelSort.js';
 import { PROVIDER_DEVICE_FLOWS, formatDeviceFlowError, runProviderDeviceFlow } from './providerDeviceFlow.js';
+import { createIndicator } from './loadingIndicator.js';
 
 let initialized = false;
 let modalEl = null;
@@ -1161,7 +1162,7 @@ function initEndpointForm() {
           const waitLabel = providerKey === 'copilot' ? 'Waiting for GitHub authorization...' : 'Waiting for ChatGPT authorization...';
           status.innerHTML =
             '<div class="adm-copilot-panel">' +
-              '<div class="adm-copilot-wait"><span class="admin-spinner"></span>' +
+              '<div class="adm-copilot-wait">' +
                 '<span>' + esc(waitLabel) + '</span></div>' +
               '<div class="adm-copilot-coderow">' +
                 '<span class="adm-copilot-code-label">Code</span>' +
@@ -1170,6 +1171,8 @@ function initEndpointForm() {
               '</div>' +
               '<a class="admin-btn-add adm-copilot-auth" href="' + encodeURI(authUrl || '') + '" target="_blank" rel="noopener">' + esc(authLabel) + ' ↗</a>' +
             '</div>';
+          const waitRow = status.querySelector('.adm-copilot-wait');
+          if (waitRow) waitRow.prepend(createIndicator(12));
           const copyBtn = status.querySelector('.adm-device-auth-copy');
           if (copyBtn) copyBtn.addEventListener('click', async () => {
             const code = start.user_code || '';
