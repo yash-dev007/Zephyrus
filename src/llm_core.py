@@ -1877,16 +1877,42 @@ def _summarize_stream_error(err_chunk: Optional[str]) -> str:
     return "primary model failed"
 
 
+def _stream_error_status(err_chunk: Optional[str]) -> Optional[int]:
+    """Return the HTTP-like status embedded in an `event: error` chunk."""
+    if not err_chunk:
+        return None
+    try:
+        for line in err_chunk.splitlines():
+            if not line.startswith("data:"):
+                continue
+            payload = json.loads(line[5:].strip())
+            if not isinstance(payload, dict):
+                continue
+            status = payload.get("status")
+            if status is None and isinstance(payload.get("error"), dict):
+                status = payload["error"].get("status")
+            if status is not None:
+                return int(status)
+    except Exception:
+        pass
+    return None
+
+
+_STREAM_RATE_LIMIT_ATTEMPTS = 3
+
+
 async def stream_llm_with_fallback(candidates, messages, **kwargs):
-    """Wrap stream_llm with an ordered fallback chain.
+    """Wrap stream_llm with bounded 429 retries and an ordered fallback chain.
 
     `candidates` is a list of (url, model, headers). Each is tried in order,
     but only retried on a *pre-content* failure — i.e. an ``event: error``
     that arrives before any assistant text / tool-call data has been yielded.
-    Once a candidate has emitted real output we never switch (that would
-    duplicate streamed tokens); a later error from that candidate passes
-    through unchanged. The dead-host cooldown in stream_llm makes repeat
-    attempts at an offline primary effectively instant.
+    A pre-content HTTP 429 gets bounded retries on the same candidate first,
+    because rate limits are usually transient; other pre-content errors move
+    to the next candidate. Once a candidate has emitted real output we never
+    switch or retry (that would duplicate streamed tokens); a later error
+    from that candidate passes through unchanged. The dead-host cooldown in
+    stream_llm makes repeat attempts at an offline primary effectively instant.
 
     Yields the same SSE chunk protocol as stream_llm.
     """
@@ -1899,58 +1925,73 @@ async def stream_llm_with_fallback(candidates, messages, **kwargs):
     last_error = None
     for i, (url, model, headers) in enumerate(cands):
         is_last = (i == len(cands) - 1)
-        emitted = False
-        retried = False
-        # A pre-content break must release the model slot and token reservation
-        # before the next candidate attempts admission.
-        async with aclosing(stream_llm(url, model, messages, headers=headers, **kwargs)) as stream:
-            async for chunk in stream:
-                if chunk.startswith("event: error"):
-                    if '"code":"turn_budget"' in chunk:
-                        yield chunk
-                        return
-                    if not emitted and not is_last:
-                        # Pre-content failure with fallbacks left — swallow and
-                        # move to the next candidate.
-                        last_error = chunk
-                        retried = True
-                        if i == 0:
-                            logger.warning(f"[fallback] primary {model} failed before output; trying fallback")
-                        else:
-                            logger.warning(f"[fallback] candidate {model} failed; trying next")
-                        break
-                    yield chunk
-                    continue
-                # Any data chunk other than the terminal [DONE] means real output.
-                if chunk.startswith("data: ") and not chunk.startswith("data: [DONE]"):
-                    try:
-                        event_data = json.loads(chunk[6:])
-                    except Exception:
-                        event_data = {}
-                    # Metadata does not commit a candidate. A gateway can send
-                    # usage/model information before failing without any output.
-                    # Keep fallback available until text or tool data is emitted.
-                    if not (event_data.get("delta")
-                            or event_data.get("type") in ("tool_calls", "tool_call_delta")):
+        for attempt in range(1, _STREAM_RATE_LIMIT_ATTEMPTS + 1):
+            emitted = False
+            moved_on = False
+            rate_limited_chunk = None
+            # A pre-content break must release the model slot and token reservation
+            # before the next attempt/candidate attempts admission.
+            async with aclosing(stream_llm(url, model, messages, headers=headers, **kwargs)) as stream:
+                async for chunk in stream:
+                    if chunk.startswith("event: error"):
+                        if '"code":"turn_budget"' in chunk:
+                            yield chunk
+                            return
+                        if not emitted and _stream_error_status(chunk) == 429 and attempt < _STREAM_RATE_LIMIT_ATTEMPTS:
+                            rate_limited_chunk = chunk
+                            logger.warning(
+                                "[stream] %s rate limited before output; retry %s/%s",
+                                model, attempt, _STREAM_RATE_LIMIT_ATTEMPTS - 1,
+                            )
+                            break
+                        if not emitted and not is_last:
+                            # Pre-content failure with fallbacks left — swallow and
+                            # move to the next candidate.
+                            last_error = chunk
+                            moved_on = True
+                            if i == 0:
+                                logger.warning(f"[fallback] primary {model} failed before output; trying fallback")
+                            else:
+                                logger.warning(f"[fallback] candidate {model} failed; trying next")
+                            break
                         yield chunk
                         continue
-                    # First real output from a NON-primary candidate: tell the client
-                    # the selected model failed and another answered. Without this the
-                    # fallback is invisible — a misconfigured provider looks like it
-                    # works because the reply is shown under the originally selected
-                    # model's name (e.g. a Bedrock/Claude endpoint that 400s every
-                    # request but appears fine because another model silently answered).
-                    if not emitted and i > 0:
-                        yield ('data: ' + json.dumps({
-                            "type": "fallback",
-                            "selected_model": primary_model,
-                            "answered_by": model,
-                            "reason": _summarize_stream_error(last_error),
-                        }) + '\n\n')
-                    emitted = True
-                yield chunk
-        if not retried:
+                    # Any data chunk other than the terminal [DONE] means real output.
+                    if chunk.startswith("data: ") and not chunk.startswith("data: [DONE]"):
+                        try:
+                            event_data = json.loads(chunk[6:])
+                        except Exception:
+                            event_data = {}
+                        # Metadata does not commit a candidate. A gateway can send
+                        # usage/model information before failing without any output.
+                        # Keep fallback available until text or tool data is emitted.
+                        if not (event_data.get("delta")
+                                or event_data.get("type") in ("tool_calls", "tool_call_delta")):
+                            yield chunk
+                            continue
+                        # First real output from a NON-primary candidate: tell the client
+                        # the selected model failed and another answered. Without this the
+                        # fallback is invisible — a misconfigured provider looks like it
+                        # works because the reply is shown under the originally selected
+                        # model's name (e.g. a Bedrock/Claude endpoint that 400s every
+                        # request but appears fine because another model silently answered).
+                        if not emitted and i > 0:
+                            yield ('data: ' + json.dumps({
+                                "type": "fallback",
+                                "selected_model": primary_model,
+                                "answered_by": model,
+                                "reason": _summarize_stream_error(last_error),
+                            }) + '\n\n')
+                        emitted = True
+                    yield chunk
+            if rate_limited_chunk is not None:
+                await asyncio.sleep(LLMConfig.RETRY_DELAY * attempt)
+                continue
+            if moved_on:
+                break
             return  # candidate finished (success, or terminal error already sent)
+        if moved_on:
+            continue
     # Every candidate failed pre-content — surface the last error.
     if last_error:
         yield last_error

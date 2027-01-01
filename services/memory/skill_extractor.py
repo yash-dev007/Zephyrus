@@ -354,13 +354,18 @@ async def maybe_extract_skill(
             )
             return None
 
-        entry = _persist_skill(
-            skills_manager,
-            skill,
-            session,
-            owner,
-            _resolve_initial_status(owner),
-        )
+        from services.memory.skill_discovery import ExternalSkillCollisionError
+        try:
+            entry = _persist_skill(
+                skills_manager,
+                skill,
+                session,
+                owner,
+                _resolve_initial_status(owner),
+            )
+        except ExternalSkillCollisionError as exc:
+            logger.info("[skill-extract] skipped collision: %s", exc)
+            return None
         logger.info("Auto-extracted skill: %s (id=%s)", skill.title, entry["id"])
         return entry
 

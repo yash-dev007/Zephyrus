@@ -1,0 +1,2029 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Global user skills — Zephyrus plan explainer</title>
+<style>
+/* ==========================================================================
+   Zephyrus · Global user skills plan explainer
+   Fixed 1920×1080 deck, scaled to fit. Plain HTML + CSS + a little JS.
+   ========================================================================== */
+
+@font-face {
+  font-family: "Zephyrus";
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+  src: url("../../static/fonts/ZephyrusRegular.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Bubbledot";
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+  src: url("../../static/fonts/Bubbledot.woff2") format("woff2");
+}
+
+:root {
+  --bg: #000000;
+  --surface-1: #0e0e0e;
+  --surface-2: #161616;
+  --surface-3: #1e1e1e;
+  --elevated: #242424;
+  --fg: #d2d2d2;
+  --fg-strong: #f1f1f1;
+  --fg-muted: #a3a3a3;
+  --fg-subtle: #939393;
+  --border: #373737;
+  --border-subtle: #2b2b2b;
+  --ice: #9bd1f5;
+  --ice-strong: #cfeaff;
+  --success: #3ddc84;
+  --warn: #fbbf24;
+  --danger: #ff5f56;
+  --font-display: "Bubbledot", "Zephyrus", system-ui, sans-serif;
+  --font-body: "Zephyrus", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --ease: cubic-bezier(0.22, 0.61, 0.36, 1);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, .4), inset 0 1px 0 rgba(255, 255, 255, .03);
+  --shadow-md: 0 4px 12px rgba(0, 0, 0, .45), inset 0 1px 0 rgba(255, 255, 255, .04);
+  --shadow-lg: 0 16px 48px rgba(0, 0, 0, .6), inset 0 1px 0 rgba(255, 255, 255, .05);
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: 0;
+  background: #000;
+  color: var(--fg);
+  font-family: var(--font-body);
+  font-size: 28px;
+  line-height: 1.38;
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+h1, h2, h3, p { margin: 0; }
+b, strong { font-weight: 400; color: var(--fg-strong); }
+ul { margin: 0; padding: 0; list-style: none; }
+button { font: inherit; color: inherit; }
+a { color: var(--ice); }
+svg.ic { width: 30px; height: 30px; flex: none; display: block; }
+svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.nav-btn svg { stroke-width: 2; }
+
+/* Fixed-stage scaling ------------------------------------------------------ */
+#viewport { position: fixed; inset: 0; overflow: hidden; background: #000; }
+#stage {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 1920px;
+  height: 1080px;
+  transform-origin: center center;
+  background: #000;
+  overflow: hidden;
+}
+
+/* Slide shell -------------------------------------------------------------- */
+.slide {
+  position: absolute;
+  inset: 0;
+  padding: 42px 88px 84px;
+  display: flex;
+  flex-direction: column;
+  isolation: isolate;
+  overflow: hidden;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateY(16px);
+  transition: opacity .42s var(--ease), transform .55s var(--ease), visibility .42s;
+}
+.slide.is-active {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: none;
+  z-index: 2;
+}
+.slide::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  background: #000 url("../../static/icons/topo-dark.png") center top / cover no-repeat;
+  opacity: .12;
+}
+.slide::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(64% 48% at 52% 0%, rgba(155, 209, 245, .075), transparent 70%),
+    linear-gradient(180deg, rgba(0, 0, 0, .2) 0%, rgba(0, 0, 0, .66) 100%);
+}
+
+.chrome {
+  flex: 0 0 38px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  font-size: 24px;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+  color: var(--fg-subtle);
+}
+.brand { display: inline-flex; align-items: center; gap: 14px; color: var(--fg-strong); letter-spacing: .14em; }
+.brand img { height: 32px; width: auto; display: block; }
+.deck-tag { color: var(--fg-subtle); }
+
+.slide-head { margin-top: 36px; max-width: 1520px; }
+.kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+  font-size: 24px;
+  letter-spacing: .16em;
+  text-transform: uppercase;
+  color: var(--ice);
+  margin-bottom: 14px;
+}
+.kicker::before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  background: var(--ice);
+}
+.title {
+  font-family: var(--font-display);
+  font-weight: 400;
+  font-size: 76px;
+  line-height: 1.02;
+  letter-spacing: .005em;
+  color: var(--fg-strong);
+  text-wrap: balance;
+}
+.lede {
+  margin-top: 16px;
+  max-width: 1440px;
+  color: var(--fg-muted);
+  font-size: 29px;
+  line-height: 1.42;
+  text-wrap: pretty;
+}
+.content {
+  flex: 1;
+  min-height: 0;
+  margin-top: 28px;
+  display: flex;
+  gap: 28px;
+  position: relative;
+}
+.folio {
+  position: absolute;
+  right: 88px;
+  bottom: 34px;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-family: var(--font-display);
+  font-size: 30px;
+  letter-spacing: .04em;
+  color: var(--fg-subtle);
+  z-index: 3;
+}
+.folio b { font-weight: 400; font-size: 38px; color: var(--fg-muted); }
+
+/* Reveal choreography ------------------------------------------------------ */
+.reveal {
+  opacity: 0;
+  transform: translateY(16px);
+  transition: opacity .5s var(--ease), transform .65s var(--ease);
+  transition-delay: calc(var(--i, 0) * 70ms);
+}
+.slide.is-active .reveal { opacity: 1; transform: none; }
+
+/* Reusable bits ------------------------------------------------------------ */
+.panel {
+  background: linear-gradient(180deg, rgba(255, 255, 255, .036), rgba(255, 255, 255, .012));
+  border: 1px solid var(--border-subtle);
+  border-radius: 16px;
+  box-shadow: var(--shadow-sm);
+}
+.panel-solid { background: var(--surface-2); border: 1px solid var(--border-subtle); border-radius: 16px; box-shadow: var(--shadow-md); }
+.muted { color: var(--fg-muted); }
+.subtle { color: var(--fg-subtle); }
+.ice { color: var(--ice); }
+.ok { color: var(--success); }
+.warn { color: var(--warn); }
+.bad { color: var(--danger); }
+.strong { color: var(--fg-strong); }
+.small { font-size: 25px; line-height: 1.36; }
+.path {
+  display: inline-block;
+  padding: 4px 12px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, .06);
+  color: var(--fg-strong);
+  font-size: 25px;
+  letter-spacing: .01em;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.path.ice { color: var(--ice-strong); }
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  color: var(--fg-muted);
+  font-size: 24px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.pill::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; opacity: .85; }
+.pill.no-dot::before { display: none; }
+.pill.ok { color: var(--success); background: rgba(61, 220, 132, .11); }
+.pill.warn { color: var(--warn); background: rgba(251, 191, 36, .1); }
+.pill.bad { color: var(--danger); background: rgba(255, 95, 86, .1); }
+.pill.ice { color: var(--ice); background: rgba(155, 209, 245, .11); }
+.row { display: flex; align-items: center; gap: 14px; }
+.grow { flex: 1; min-width: 0; }
+.stack { display: flex; flex-direction: column; }
+.gap-8 { gap: 8px; }
+.gap-12 { gap: 12px; }
+.gap-16 { gap: 16px; }
+.gap-20 { gap: 20px; }
+.gap-24 { gap: 24px; }
+
+/* Persistent deck controls (outside the scaled canvas) --------------------- */
+.deck-ui {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 16px;
+  display: flex;
+  justify-content: center;
+  z-index: 50;
+  pointer-events: none;
+  font-family: var(--font-body);
+}
+.deck-dock {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 9px;
+  border-radius: 999px;
+  background: rgba(10, 10, 10, .8);
+  border: 1px solid rgba(255, 255, 255, .15);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, .55);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+.nav-btn {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, .16);
+  background: rgba(255, 255, 255, .04);
+  color: var(--fg-strong);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: background .18s, border-color .18s;
+}
+.nav-btn:hover { background: rgba(255, 255, 255, .12); border-color: rgba(255, 255, 255, .32); }
+.nav-btn:focus-visible { outline: 2px solid var(--ice); outline-offset: 2px; }
+.nav-btn:disabled { opacity: .3; cursor: default; }
+.deck-count {
+  min-width: 74px;
+  text-align: center;
+  font-size: 13px;
+  letter-spacing: .1em;
+  color: var(--fg-muted);
+  font-variant-numeric: tabular-nums;
+}
+.deck-progress { display: flex; align-items: center; gap: 4px; margin: 0 4px; }
+.deck-progress button {
+  width: 9px;
+  height: 9px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, .2);
+  cursor: pointer;
+  transition: width .2s var(--ease), background .2s;
+}
+.deck-progress button:hover { background: rgba(255, 255, 255, .45); }
+.deck-progress button.is-on { width: 24px; background: var(--ice); }
+.deck-progress button:focus-visible { outline: 2px solid var(--ice); outline-offset: 2px; }
+.deck-hint {
+  position: fixed;
+  left: 22px;
+  bottom: 26px;
+  z-index: 49;
+  font-size: 13px;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, .36);
+  pointer-events: none;
+}
+@media (max-width: 760px) {
+  .deck-hint { display: none; }
+  .deck-ui { bottom: 8px; }
+  .deck-progress { display: none; }
+}
+noscript {
+  position: fixed;
+  inset: auto 0 70px 0;
+  text-align: center;
+  color: var(--fg-muted);
+  font-size: 16px;
+  z-index: 60;
+}
+@media (prefers-reduced-motion: reduce) {
+  .slide, .reveal { transition: none !important; }
+  .slide { transform: none; }
+  .reveal { opacity: 1; transform: none; }
+}
+</style>
+<style>
+/* Slide 01 · Cover --------------------------------------------------------- */
+.cover { padding-top: 44px; }
+.cover-main {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 1.2fr .8fr;
+  gap: 60px;
+  align-items: center;
+  margin-top: 8px;
+}
+.cover-title {
+  font-family: var(--font-display);
+  font-weight: 400;
+  font-size: 132px;
+  line-height: .94;
+  letter-spacing: .005em;
+  color: var(--fg-strong);
+  text-wrap: balance;
+  margin-top: 12px;
+}
+.cover-lede {
+  max-width: 980px;
+  margin-top: 28px;
+  font-size: 34px;
+  line-height: 1.4;
+  color: var(--fg-muted);
+  text-wrap: pretty;
+}
+.cover-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 16px; margin-top: 34px; }
+.cover-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 18px;
+  border-radius: 999px;
+  border: 1px solid rgba(155, 209, 245, .3);
+  background: rgba(155, 209, 245, .08);
+  color: var(--ice-strong);
+  font-size: 25px;
+  text-decoration: none;
+  transition: background .18s, border-color .18s;
+}
+.cover-link:hover { background: rgba(155, 209, 245, .15); border-color: rgba(155, 209, 245, .5); }
+.cover-link:focus-visible { outline: 2px solid var(--ice); outline-offset: 3px; }
+.cover-stack { display: flex; flex-direction: column; gap: 14px; position: relative; padding-left: 26px; }
+.cover-stack::before {
+  content: "";
+  position: absolute;
+  left: 8px;
+  top: 24px;
+  bottom: 24px;
+  width: 1px;
+  background: linear-gradient(180deg, rgba(61, 220, 132, .55), rgba(155, 209, 245, .45), rgba(255, 255, 255, .18));
+}
+.cover-stack-label {
+  font-size: 24px;
+  text-transform: uppercase;
+  letter-spacing: .16em;
+  color: var(--fg-subtle);
+  margin-bottom: 4px;
+}
+.s-folder {
+  display: grid;
+  grid-template-columns: 56px 1fr;
+  gap: 16px;
+  align-items: center;
+  padding: 18px 20px;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, .028);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-sm);
+}
+.s-folder.one { background: linear-gradient(180deg, rgba(61, 220, 132, .085), rgba(61, 220, 132, .02)); border-color: rgba(61, 220, 132, .28); }
+.s-folder.two { background: linear-gradient(180deg, rgba(155, 209, 245, .08), rgba(155, 209, 245, .02)); border-color: rgba(155, 209, 245, .24); }
+.folder-glyph {
+  width: 54px;
+  height: 54px;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  background: rgba(255, 255, 255, .055);
+  color: var(--fg-muted);
+}
+.s-folder.one .folder-glyph { color: var(--success); background: rgba(61, 220, 132, .12); }
+.s-folder.two .folder-glyph { color: var(--ice); background: rgba(155, 209, 245, .12); }
+.folder-glyph svg { width: 30px; height: 30px; }
+.s-folder .f-path { font-size: 27px; color: var(--fg-strong); line-height: 1.2; }
+.s-folder .f-sub { margin-top: 5px; font-size: 24px; color: var(--fg-muted); }
+
+/* Slide 02 · Problem ------------------------------------------------------- */
+.s2-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 20px; }
+.s2-main { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 200px 1fr; gap: 22px; }
+.s2-panel { padding: 24px 28px; display: flex; flex-direction: column; gap: 14px; }
+.s2-panel-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 25px;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  color: var(--fg-muted);
+}
+.s2-panel-head svg { width: 28px; height: 28px; color: var(--fg-muted); }
+.s2-term {
+  padding: 11px 16px;
+  border-radius: 10px;
+  background: #080808;
+  border: 1px solid var(--border-subtle);
+  font-size: 25px;
+  color: var(--fg);
+  white-space: nowrap;
+}
+.s2-term .dollar { color: var(--ice); }
+.s2-tree {
+  flex: 1;
+  padding: 16px 20px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, .025);
+  border: 1px dashed var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 26px;
+}
+.tree-line { display: flex; align-items: center; gap: 10px; color: var(--fg); }
+.tree-line.indent { margin-left: 26px; }
+.tree-line.deeper { margin-left: 52px; }
+.tree-line svg { width: 27px; height: 27px; color: var(--fg-subtle); }
+.tree-line.hot svg { color: var(--ice); }
+.tree-line .tree-note { margin-left: auto; font-size: 24px; color: var(--warn); }
+.s2-status { margin-top: auto; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.s2-gap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  text-align: center;
+  color: var(--fg-subtle);
+  font-size: 24px;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  line-height: 1.3;
+}
+.s2-gap-line { width: 1px; flex: 1; background: repeating-linear-gradient(180deg, var(--border) 0 8px, transparent 8px 16px); }
+.s2-gap-mark {
+  width: 78px;
+  height: 78px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  border: 1px solid rgba(255, 95, 86, .35);
+  background: rgba(255, 95, 86, .08);
+  color: var(--danger);
+}
+.s2-gap-mark svg { width: 34px; height: 34px; }
+.s2-result {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 15px 24px;
+  border-radius: 14px;
+  background: rgba(251, 191, 36, .075);
+  border: 1px solid rgba(251, 191, 36, .26);
+  font-size: 26px;
+  line-height: 1.34;
+  color: var(--fg);
+}
+.s2-result svg { width: 32px; height: 32px; color: var(--warn); flex: none; }
+
+/* Slide 03 · Priority ------------------------------------------------------ */
+.s3-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: 1.38fr .62fr; gap: 24px; }
+.s3-stack { display: flex; flex-direction: column; gap: 14px; min-height: 0; }
+.s3-rank {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 88px 1fr auto;
+  align-items: center;
+  gap: 20px;
+  padding: 16px 24px;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, .026);
+  border: 1px solid var(--border-subtle);
+}
+.s3-rank.top { background: linear-gradient(180deg, rgba(61, 220, 132, .085), rgba(61, 220, 132, .025)); border-color: rgba(61, 220, 132, .3); }
+.s3-rank .num { font-family: var(--font-display); font-size: 56px; line-height: 1; color: var(--fg-subtle); }
+.s3-rank.top .num { color: var(--success); }
+.s3-rank .folder-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.s3-rank .folder-row svg { width: 28px; height: 28px; color: var(--fg-subtle); }
+.s3-rank.top .folder-row svg { color: var(--success); }
+.s3-rank .path { font-size: 27px; }
+.s3-rank .desc { margin-top: 6px; font-size: 25px; color: var(--fg-muted); line-height: 1.32; }
+.s3-badges { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+.s3-rules { padding: 26px 26px; display: flex; flex-direction: column; gap: 14px; min-height: 0; }
+.s3-rules h3 { font-family: var(--font-display); font-weight: 400; font-size: 38px; line-height: 1.04; color: var(--fg-strong); }
+.s3-rule { display: flex; align-items: flex-start; gap: 13px; font-size: 25px; line-height: 1.34; color: var(--fg-muted); }
+.s3-rule .rn {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  margin-top: 1px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  display: grid;
+  place-items: center;
+  font-family: var(--font-display);
+  font-size: 21px;
+  color: var(--ice);
+}
+.s3-slug {
+  margin-top: auto;
+  padding: 13px 15px;
+  border-radius: 12px;
+  background: rgba(155, 209, 245, .075);
+  border: 1px solid rgba(155, 209, 245, .2);
+  font-size: 24px;
+  line-height: 1.34;
+  color: var(--fg-muted);
+}
+
+/* Slide 04 · Anatomy ------------------------------------------------------- */
+.s4-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: .95fr 1.05fr; gap: 24px; }
+.s4-tree { padding: 24px 26px; display: flex; flex-direction: column; gap: 12px; }
+.s4-root { display: flex; align-items: center; gap: 12px; font-size: 30px; color: var(--fg-strong); margin-bottom: 2px; }
+.s4-root svg { width: 30px; height: 30px; color: var(--ice); }
+.s4-item {
+  display: grid;
+  grid-template-columns: 235px 1fr;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 15px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, .028);
+  font-size: 26px;
+}
+.s4-item.hot { background: rgba(155, 209, 245, .1); border: 1px solid rgba(155, 209, 245, .26); }
+.s4-item .file { display: flex; align-items: center; gap: 10px; color: var(--fg-strong); }
+.s4-item .file svg { width: 26px; height: 26px; color: var(--fg-subtle); }
+.s4-item.hot .file { color: var(--ice-strong); }
+.s4-item.hot .file svg { color: var(--ice); }
+.s4-item .note { color: var(--fg-muted); font-size: 24px; line-height: 1.3; }
+.s4-foot { margin-top: auto; padding-top: 8px; font-size: 24px; line-height: 1.34; color: var(--fg-muted); }
+.s4-code { display: flex; flex-direction: column; overflow: hidden; }
+.s4-codebar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 15px 24px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, .025);
+  font-size: 24px;
+  color: var(--fg-muted);
+}
+.s4-codebar svg { width: 25px; height: 25px; }
+.s4-pre {
+  margin: 0;
+  padding: 18px 28px;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  font-family: var(--font-body);
+  font-size: 26px;
+  line-height: 1.5;
+  color: var(--fg);
+}
+.s4-pre code { display: block; }
+.s4-pre .k { color: var(--ice); }
+.s4-pre .d { color: var(--fg-subtle); }
+.s4-pre .h { color: var(--fg-strong); }
+
+/* Slide 05 · Discovery ----------------------------------------------------- */
+.s5-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 18px; }
+.s5-steps { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
+.s5-step { padding: 20px 20px; border-radius: 16px; display: flex; flex-direction: column; gap: 10px; min-height: 286px; }
+.s5-step .top { display: flex; align-items: center; justify-content: space-between; }
+.s5-step .n { font-family: var(--font-display); font-size: 40px; line-height: 1; color: var(--ice); }
+.s5-step .top svg { width: 30px; height: 30px; color: var(--fg-subtle); }
+.s5-step h3 { font-family: var(--font-display); font-weight: 400; font-size: 34px; line-height: 1.04; color: var(--fg-strong); }
+.s5-step p { font-size: 24px; line-height: 1.36; color: var(--fg-muted); }
+.s5-why { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.s5-why-card { padding: 18px 24px; border-radius: 16px; display: flex; flex-direction: column; gap: 10px; }
+.s5-why-card h4 { margin: 0; font-family: var(--font-display); font-weight: 400; font-size: 31px; color: var(--fg-strong); }
+.s5-why-card p { font-size: 24px; line-height: 1.34; color: var(--fg-muted); }
+.s5-demo { display: flex; align-items: center; gap: 14px; padding: 12px 14px; border-radius: 12px; background: rgba(255, 255, 255, .03); font-size: 24px; flex-wrap: wrap; }
+.s5-demo svg { width: 26px; height: 26px; color: var(--fg-subtle); }
+.s5-demo .arrow { color: var(--fg-subtle); }
+
+/* Slide 06 · Toggle -------------------------------------------------------- */
+.s6-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 18px; }
+.s6-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 22px; }
+.toggle-card {
+  padding: 26px 28px;
+  border-radius: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  transition: border-color .25s, background .25s;
+}
+.toggle-card[data-state="on"] { background: linear-gradient(180deg, rgba(61, 220, 132, .075), rgba(61, 220, 132, .018)); border-color: rgba(61, 220, 132, .3); }
+.toggle-card[data-state="off"] { background: linear-gradient(180deg, rgba(255, 255, 255, .032), rgba(255, 255, 255, .01)); border-color: var(--border-subtle); }
+.toggle-head { display: flex; align-items: center; gap: 12px; font-size: 24px; letter-spacing: .1em; text-transform: uppercase; color: var(--fg-muted); }
+.toggle-head svg { width: 28px; height: 28px; }
+.tc-path { font-size: 29px; color: var(--fg-strong); }
+.tc-desc { font-size: 25px; line-height: 1.38; color: var(--fg-muted); }
+.tc-bottom { margin-top: auto; display: flex; align-items: center; justify-content: space-between; gap: 18px; padding-top: 8px; }
+.tc-status { font-size: 25px; line-height: 1.34; color: var(--fg-muted); }
+.tc-status b { color: var(--fg-strong); }
+.tg-side { display: flex; align-items: center; gap: 14px; flex: none; }
+.tg-label { font-family: var(--font-display); font-size: 30px; color: var(--fg-muted); min-width: 54px; text-align: right; }
+.toggle-card[data-state="on"] .tg-label { color: var(--success); }
+.tg {
+  flex: none;
+  width: 86px;
+  height: 46px;
+  border-radius: 999px;
+  border: 1px solid #4d4d4d;
+  background: #1b1b1b;
+  position: relative;
+  cursor: pointer;
+  transition: background .22s, border-color .22s;
+}
+.tg .knob {
+  position: absolute;
+  top: 5px;
+  left: 5px;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: #8b8b8b;
+  transition: transform .24s var(--ease), background .22s;
+}
+.tg[aria-checked="true"] { background: rgba(61, 220, 132, .24); border-color: rgba(61, 220, 132, .55); }
+.tg[aria-checked="true"] .knob { transform: translateX(40px); background: var(--success); }
+.tg:focus-visible { outline: 2px solid var(--ice); outline-offset: 3px; }
+.s6-foot {
+  padding: 13px 20px;
+  border-radius: 12px;
+  background: rgba(155, 209, 245, .07);
+  border: 1px solid rgba(155, 209, 245, .18);
+  font-size: 24px;
+  line-height: 1.32;
+  color: var(--fg-muted);
+}
+
+/* Slide 07 · Collisions ---------------------------------------------------- */
+.s7-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: 1.35fr .65fr; gap: 22px; }
+.s7-stack { display: flex; flex-direction: column; gap: 14px; min-height: 0; }
+.s7-row {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 70px 1fr auto;
+  align-items: center;
+  gap: 16px;
+  padding: 14px 22px;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, .025);
+  border: 1px solid var(--border-subtle);
+}
+.s7-row.top { background: linear-gradient(180deg, rgba(61, 220, 132, .085), rgba(61, 220, 132, .022)); border-color: rgba(61, 220, 132, .3); }
+.s7-row .num { font-family: var(--font-display); font-size: 44px; line-height: 1; color: var(--fg-subtle); }
+.s7-row.top .num { color: var(--success); }
+.s7-row .path { font-size: 26px; margin-bottom: 6px; }
+.s7-row .desc { font-size: 24px; color: var(--fg-muted); line-height: 1.3; }
+.s7-side { display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+.s7-card { padding: 16px 20px; border-radius: 16px; display: flex; flex-direction: column; gap: 8px; }
+.s7-card h3 { margin: 0; font-family: var(--font-display); font-weight: 400; font-size: 32px; line-height: 1.05; color: var(--fg-strong); }
+.s7-checkrow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, .03);
+  font-size: 23px;
+  color: var(--fg-muted);
+}
+.s7-checkrow svg { width: 24px; height: 24px; color: var(--success); }
+.s7-note { margin-top: 4px; font-size: 23px; line-height: 1.32; color: var(--fg-muted); }
+.s7-def {
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: rgba(155, 209, 245, .075);
+  border: 1px solid rgba(155, 209, 245, .18);
+  font-size: 23px;
+  line-height: 1.34;
+  color: var(--fg-muted);
+}
+
+/* Slide 08 · Containment --------------------------------------------------- */
+.s8-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: 1.06fr .94fr; gap: 22px; }
+.s8-fence { padding: 22px 24px; display: flex; flex-direction: column; }
+.s8-outer {
+  flex: 1;
+  border: 1px dashed rgba(155, 209, 245, .42);
+  border-radius: 14px;
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.s8-label { font-size: 24px; line-height: 1.25; color: var(--fg-muted); }
+.s8-label b { color: var(--ice-strong); }
+.s8-mid {
+  flex: 1;
+  border: 1px solid rgba(251, 191, 36, .42);
+  border-radius: 12px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: rgba(251, 191, 36, .03);
+}
+.s8-inner {
+  flex: 1;
+  border: 1px solid rgba(61, 220, 132, .42);
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: flex;
+  align-items: center;
+  align-content: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  background: rgba(61, 220, 132, .035);
+}
+.file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, .055);
+  font-size: 24px;
+  color: var(--fg-strong);
+}
+.file-chip svg { width: 23px; height: 23px; color: var(--success); }
+.s8-side { display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+.s8-card { padding: 16px 20px; border-radius: 16px; display: flex; flex-direction: column; gap: 8px; }
+.s8-card h3 { margin: 0; font-family: var(--font-display); font-weight: 400; font-size: 30px; line-height: 1.05; color: var(--fg-strong); display: flex; align-items: center; gap: 10px; }
+.s8-card h3 svg { width: 26px; height: 26px; }
+.s8-li { display: flex; align-items: flex-start; gap: 10px; font-size: 24px; line-height: 1.32; color: var(--fg-muted); }
+.s8-li svg { width: 24px; height: 24px; margin-top: 3px; flex: none; }
+.s8-li .path { font-size: 23px; }
+.s8-tip {
+  margin-top: auto;
+  padding: 13px 16px;
+  border-radius: 12px;
+  background: rgba(251, 191, 36, .075);
+  border: 1px solid rgba(251, 191, 36, .24);
+  font-size: 23px;
+  line-height: 1.34;
+  color: var(--fg-muted);
+}
+</style>
+<style>
+/* Slide 09 · Read-only contract -------------------------------------------- */
+.s9-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 16px; }
+.s9-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 22px; }
+.contract { padding: 20px 24px; display: flex; flex-direction: column; }
+.contract-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 6px;
+  font-family: var(--font-display);
+  font-size: 36px;
+  line-height: 1.05;
+  color: var(--fg-strong);
+}
+.contract-head svg { width: 30px; height: 30px; }
+.contract-list { display: flex; flex-direction: column; }
+.contract-row {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  padding: 10px 2px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 25px;
+  color: var(--fg-muted);
+}
+.contract-row:first-child { border-top: 0; }
+.contract-row svg { width: 26px; height: 26px; flex: none; }
+.s9-foot {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 13px 20px;
+  border-radius: 12px;
+  background: rgba(155, 209, 245, .07);
+  border: 1px solid rgba(155, 209, 245, .18);
+  font-size: 24px;
+  line-height: 1.32;
+  color: var(--fg-muted);
+}
+.s9-foot svg { width: 28px; height: 28px; color: var(--ice); flex: none; }
+
+/* Slide 10 · Surfaces ------------------------------------------------------ */
+.s10-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: 1.38fr .62fr; gap: 22px; }
+.ui { padding: 18px 20px; display: flex; flex-direction: column; gap: 10px; overflow: hidden; }
+.ui-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.ui-title { display: flex; align-items: center; gap: 10px; font-family: var(--font-display); font-size: 34px; line-height: 1; color: var(--fg-strong); }
+.ui-title svg { width: 28px; height: 28px; color: var(--ice); }
+.ui-card {
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, .03);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.ui-skill-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.ui-skill-name { font-size: 27px; color: var(--fg-strong); }
+.ui-skill-path { font-size: 23px; color: var(--fg-subtle); word-break: break-all; line-height: 1.25; }
+.ui-actions { margin-left: auto; display: flex; align-items: center; gap: 10px; font-size: 23px; color: var(--fg-muted); }
+.mini-tg {
+  width: 52px;
+  height: 28px;
+  border-radius: 999px;
+  background: #1c1c1c;
+  border: 1px solid #4a4a4a;
+  position: relative;
+  display: inline-block;
+  flex: none;
+}
+.mini-tg::after {
+  content: "";
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #8c8c8c;
+}
+.mini-tg.on { background: rgba(61, 220, 132, .25); border-color: rgba(61, 220, 132, .55); }
+.mini-tg.on::after { left: 28px; background: var(--success); }
+.ui-skipped {
+  margin-top: 2px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, .02);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.ui-skip-head { font-size: 22px; letter-spacing: .1em; text-transform: uppercase; color: var(--fg-subtle); margin-bottom: 2px; }
+.ui-skip-row { display: flex; align-items: baseline; justify-content: space-between; gap: 14px; font-size: 22px; line-height: 1.25; color: var(--fg-muted); }
+.ui-skip-row .sp { color: var(--fg-strong); word-break: break-all; }
+.ui-skip-row .reason { color: var(--warn); text-align: right; flex: none; }
+.s10-side { display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+.s10-card { padding: 13px 16px; border-radius: 16px; display: flex; flex-direction: column; gap: 6px; }
+.s10-card h3 { margin: 0; font-family: var(--font-display); font-weight: 400; font-size: 29px; line-height: 1.05; color: var(--fg-strong); }
+.s10-tool { display: flex; align-items: center; gap: 10px; font-size: 23px; line-height: 1.3; color: var(--fg-muted); }
+.s10-tool .path { font-size: 23px; }
+.s10-tool svg { width: 24px; height: 24px; color: var(--ice); flex: none; }
+.s10-small { font-size: 22px; line-height: 1.3; color: var(--fg-muted); }
+.s10-small b { color: var(--fg-strong); }
+
+/* Slide 11 · Toolset policy ------------------------------------------------ */
+.s11-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 16px; }
+.s11-top { flex: 1; min-height: 0; display: grid; grid-template-columns: .92fr 1.06fr .92fr; gap: 16px; }
+.s11-card { padding: 20px 22px; border-radius: 16px; display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+.s11-card h3 { margin: 0; font-family: var(--font-display); font-weight: 400; font-size: 31px; line-height: 1.05; color: var(--fg-strong); }
+.s11-code {
+  padding: 13px 15px;
+  border-radius: 12px;
+  background: #080808;
+  border: 1px solid var(--border-subtle);
+  font-size: 24px;
+  line-height: 1.45;
+  color: var(--fg);
+}
+.s11-code .k { color: var(--ice); }
+.s11-branch { display: flex; flex-direction: column; gap: 12px; justify-content: center; flex: 1; }
+.branch-row {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  font-size: 24px;
+  line-height: 1.3;
+  color: var(--fg);
+}
+.branch-row.good { background: rgba(61, 220, 132, .08); border: 1px solid rgba(61, 220, 132, .28); }
+.branch-row.blocked { background: rgba(251, 191, 36, .07); border: 1px solid rgba(251, 191, 36, .24); }
+.branch-row svg { width: 26px; height: 26px; flex: none; }
+.tool-rack { display: flex; flex-wrap: wrap; gap: 10px; }
+.tool-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 13px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, .04);
+  font-size: 24px;
+  color: var(--fg-muted);
+}
+.tool-pill svg { width: 22px; height: 22px; }
+.tool-pill.on svg { color: var(--success); }
+.tool-pill.off { color: var(--fg-subtle); border: 1px solid rgba(255, 95, 86, .24); }
+.tool-pill.off svg { color: var(--danger); }
+.s11-small { font-size: 23px; line-height: 1.34; color: var(--fg-muted); margin-top: auto; }
+.s11-bottom { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+.s11-mini { padding: 13px 18px; border-radius: 14px; font-size: 24px; line-height: 1.32; color: var(--fg-muted); }
+.s11-mini b { display: block; margin-bottom: 3px; color: var(--fg-strong); font-family: var(--font-display); font-size: 27px; }
+
+/* Slide 12 · npx cheat sheet ----------------------------------------------- */
+.s12-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 14px; }
+.term-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.term-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 11px 22px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, .025);
+  font-size: 23px;
+  letter-spacing: .06em;
+  color: var(--fg-muted);
+}
+.term-head .th-left { display: flex; align-items: center; gap: 10px; }
+.term-head svg { width: 24px; height: 24px; color: var(--ice); }
+.term-row {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 1.28fr .72fr;
+  align-items: center;
+  gap: 24px;
+  padding: 12px 22px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.term-row:last-child { border-bottom: 0; }
+.term-cmd { font-size: 29px; line-height: 1.25; color: var(--fg-strong); white-space: nowrap; }
+.term-cmd .prompt { color: var(--ice); margin-right: 10px; }
+.term-sub { margin-top: 7px; font-size: 23px; color: var(--fg-subtle); }
+.term-out { display: flex; align-items: center; gap: 12px; font-size: 23px; line-height: 1.3; color: var(--fg-muted); }
+.term-out .mark { width: 38px; height: 38px; border-radius: 50%; display: grid; place-items: center; flex: none; }
+.term-out.ok .mark { background: rgba(61, 220, 132, .12); color: var(--success); }
+.term-out.warn .mark { background: rgba(251, 191, 36, .1); color: var(--warn); }
+.term-out .mark svg { width: 24px; height: 24px; }
+.term-out b { display: block; color: var(--fg-strong); font-size: 24px; }
+.s12-foot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 18px;
+  border-radius: 12px;
+  background: rgba(155, 209, 245, .07);
+  border: 1px solid rgba(155, 209, 245, .18);
+  font-size: 23px;
+  line-height: 1.32;
+  color: var(--fg-muted);
+}
+.s12-foot svg { width: 26px; height: 26px; color: var(--ice); flex: none; }
+
+/* Slide 13 · Cross-platform ------------------------------------------------ */
+.s13-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 14px; }
+.os-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+.os-card { padding: 18px 20px; border-radius: 16px; display: flex; flex-direction: column; gap: 10px; }
+.os-name { display: flex; align-items: center; justify-content: space-between; font-family: var(--font-display); font-size: 40px; line-height: 1; color: var(--fg-strong); margin-bottom: 2px; }
+.os-name svg { width: 30px; height: 30px; color: var(--fg-subtle); }
+.os-path-block {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, .03);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.os-path-label { font-size: 21px; letter-spacing: .12em; text-transform: uppercase; color: var(--fg-subtle); }
+.os-path-block code { font-family: var(--font-body); font-size: 23px; line-height: 1.28; color: var(--fg-strong); word-break: break-all; }
+.os-note { margin-top: auto; font-size: 22px; color: var(--fg-subtle); line-height: 1.3; }
+.s13-notes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+.note-card { display: flex; align-items: flex-start; gap: 10px; padding: 12px 16px; border-radius: 14px; font-size: 22px; line-height: 1.34; color: var(--fg-muted); }
+.note-card svg { width: 24px; height: 24px; color: var(--ice); flex: none; margin-top: 2px; }
+
+/* Slide 14 · Enablement ---------------------------------------------------- */
+.s14-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: 1.18fr .82fr; gap: 20px; }
+.flow { padding: 20px 22px; display: flex; flex-direction: column; justify-content: center; gap: 14px; min-height: 0; }
+.flow-q { display: flex; align-items: center; gap: 10px; font-size: 26px; color: var(--fg-strong); }
+.flow-q .step { font-family: var(--font-display); font-size: 28px; color: var(--ice); }
+.flow-branches { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.flow-branches.three { grid-template-columns: 1.3fr .8fr .85fr; }
+.flow-branch {
+  padding: 12px 14px;
+  border-radius: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 24px;
+  line-height: 1.3;
+  color: var(--fg-muted);
+}
+.flow-branch .res { font-family: var(--font-display); font-size: 30px; flex: none; }
+.flow-branch.on { background: rgba(61, 220, 132, .08); border: 1px solid rgba(61, 220, 132, .28); }
+.flow-branch.on .res { color: var(--success); }
+.flow-branch.off { background: rgba(255, 255, 255, .025); border: 1px solid var(--border-subtle); }
+.flow-branch.off .res { color: var(--fg-subtle); }
+.flow-branch.hot { background: rgba(61, 220, 132, .11); border-color: rgba(61, 220, 132, .5); }
+.flow-divider { display: flex; align-items: center; gap: 12px; font-size: 23px; color: var(--fg-subtle); }
+.flow-divider::before, .flow-divider::after { content: ""; height: 1px; flex: 1; background: var(--border-subtle); }
+.s14-side { padding: 22px 24px; display: flex; flex-direction: column; gap: 14px; min-height: 0; }
+.s14-side h3 { margin: 0; font-family: var(--font-display); font-weight: 400; font-size: 36px; line-height: 1.05; color: var(--fg-strong); }
+.s14-quote { font-size: 25px; line-height: 1.42; color: var(--fg-muted); }
+.s14-quote b { color: var(--fg-strong); }
+.s14-flag {
+  margin-top: auto;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(155, 209, 245, .075);
+  border: 1px solid rgba(155, 209, 245, .18);
+  font-size: 23px;
+  line-height: 1.34;
+  color: var(--fg-muted);
+}
+
+/* Slide 15 · Roadmap ------------------------------------------------------- */
+.s15-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 14px; }
+.road-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: 1.04fr .95fr .95fr; gap: 16px; }
+.road-card { padding: 18px 20px; border-radius: 16px; display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+.road-card.now { background: linear-gradient(180deg, rgba(61, 220, 132, .075), rgba(61, 220, 132, .015)); border-color: rgba(61, 220, 132, .3); }
+.road-card.never { background: linear-gradient(180deg, rgba(255, 255, 255, .028), rgba(255, 255, 255, .008)); }
+.road-head { display: flex; flex-direction: column; gap: 8px; }
+.road-head h3 { margin: 0; font-family: var(--font-display); font-weight: 400; font-size: 35px; line-height: 1; color: var(--fg-strong); }
+.road-list { display: flex; flex-direction: column; gap: 7px; }
+.road-item { display: flex; align-items: flex-start; gap: 10px; font-size: 24px; line-height: 1.32; color: var(--fg-muted); }
+.road-item svg { width: 23px; height: 23px; flex: none; margin-top: 3px; }
+.road-note { margin-top: auto; font-size: 22px; line-height: 1.3; color: var(--fg-subtle); }
+.s15-foot { display: grid; grid-template-columns: 1.35fr .65fr; gap: 14px; }
+.measure { padding: 13px 18px; border-radius: 14px; font-size: 23px; line-height: 1.34; color: var(--fg-muted); }
+.measure b { display: block; margin-bottom: 2px; font-family: var(--font-display); font-size: 26px; color: var(--fg-strong); }
+
+/* Slide 16 · Closing ------------------------------------------------------- */
+.close { padding-top: 44px; }
+.close-main { flex: 1; min-height: 0; display: grid; grid-template-columns: 1.05fr .95fr; gap: 52px; align-items: center; }
+.close-title {
+  font-family: var(--font-display);
+  font-weight: 400;
+  font-size: 92px;
+  line-height: 1.02;
+  color: var(--fg-strong);
+  text-wrap: balance;
+}
+.close-lede { margin-top: 22px; font-size: 29px; line-height: 1.42; color: var(--fg-muted); max-width: 800px; text-wrap: pretty; }
+.close-list { display: flex; flex-direction: column; gap: 12px; }
+.close-item {
+  display: grid;
+  grid-template-columns: 58px 1fr;
+  gap: 14px;
+  padding: 14px 16px;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, .026);
+  border: 1px solid var(--border-subtle);
+}
+.close-item .n { font-family: var(--font-display); font-size: 36px; line-height: 1; color: var(--ice); }
+.close-item .t { font-size: 26px; line-height: 1.38; color: var(--fg-muted); }
+.close-item .t b { color: var(--fg-strong); }
+.close-link { margin-top: 18px; }
+</style>
+</head>
+<body>
+<div id="viewport">
+<div id="stage">
+<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden">
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5h3.7l2 2h7.3A2.5 2.5 0 0 1 21 9.5v7A2.5 2.5 0 0 1 18.5 19h-13A2.5 2.5 0 0 1 3 16.5z"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h7l5 5v13H6z"/><path d="M13 3v5h5"/></symbol>
+  <symbol id="i-terminal" viewBox="0 0 24 24"><path d="m5 8 5 4-5 4"/><path d="M12 17h7"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12.2 2.7 2.7L16 9.2"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6m0-6-6 6"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4 3.5 19h17z"/><path d="M12 9.5v4.5"/><path d="M12 16.4v.2"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="9.5" rx="2"/><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 5 6v5.3c0 4.4 2.8 7.7 7 9 4.2-1.3 7-4.6 7-9V6z"/><path d="m9 12 2.2 2.2L15.3 10"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12S6 5.8 12 5.8 21.5 12 21.5 12 18 18.2 12 18.2 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.7"/></symbol>
+  <symbol id="i-eye-off" viewBox="0 0 24 24"><path d="M4 4 20 20"/><path d="M9.9 6.2A9.7 9.7 0 0 1 12 5.8c6 0 9.5 6.2 9.5 6.2a17 17 0 0 1-3.2 3.8M6.4 7.5A16.7 16.7 0 0 0 2.5 12s3.5 6.2 9.5 6.2c1 0 2-.2 2.9-.5"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/></symbol>
+  <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M8 20h8M12 16.5V20"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6"/><path d="M12 7.5v.2"/></symbol>
+</svg>
+
+<!-- 01 · Cover -->
+<section class="slide cover" id="slide-1" data-screen-label="01 Cover" aria-label="Slide 1 of 16: Cover">
+  <header class="chrome">
+    <div class="brand"><img src="../../static/icons/Zephyrus-Mark.png" alt="">ZEPHYRUS</div>
+    <div class="deck-tag">Plan explainer · rookie walkthrough</div>
+  </header>
+  <div class="cover-main">
+    <div>
+      <div class="kicker reveal" style="--i:0">Plan explainer · for a first-time reader</div>
+      <h1 class="cover-title reveal" style="--i:1">Skills you already have, finally seen.</h1>
+      <p class="cover-lede reveal" style="--i:2">How Zephyrus learns to read your global skill folders — without copying, importing, or duplicating a single file.</p>
+      <div class="cover-actions reveal" style="--i:3">
+        <span class="pill ice no-dot">Slice 1 · discover · list · load on request</span>
+        <a class="cover-link" href="./global-user-skills.md">Read the full plan <svg class="ic"><use href="#i-arrow"/></svg></a>
+      </div>
+    </div>
+    <div class="cover-stack reveal" style="--i:4">
+      <div class="cover-stack-label">Lookup order · first match wins</div>
+      <div class="s-folder one">
+        <div class="folder-glyph"><svg class="ic"><use href="#i-folder"/></svg></div>
+        <div><div class="f-path">data/skills</div><div class="f-sub">Managed library · writable · always wins</div></div>
+      </div>
+      <div class="s-folder two">
+        <div class="folder-glyph"><svg class="ic"><use href="#i-folder"/></svg></div>
+        <div><div class="f-path">~/.zephyrus/skills</div><div class="f-sub">Zephyrus global · read-only · on by default</div></div>
+      </div>
+      <div class="s-folder three">
+        <div class="folder-glyph"><svg class="ic"><use href="#i-folder"/></svg></div>
+        <div><div class="f-path">~/.agents/skills</div><div class="f-sub">npx global · read-only · off until enabled</div></div>
+      </div>
+    </div>
+  </div>
+  <div class="folio"><b>01</b><span>/ 16</span></div>
+</section>
+
+<!-- 02 · Problem -->
+<section class="slide" id="slide-2" data-screen-label="02 Problem" aria-label="Slide 2 of 16: The problem">
+  <header class="chrome">
+    <div class="brand"><img src="../../static/icons/Zephyrus-Mark.png" alt="">ZEPHYRUS</div>
+    <div class="deck-tag">Global user skills · plan explainer</div>
+  </header>
+  <div class="slide-head">
+    <div class="kicker reveal">The problem</div>
+    <h2 class="title reveal" style="--i:1">Install once. Zephyrus sees nothing.</h2>
+    <p class="lede reveal" style="--i:2">npx skills puts skills in your home folder. Zephyrus only looks inside its own data folder — so you import them by hand, and end up with duplicates.</p>
+  </div>
+  <div class="content">
+    <div class="s2-wrap">
+      <div class="s2-main">
+        <div class="panel s2-panel reveal" style="--i:3">
+          <div class="s2-panel-head"><svg class="ic"><use href="#i-terminal"/></svg>Where npx installs</div>
+          <div class="s2-term"><span class="dollar">$</span> npx skills add -g &lt;source&gt;</div>
+          <div class="s2-tree">
+            <div class="tree-line"><svg class="ic"><use href="#i-folder"/></svg>~/.agents/skills/</div>
+            <div class="tree-line indent hot"><svg class="ic"><use href="#i-folder"/></svg>code-review/</div>
+            <div class="tree-line deeper hot"><svg class="ic"><use href="#i-file"/></svg>SKILL.md</div>
+          </div>
+          <div class="s2-status"><span class="pill warn">invisible to Zephyrus</span></div>
+        </div>
+        <div class="s2-gap reveal" style="--i:4">
+          <div class="s2-gap-line"></div>
+          <div class="s2-gap-mark"><svg class="ic"><use href="#i-eye-off"/></svg></div>
+          <div>never<br>scanned</div>
+          <div class="s2-gap-line"></div>
+        </div>
+        <div class="panel s2-panel reveal" style="--i:5">
+          <div class="s2-panel-head"><svg class="ic"><use href="#i-shield"/></svg>Where Zephyrus looks</div>
+          <div class="s2-tree">
+            <div class="tree-line"><svg class="ic"><use href="#i-folder"/></svg>data/skills/</div>
+            <div class="tree-line indent hot"><svg class="ic"><use href="#i-folder"/></svg>imported/</div>
+            <div class="tree-line deeper hot"><svg class="ic"><use href="#i-file"/></svg>SKILL.md <span class="tree-note">manual copy</span></div>
+          </div>
+          <div class="s2-status"><span class="pill">only this folder is read</span></div>
+        </div>
+      </div>
+      <div class="s2-result reveal" style="--i:6">
+        <svg class="ic"><use href="#i-alert"/></svg>
+        <div><span class="strong">The result:</span> you copy skills by hand, duplicates pile up, and updates to the original never reach Zephyrus.</div>
+      </div>
+    </div>
+  </div>
+  <div class="folio"><b>02</b><span>/ 16</span></div>
+</section>
+
+<!-- 03 · Big idea -->
+<section class="slide" id="slide-3" data-screen-label="03 Big idea" aria-label="Slide 3 of 16: The big idea">
+  <header class="chrome">
+    <div class="brand"><img src="../../static/icons/Zephyrus-Mark.png" alt="">ZEPHYRUS</div>
+    <div class="deck-tag">Global user skills · plan explainer</div>
+  </header>
+  <div class="slide-head">
+    <div class="kicker reveal">The big idea</div>
+    <h2 class="title reveal" style="--i:1">Read the folders live. Don't copy them.</h2>
+    <p class="lede reveal" style="--i:2">Three folders are checked in one fixed order. First match by skill name wins — and your managed library always sits on top.</p>
+  </div>
+  <div class="content">
+    <div class="s3-grid">
+      <div class="s3-stack">
+        <div class="s3-rank top reveal" style="--i:3">
+          <div class="num">01</div>
+          <div>
+            <div class="folder-row"><svg class="ic"><use href="#i-folder"/></svg><span class="path">data/skills</span></div>
+            <div class="desc">Your managed library — curated, owner-scoped, editable.</div>
+          </div>
+          <div class="s3-badges">
+            <span class="pill ok">wins first</span>
+            <span class="pill no-dot">writable</span>
+          </div>
+        </div>
+        <div class="s3-rank reveal" style="--i:4">
+          <div class="num">02</div>
+          <div>
+            <div class="folder-row"><svg class="ic"><use href="#i-folder"/></svg><span class="path">~/.zephyrus/skills</span></div>
+            <div class="desc">Zephyrus's own user folder. Drop skills here by hand.</div>
+          </div>
+          <div class="s3-badges">
+            <span class="pill no-dot">read-only</span>
+            <span class="pill ice">on by default</span>
+          </div>
+        </div>
+        <div class="s3-rank reveal" style="--i:5">
+          <div class="num">03</div>
+          <div>
+            <div class="folder-row"><svg class="ic"><use href="#i-folder"/></svg><span class="path">~/.agents/skills</span></div>
+            <div class="desc">Where global npx skills installs land.</div>
+          </div>
+          <div class="s3-badges">
+            <span class="pill no-dot">read-only</span>
+            <span class="pill warn">off until enabled</span>
+          </div>
+        </div>
+      </div>
+      <div class="panel s3-rules reveal" style="--i:4">
+        <h3>The rules</h3>
+        <div class="s3-rule"><span class="rn">1</span><span><span class="strong">First match wins.</span> Same name in a lower folder? It is hidden.</span></div>
+        <div class="s3-rule"><span class="rn">2</span><span><span class="strong">Nothing is copied.</span> External skills are read in place; <span class="path">data/skills</span> is untouched.</span></div>
+        <div class="s3-rule"><span class="rn">3</span><span><span class="strong">The loser is reported.</span> Shadowed entries appear under "skipped, and why" with their path.</span></div>
+        <div class="s3-slug"><span class="strong">What's a slug?</span> The skill's lowercase, hyphenated name — for example <span class="path">code-review</span>.</div>
+      </div>
+    </div>
+  </div>
+  <div class="folio"><b>03</b><span>/ 16</span></div>
+</section>
+
+<!-- 04 · Skill anatomy -->
+<section class="slide" id="slide-4" data-screen-label="04 Skill anatomy" aria-label="Slide 4 of 16: What a skill is">
+  <header class="chrome">
+    <div class="brand"><img src="../../static/icons/Zephyrus-Mark.png" alt="">ZEPHYRUS</div>
+    <div class="deck-tag">Global user skills · plan explainer</div>
+  </header>
+  <div class="slide-head">
+    <div class="kicker reveal">What is a skill?</div>
+    <h2 class="title reveal" style="--i:1">A skill is a folder with a recipe card.</h2>
+    <p class="lede reveal" style="--i:2">SKILL.md is the card. The folder can also carry reference notes, scripts, and assets — but a valid SKILL.md is all it needs to be discovered.</p>
+  </div>
+  <div class="content">
+    <div class="s4-grid">
+      <div class="panel s4-tree reveal" style="--i:3">
+        <div class="s4-root"><svg class="ic"><use href="#i-folder"/></svg>release-checklist/</div>
+        <div class="s4-item hot">
+          <div class="file"><svg class="ic"><use href="#i-file"/></svg>SKILL.md</div>
+          <div class="note">The recipe card Zephyrus reads first</div>
+        </div>
+        <div class="s4-item">
+          <div class="file"><svg class="ic"><use href="#i-folder"/></svg>references/</div>
+          <div class="note">Extra notes, read only on request</div>
+        </div>
+        <div class="s4-item">
+          <div class="file"><svg class="ic"><use href="#i-folder"/></svg>scripts/</div>
+          <div class="note">Run only by normal shell tools, never auto-run</div>
+        </div>
+        <div class="s4-item">
+          <div class="file"><svg class="ic"><use href="#i-folder"/></svg>assets/</div>
+          <div class="note">Templates, images, or data files</div>
+        </div>
+        <div class="s4-foot">No Zephyrus-only fields required. Third-party skills usually carry just a <span class="strong">name</span> and a <span class="strong">description</span>.</div>
+      </div>
+      <div class="panel s4-code reveal" style="--i:4">
+        <div class="s4-codebar"><svg class="ic"><use href="#i-file"/></svg>SKILL.md · a typical third-party skill</div>
+        <pre class="s4-pre"><code><span class="d">---</span>
+<span class="k">name:</span> release-checklist
+<span class="k">description:</span> Check a release before shipping.
+<span class="d">---</span>
+
+<span class="h">## When to use</span>
+Before you tag a release.</code></pre>
+      </div>
+    </div>
+  </div>
+  <div class="folio"><b>04</b><span>/ 16</span></div>
+</section>
+
+<!-- 05 · Discovery -->
+<section class="slide" id="slide-5" data-screen-label="05 Discovery" aria-label="Slide 5 of 16: How discovery works">
+  <header class="chrome">
+    <div class="brand"><img src="../../static/icons/Zephyrus-Mark.png" alt="">ZEPHYRUS</div>
+    <div class="deck-tag">Global user skills · plan explainer</div>
+  </header>
+  <div class="slide-head">
+    <div class="kicker reveal">Discovery</div>
+    <h2 class="title reveal" style="--i:1">Re-list every turn. Skip the mtime trap.</h2>
+    <p class="lede reveal" style="--i:2">A subtle filesystem gotcha: adding SKILL.md inside an existing folder does not change the root folder's modified time. So Zephyrus never trusts it.</p>
+  </div>
+  <div class="content">
+    <div class="s5-wrap">
+      <div class="s5-steps">
+        <div class="panel s5-step reveal" style="--i:3">
+          <div class="top"><div class="n">01</div><svg class="ic"><use href="#i-folder"/></svg></div>
+          <h3>List</h3>
+          <p>Read direct child folders of both global roots on every lookup. The 200-folder cap keeps it tiny.</p>
+        </div>
+        <div class="panel s5-step reveal" style="--i:4">
+          <div class="top"><div class="n">02</div><svg class="ic"><use href="#i-file"/></svg></div>
+          <h3>Find</h3>
+          <p>Look for SKILL.md, case-insensitive. Limits: 200 folders per root, 400 KB per SKILL.md.</p>
+        </div>
+        <div class="panel s5-step reveal" style="--i:5">
+          <div class="top"><div class="n">03</div><svg class="ic"><use href="#i-sliders"/></svg></div>
+          <h3>Normalize</h3>
+          <p>Build a read-only row: name, description, origin path. Never rewrite the user's file.</p>
+        </div>
+        <div class="panel s5-step reveal" style="--i:6">
+          <div class="top"><div class="n">04</div><svg class="ic"><use href="#i-shield"/></svg></div>
+          <h3>Resolve</h3>
+          <p>Apply the lookup order. Shadowed or broken entries go to skipped with a reason.</p>
+        </div>
+      </div>
+      <div class="s5-why">
+        <div class="panel s5-why-card reveal" style="--i:5">
+          <h4>The mtime trap, solved</h4>
+          <div class="s5-demo">
+            <svg class="ic"><use href="#i-folder"/></svg><span>code-review/</span><span class="arrow">&rarr;</span>
+            <svg class="ic"><use href="#i-file"/></svg><span>SKILL.md</span>
+            <span class="pill ok">seen next list</span>
+          </div>
+          <p>A new file dropped into an old folder shows up on the next lookup. No restart, no cache to clear.</p>
+        </div>
+        <div class="panel s5-why-card reveal" style="--i:6">
+          <h4>Why scanning every time is cheap</h4>
+          <p>The parse cache is keyed by real path + size + mtime, but only to avoid re-reading. It never decides whether to scan. Full skill bodies load only when asked.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="folio"><b>05</b><span>/ 16</span></div>
+</section>
+
+<!-- 06 · Toggle -->
+<section class="slide" id="slide-6" data-screen-label="06 Enable toggle" aria-label="Slide 6 of 16: Per-skill enable switch">
+  <header class="chrome">
+    <div class="brand"><img src="../../static/icons/Zephyrus-Mark.png" alt="">ZEPHYRUS</div>
+    <div class="deck-tag">Global user skills · plan explainer</div>
+  </header>
+  <div class="slide-head">
+    <div class="kicker reveal">Who's in charge</div>
+    <h2 class="title reveal" style="--i:1">Another tool's install shouldn't change Zephyrus.</h2>
+    <p class="lede reveal" style="--i:2">~/.agents/skills is shared with other coding tools. Those skills start off until you enable them; Zephyrus's own folder starts on.</p>
+  </div>
+  <div class="content">
+    <div class="s6-wrap">
+      <div class="s6-grid">
+        <div class="toggle-card panel reveal" data-state="on" style="--i:3">
+          <div class="toggle-head"><svg class="ic"><use href="#i-folder"/></svg>Zephyrus's own folder</div>
+          <div class="tc-path">~/.zephyrus/skills</div>
+          <div class="tc-desc">Skills you drop here are meant for Zephyrus. On by default — switch any single skill off whenever you want.</div>
+          <div class="tc-bottom">
+            <div class="tc-status" data-status data-on="Visible to the agent. Toggle off to hide one skill." data-off="Hidden from the agent. Still previewable in the Skills panel."><b>Visible</b> to the agent. Toggle off to hide one skill.</div>
+            <div class="tg-side">
+              <span class="tg-label">ON</span>
+              <button class="tg" type="button" role="switch" aria-checked="true" aria-label="Enable ~/.zephyrus/skills demo"><span class="knob"></span></button>
+            </div>
+          </div>
+        </div>
+        <div class="toggle-card panel reveal" data-state="off" style="--i:4">
+          <div class="toggle-head"><svg class="ic"><use href="#i-folder"/></svg>Shared installer folder</div>
+          <div class="tc-path">~/.agents/skills</div>
+          <div class="tc-desc">Codex, Cursor, and other tools read this folder too. Skills here stay out of Zephyrus's agent until you enable them.</div>
+          <div class="tc-bottom">
+            <div class="tc-status" data-status data-on="Visible to the agent. You chose this skill." data-off="Hidden from the agent. Still previewable in the Skills panel."><b>Hidden</b> from the agent. Still previewable in the Skills panel.</div>
+            <div class="tg-side">
+              <span class="tg-label">OFF</span>
+              <button class="tg" type="button" role="switch" aria-checked="false" aria-label="Enable ~/.agents/skills demo"><span class="knob"></span></button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="s6-foot reveal" style="--i:5"><span class="strong">Off never means deleted.</span> The switch only controls whether Zephyrus offers the skill to the agent; the Skills panel still shows every candidate with its folder path. Try clicking the switches — this is a live demo.</div>
+    </div>
+  </div>
+  <div class="folio"><b>06</b><span>/ 16</span></div>
+</section>
+
+<!-- 07 · Collisions -->
+<section class="slide" id="slide-7" data-screen-label="07 Collisions" aria-label="Slide 7 of 16: Name collisions and duplicates">
+  <header class="chrome">
+    <div class="brand"><img src="../../static/icons/Zephyrus-Mark.png" alt="">ZEPHYRUS</div>
+    <div class="deck-tag">Global user skills · plan explainer</div>
+  </header>
+  <div class="slide-head">
+    <div class="kicker reveal">Collisions</div>
+    <h2 class="title reveal" style="--i:1">Same name? Managed wins. The loser is reported.</h2>
+    <p class="lede reveal" style="--i:2">If two folders claim the same skill name, the higher-priority one is used and the lower one appears under skipped with its real path. No silent shadowing.</p>
+  </div>
+  <div class="content">
+    <div class="s7-grid">
+      <div class="s7-stack">
+        <div class="s7-row top reveal" style="--i:3">
+          <div class="num">01</div>
+          <div>
+            <span class="path">data/skills/.../code-review</span>
+            <div class="desc">Your curated skill stays visible and editable.</div>
+          </div>
+          <span class="pill ok">active</span>
+        </div>
+        <div class="s7-row reveal" style="--i:4">
+          <div class="num">02</div>
+          <div>
+            <span class="path">~/.zephyrus/skills/code-review</span>
+            <div class="desc">Same slug, lower priority.</div>
+          </div>
+          <span class="pill warn">skipped · shadowed by managed</span>
+        </div>
+        <div class="s7-row reveal" style="--i:5">
+          <div class="num">03</div>
+          <div>
+            <span class="path">~/.agents/skills/code-review</span>
+            <div class="desc">Same slug, lower priority.</div>
+          </div>
+          <span class="pill warn">skipped · shadowed by higher root</span>
+        </div>
+      </div>
+      <div class="s7-side">
+        <div class="panel s7-card reveal" style="--i:4">
+          <h3>No new duplicates</h3>
+          <div class="s7-checkrow"><span>UI &amp; manage_skills add</span><svg class="ic"><use href="#i-check"/></svg></div>
+          <div class="s7-checkrow"><span>URL import</span><svg class="ic"><use href="#i-check"/></svg></div>
+          <div class="s7-checkrow"><span>Extractor &amp; teacher</span><svg class="ic"><use href="#i-check"/></svg></div>
+          <div class="s7-checkrow"><span>Backup import</span><svg class="ic"><use href="#i-check"/></svg></div>
+          <div class="s7-note">Every managed creation path checks the merged names first. Collision &rarr; refused or skipped, naming the external folder.</div>
+        </div>
+        <div class="panel s7-def reveal" style="--i:5"><span class="strong">Why this order?</span> Managed wins so a curated skill can never be hidden. Remove the external file to free the name.</div>
+      </div>
+    </div>
+  </div>
+  <div class="folio"><b>07</b><span>/ 16</span></div>
+</section>
+
+<!-- 08 · File safety -->
+<section class="slide" id="slide-8" data-screen-label="08 File safety" aria-label="Slide 8 of 16: Symlink containment">
+  <header class="chrome">
+    <div class="brand"><img src="../../static/icons/Zephyrus-Mark.png" alt="">ZEPHYRUS</div>
+    <div class="deck-tag">Global user skills · plan explainer</div>
+  </header>
+  <div class="slide-head">
+    <div class="kicker reveal">File safety</div>
+    <h2 class="title reveal" style="--i:1">Three fences keep shortcuts from wandering.</h2>
+    <p class="lede reveal" style="--i:2">A symlink (or Windows junction) is a shortcut path that points somewhere else. Three rules stop a skill from reaching outside its folder.</p>
+  </div>
+  <div class="content">
+    <div class="s8-grid">
+      <div class="panel s8-fence reveal" style="--i:3">
+        <div class="s8-outer">
+          <div class="s8-label"><b>1 · Root</b> — may live anywhere: another disk, a Docker mount.</div>
+          <div class="s8-mid">
+            <div class="s8-label"><b>2 · Skill folder</b> — resolves inside the root OR your home.</div>
+            <div class="s8-inner">
+              <div class="s8-label" style="width:100%"><b>3 · Every file</b> — resolves inside its own skill folder.</div>
+              <span class="file-chip"><svg class="ic"><use href="#i-file"/></svg>SKILL.md</span>
+              <span class="file-chip"><svg class="ic"><use href="#i-file"/></svg>references/guide.md</span>
+              <span class="file-chip"><svg class="ic"><use href="#i-file"/></svg>scripts/run.py</span>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="s8-side">
+        <div class="panel s8-card reveal" style="--i:4">
+          <h3><svg class="ic bad"><use href="#i-x"/></svg>Rejected</h3>
+          <div class="s8-li"><svg class="ic bad"><use href="#i-x"/></svg><span>Folder link to <span class="path">/mnt/other-skill</span> — outside both root and home.</span></div>
+          <div class="s8-li"><svg class="ic bad"><use href="#i-x"/></svg><span><span class="path">SKILL.md</span> links to <span class="path">~/.ssh/id_rsa</span> — outside the skill folder.</span></div>
+        </div>
+        <div class="panel s8-card reveal" style="--i:5">
+          <h3><svg class="ic ok"><use href="#i-check"/></svg>Allowed</h3>
+          <div class="s8-li"><svg class="ic ok"><use href="#i-check"/></svg><span>Root on another disk (Docker mount), as long as skill folders resolve inside that root.</span></div>
+          <div class="s8-li"><svg class="ic ok"><use href="#i-check"/></svg><span>A folder link inside your home, with every file staying inside that skill folder.</span></div>
+        </div>
+        <div class="s8-tip reveal" style="--i:6"><span class="strong">No symlink tip needed.</span> Startup creates ~/.zephyrus/skills first, so linking it to ~/.agents/skills would nest as skills/skills and find nothing. Zephyrus just reads both folders directly.</div>
+      </div>
+    </div>
+  </div>
+  <div class="folio"><b>08</b><span>/ 16</span></div>
+</section>
+
+<!-- 09 · Read-only contract -->
+<section class="slide" id="slide-9" data-screen-label="09 Read-only contract" aria-label="Slide 9 of 16: Read-only contract">
+  <header class="chrome">
+    <div class="brand"><img src="../../static/icons/Zephyrus-Mark.png" alt="">ZEPHYRUS</div>
+    <div class="deck-tag">Global user skills · plan explainer</div>
+  </header>
+  <div class="slide-head">
+    <div class="kicker reveal">Read-only contract</div>
+    <h2 class="title reveal" style="--i:1">Use it freely. Never rewrite it.</h2>
+    <p class="lede reveal" style="--i:2">Global skills are read-only guests: list, search, preview, load, and reference them — but edits, audits, backups, and counters belong to the managed library.</p>
+  </div>
+  <div class="content">
+    <div class="s9-wrap">
+      <div class="s9-grid">
+        <div class="panel contract reveal" style="--i:3">
+          <div class="contract-head"><svg class="ic ok"><use href="#i-check"/></svg>Allowed on global skills</div>
+          <div class="contract-list">
+            <div class="contract-row"><svg class="ic ok"><use href="#i-check"/></svg>Discover, list, and search</div>
+            <div class="contract-row"><svg class="ic ok"><use href="#i-check"/></svg>Preview the raw SKILL.md</div>
+            <div class="contract-row"><svg class="ic ok"><use href="#i-check"/></svg>Load on request (bounded pages)</div>
+            <div class="contract-row"><svg class="ic ok"><use href="#i-check"/></svg>List references and show the skill folder path</div>
+            <div class="contract-row"><svg class="ic ok"><use href="#i-check"/></svg>Enable or disable per skill</div>
+            <div class="contract-row"><svg class="ic ok"><use href="#i-check"/></svg>Slash invoke, without a usage count</div>
+          </div>
+        </div>
+        <div class="panel contract reveal" style="--i:4">
+          <div class="contract-head"><svg class="ic bad"><use href="#i-x"/></svg>Blocked or kept out</div>
+          <div class="contract-list">
+            <div class="contract-row"><svg class="ic bad"><use href="#i-x"/></svg>Edit, patch, publish, or delete</div>
+            <div class="contract-row"><svg class="ic bad"><use href="#i-x"/></svg>Test or audit runs</div>
+            <div class="contract-row"><svg class="ic bad"><use href="#i-x"/></svg>Backup export and import</div>
+            <div class="contract-row"><svg class="ic bad"><use href="#i-x"/></svg>Usage and necessity counters</div>
+            <div class="contract-row"><svg class="ic bad"><use href="#i-x"/></svg>Auto-running bundled scripts</div>
+            <div class="contract-row"><svg class="ic bad"><use href="#i-x"/></svg>Unlocking new tools</div>
+          </div>
+        </div>
+      </div>
+      <div class="s9-foot reveal" style="--i:5">
+        <svg class="ic"><use href="#i-info"/></svg>
+        <span>Trying to edit a global skill returns a clear read-only error naming its folder path — never a hidden copy. Read actions stay open.</span>
+      </div>
+    </div>
+  </div>
+  <div class="folio"><b>09</b><span>/ 16</span></div>
+</section>
+
+<!-- 10 · Surfaces -->
+<section class="slide" id="slide-10" data-screen-label="10 Skills panel" aria-label="Slide 10 of 16: Where it shows up">
+  <header class="chrome">
+    <div class="brand"><img src="../../static/icons/Zephyrus-Mark.png" alt="">ZEPHYRUS</div>
+    <div class="deck-tag">Global user skills · plan explainer</div>
+  </header>
+  <div class="slide-head">
+    <div class="kicker reveal">Slice 1 · in the app</div>
+    <h2 class="title reveal" style="--i:1">A panel you can read. Tools it can call.</h2>
+    <p class="lede reveal" style="--i:2">Global skills show up in the Skills panel with a toggle, a path, and a read-only badge. The agent only sees enabled ones, and only when it calls its skill tools — no prompt injection yet.</p>
+  </div>
+  <div class="content">
+    <div class="s10-grid">
+      <div class="panel ui reveal" style="--i:3">
+        <div class="ui-top">
+          <div class="ui-title"><svg class="ic"><use href="#i-grid"/></svg>Skills</div>
+          <span class="pill ice no-dot">Discovered global</span>
+        </div>
+        <div class="ui-card">
+          <div class="ui-skill-row">
+            <span class="ui-skill-name">release-checklist</span>
+            <span class="pill ice">zephyrus</span>
+            <span class="pill no-dot">read-only</span>
+            <div class="ui-actions"><span class="mini-tg on"></span><span>on</span><span class="subtle">· preview</span></div>
+          </div>
+          <div class="ui-skill-path">/home/you/.zephyrus/skills/release-checklist</div>
+        </div>
+        <div class="ui-card">
+          <div class="ui-skill-row">
+            <span class="ui-skill-name">code-review</span>
+            <span class="pill no-dot">agents</span>
+            <span class="pill no-dot">read-only</span>
+            <div class="ui-actions"><span class="mini-tg"></span><span>off</span><span class="subtle">· preview</span></div>
+          </div>
+          <div class="ui-skill-path">/home/you/.agents/skills/code-review</div>
+        </div>
+        <div class="ui-skipped">
+          <div class="ui-skip-head">Skipped, and why · real paths shown</div>
+          <div class="ui-skip-row"><span class="sp">~/.agents/skills/old-skill</span><span class="reason">shadowed by managed</span></div>
+          <div class="ui-skip-row"><span class="sp">~/.agents/skills/escape</span><span class="reason">link leaves skill folder</span></div>
+          <div class="ui-skip-row"><span class="sp">~/.agents/skills/broken</span><span class="reason">no SKILL.md</span></div>
+        </div>
+      </div>
+      <div class="s10-side">
+        <div class="panel s10-card reveal" style="--i:4">
+          <h3>Agent tools · on request</h3>
+          <div class="s10-tool"><svg class="ic"><use href="#i-sliders"/></svg><span><span class="path">manage_skills</span> list / view / search</span></div>
+          <div class="s10-tool"><svg class="ic"><use href="#i-eye"/></svg><span><span class="path">skill</span> search / load / reference <span class="subtle">(reader flag)</span></span></div>
+          <div><span class="pill ok">enabled skills only</span></div>
+          <p class="s10-small">Tool schemas appear when managed or enabled global skills exist. Slice 1 adds no prompt text.</p>
+        </div>
+        <div class="panel s10-card reveal" style="--i:5">
+          <h3>One resolver</h3>
+          <p class="s10-small">The same lookup order powers the Skills panel, slash commands, agent tools, preview, and references.</p>
+          <p class="s10-small"><span class="strong">Bonus:</span> the discovery list shows every candidate, not just the wins.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="folio"><b>10</b><span>/ 16</span></div>
+</section>
+
+<!-- 11 · Toolset policy -->
+<section class="slide" id="slide-11" data-screen-label="11 Toolset policy" aria-label="Slide 11 of 16: Toolsets stay honest">
+  <header class="chrome">
+    <div class="brand"><img src="../../static/icons/Zephyrus-Mark.png" alt="">ZEPHYRUS</div>
+    <div class="deck-tag">Global user skills · plan explainer</div>
+  </header>
+  <div class="slide-head">
+    <div class="kicker reveal">Slice 1 boundary</div>
+    <h2 class="title reveal" style="--i:1">A global skill can filter tools. It can't unlock them.</h2>
+    <p class="lede reveal" style="--i:2">Third-party skills often declare tool requirements. For global skills those declarations are only used to hide the skill when a toolset is missing — never to switch tools on.</p>
+  </div>
+  <div class="content">
+    <div class="s11-wrap">
+      <div class="s11-top">
+        <div class="panel s11-card reveal" style="--i:3">
+          <h3>A global skill says</h3>
+          <div class="s11-code"><span class="k">requires_toolsets:</span><br>&nbsp;&nbsp;- web_search<br><span class="k">fallback_for_toolsets:</span><br>&nbsp;&nbsp;- browser</div>
+          <div class="s11-small">Typical frontmatter from an npx-installed skill.</div>
+        </div>
+        <div class="s11-branch reveal" style="--i:4">
+          <div class="branch-row good">
+            <svg class="ic ok"><use href="#i-check"/></svg>
+            <span>Required toolset is already on &rarr; skill stays visible.</span>
+          </div>
+          <div class="branch-row blocked">
+            <svg class="ic warn"><use href="#i-eye-off"/></svg>
+            <span>Required toolset is off &rarr; skill is <span class="strong">hidden</span>. Nothing unlocks.</span>
+          </div>
+          <div class="branch-row blocked">
+            <svg class="ic bad"><use href="#i-x"/></svg>
+            <span>Toolset is on &rarr; fallback skill is hidden so the real tool wins.</span>
+          </div>
+        </div>
+        <div class="panel s11-card reveal" style="--i:5">
+          <h3>The tool rack</h3>
+          <div class="tool-rack">
+            <span class="tool-pill on"><svg class="ic"><use href="#i-check"/></svg>web_search</span>
+            <span class="tool-pill off"><svg class="ic"><use href="#i-x"/></svg>browser</span>
+            <span class="tool-pill off"><svg class="ic"><use href="#i-x"/></svg>terminal</span>
+          </div>
+          <div class="s11-small">Global skills never flip any of these pills from off to on.</div>
+        </div>
+      </div>
+      <div class="s11-bottom">
+        <div class="panel s11-mini reveal" style="--i:6"><b>Managed skills</b>Keep their existing behaviour — owner-scoped, curated skills.</div>
+        <div class="panel s11-mini reveal" style="--i:7"><b>Global skills</b>Filter only. Never change the agent's tool list or permissions.</div>
+        <div class="panel s11-mini reveal" style="--i:8"><b>Slice 2, later</b>Enabled global skills may add name + description hints to prompts. Still no tool unlocking, no body excerpts.</div>
+      </div>
+    </div>
+  </div>
+  <div class="folio"><b>11</b><span>/ 16</span></div>
+</section>
+
+<!-- 12 · npx cheat sheet -->
+<section class="slide" id="slide-12" data-screen-label="12 npx cheat sheet" aria-label="Slide 12 of 16: npx skills cheat sheet">
+  <header class="chrome">
+    <div class="brand"><img src="../../static/icons/Zephyrus-Mark.png" alt="">ZEPHYRUS</div>
+    <div class="deck-tag">Global user skills · plan explainer</div>
+  </header>
+  <div class="slide-head">
+    <div class="kicker reveal">How to install</div>
+    <h2 class="title reveal" style="--i:1">Install globally. That is the trick.</h2>
+    <p class="lede reveal" style="--i:2">The <span class="path">-g</span> flag puts skills in ~/.agents/skills, where Zephyrus finds them. Verified with npx skills 1.13.1 on Linux; macOS and Windows paths are targets until manual acceptance.</p>
+  </div>
+  <div class="content">
+    <div class="s12-wrap">
+      <div class="term-panel panel reveal" style="--i:3">
+        <div class="term-head">
+          <div class="th-left"><svg class="ic"><use href="#i-terminal"/></svg>what you run</div>
+          <div>what Zephyrus does</div>
+        </div>
+        <div class="term-row">
+          <div>
+            <div class="term-cmd"><span class="prompt">$</span>npx skills add -g &lt;source&gt;</div>
+            <div class="term-sub">Installs into ~/.agents/skills — global, shared.</div>
+          </div>
+          <div class="term-out ok">
+            <span class="mark"><svg class="ic"><use href="#i-check"/></svg></span>
+            <div><b>Appears on refresh</b>Off until you toggle it on. Zero files added to data/skills.</div>
+          </div>
+        </div>
+        <div class="term-row">
+          <div>
+            <div class="term-cmd"><span class="prompt">$</span>npx skills add &lt;source&gt;</div>
+            <div class="term-sub">Default project install — lands in the current repo.</div>
+          </div>
+          <div class="term-out warn">
+            <span class="mark"><svg class="ic"><use href="#i-eye-off"/></svg></span>
+            <div><b>Not read in Slice 1</b>Zephyrus only scans global roots. Add -g.</div>
+          </div>
+        </div>
+        <div class="term-row">
+          <div>
+            <div class="term-cmd"><span class="prompt">$</span>npx skills add -g -a claude-code &lt;source&gt;</div>
+            <div class="term-sub">Tool-specific global install &rarr; ~/.claude/skills.</div>
+          </div>
+          <div class="term-out warn">
+            <span class="mark"><svg class="ic"><use href="#i-eye-off"/></svg></span>
+            <div><b>Not scanned in Slice 1</b>Only ~/.agents/skills and ~/.zephyrus/skills.</div>
+          </div>
+        </div>
+      </div>
+      <div class="s12-foot reveal" style="--i:7">
+        <svg class="ic"><use href="#i-info"/></svg>
+        <span><span class="strong">Do not symlink ~/.zephyrus/skills to ~/.agents/skills.</span> Zephyrus creates its folder at startup, so the link would nest as skills/skills and find nothing. Both folders are read directly.</span>
+      </div>
+    </div>
+  </div>
+  <div class="folio"><b>12</b><span>/ 16</span></div>
+</section>
+
+<!-- 13 · Cross-platform paths -->
+<section class="slide" id="slide-13" data-screen-label="13 Paths" aria-label="Slide 13 of 16: Paths across platforms">
+  <header class="chrome">
+    <div class="brand"><img src="../../static/icons/Zephyrus-Mark.png" alt="">ZEPHYRUS</div>
+    <div class="deck-tag">Global user skills · plan explainer</div>
+  </header>
+  <div class="slide-head">
+    <div class="kicker reveal">The same three folders everywhere</div>
+    <h2 class="title reveal" style="--i:1">Home is the only thing that moves.</h2>
+    <p class="lede reveal" style="--i:2">Roots resolve from the user's home folder via <span class="path">Path.home()</span> — no new ZEPHYRUS_HOME variable, no change to the data directory.</p>
+  </div>
+  <div class="content">
+    <div class="s13-wrap">
+      <div class="os-grid">
+        <div class="panel os-card reveal" style="--i:3">
+          <div class="os-name">Linux<svg class="ic"><use href="#i-monitor"/></svg></div>
+          <div class="os-path-block"><span class="os-path-label">Zephyrus global</span><code>~/.zephyrus/skills</code></div>
+          <div class="os-path-block"><span class="os-path-label">npx global</span><code>~/.agents/skills</code></div>
+          <div class="os-note">Verified npx behaviour on npx skills 1.13.1.</div>
+        </div>
+        <div class="panel os-card reveal" style="--i:4">
+          <div class="os-name">macOS<svg class="ic"><use href="#i-monitor"/></svg></div>
+          <div class="os-path-block"><span class="os-path-label">Zephyrus global</span><code>~/.zephyrus/skills</code></div>
+          <div class="os-path-block"><span class="os-path-label">npx global</span><code>~/.agents/skills</code></div>
+          <div class="os-note">Expected to match Linux. Needs manual acceptance.</div>
+        </div>
+        <div class="panel os-card reveal" style="--i:5">
+          <div class="os-name">Windows<svg class="ic"><use href="#i-monitor"/></svg></div>
+          <div class="os-path-block"><span class="os-path-label">Zephyrus global</span><code>%USERPROFILE%\.zephyrus\skills</code></div>
+          <div class="os-path-block"><span class="os-path-label">npx global</span><code>%USERPROFILE%\.agents\skills</code></div>
+          <div class="os-note">Path.home() resolves to the profile folder. Needs manual acceptance.</div>
+        </div>
+      </div>
+      <div class="s13-notes">
+        <div class="panel note-card reveal" style="--i:6"><svg class="ic"><use href="#i-info"/></svg><span><span class="strong">Container note:</span> in Docker, home is the container user's home. Mount the two skill folders there; the data path does not change.</span></div>
+        <div class="panel note-card reveal" style="--i:7"><svg class="ic"><use href="#i-shield"/></svg><span><span class="strong">Link rule:</span> root can live anywhere; a skill folder link must resolve inside its root or the user's home.</span></div>
+        <div class="panel note-card reveal" style="--i:8"><svg class="ic"><use href="#i-lock"/></svg><span><span class="strong">Startup:</span> ~/.zephyrus/skills is created best-effort. A read-only or unwritable home degrades gracefully.</span></div>
+      </div>
+    </div>
+  </div>
+  <div class="folio"><b>13</b><span>/ 16</span></div>
+</section>
+
+<!-- 14 · Enablement -->
+<section class="slide" id="slide-14" data-screen-label="14 Enablement" aria-label="Slide 14 of 16: Who gets it automatically">
+  <header class="chrome">
+    <div class="brand"><img src="../../static/icons/Zephyrus-Mark.png" alt="">ZEPHYRUS</div>
+    <div class="deck-tag">Global user skills · plan explainer</div>
+  </header>
+  <div class="slide-head">
+    <div class="kicker reveal">Who gets it automatically</div>
+    <h2 class="title reveal" style="--i:1">On for one person. Off for a shared house.</h2>
+    <p class="lede reveal" style="--i:2">The old gate checked whether the server had any login accounts — which turned the feature off for normal installs. The new rule asks a simpler question.</p>
+  </div>
+  <div class="content">
+    <div class="s14-grid">
+      <div class="panel flow reveal" style="--i:3">
+        <div class="flow-q"><span class="step">1</span>Is <span class="path">ZEPHYRUS_GLOBAL_SKILLS</span> set?</div>
+        <div class="flow-branches">
+          <div class="flow-branch off"><span><span class="strong">0 · false · off</span><br>Force feature off</span><span class="res">OFF</span></div>
+          <div class="flow-branch on"><span><span class="strong">1 · true · on</span><br>Force feature on</span><span class="res">ON</span></div>
+        </div>
+        <div class="flow-divider">not set</div>
+        <div class="flow-q"><span class="step">2</span>How many login accounts are configured?</div>
+        <div class="flow-branches three">
+          <div class="flow-branch on hot"><span><span class="strong">Auth disabled</span> or no auth file, or 0–1 account</span><span class="res">ON</span></div>
+          <div class="flow-branch off"><span><span class="strong">2 or more</span> accounts</span><span class="res">OFF</span></div>
+          <div class="flow-branch off"><span><span class="strong">Broken auth file</span><br>Unreadable or malformed</span><span class="res">OFF</span></div>
+        </div>
+        <div class="flow-divider">why</div>
+        <div class="flow-q" style="font-size:24px;color:var(--fg-muted)">One person's machine reads their own folders — no surprise. A multi-account server must not hand one person's home skills to another's session.</div>
+      </div>
+      <div class="panel s14-side reveal" style="--i:4">
+        <h3>What changed</h3>
+        <div class="s14-quote"><span class="strong">Before:</span> any auth file with users meant <span class="path">requires_owner()</span> returned true — disabled for the common single-login setup.</div>
+        <div class="s14-quote"><span class="strong">After:</span> the gate is explicit, testable, and can be overridden with one environment variable.</div>
+        <div class="s14-quote"><span class="strong">Per skill, not global:</span> this decides whether the feature is available. Each skill still has its own toggle; if forced on for a team, toggles are server-wide.</div>
+        <div class="s14-flag"><span class="strong">Rookie translation:</span> if you run Zephyrus at home alone, it just works. If you run it for a team, it waits until you turn it on deliberately.</div>
+      </div>
+    </div>
+  </div>
+  <div class="folio"><b>14</b><span>/ 16</span></div>
+</section>
+
+<!-- 15 · Scope -->
+<section class="slide" id="slide-15" data-screen-label="15 Slice 1 vs later" aria-label="Slide 15 of 16: Slice 1 now, Slice 2 later, never">
+  <header class="chrome">
+    <div class="brand"><img src="../../static/icons/Zephyrus-Mark.png" alt="">ZEPHYRUS</div>
+    <div class="deck-tag">Global user skills · plan explainer</div>
+  </header>
+  <div class="slide-head">
+    <div class="kicker reveal">Scope</div>
+    <h2 class="title reveal" style="--i:1">Ship the small thing. Measure it. Then decide.</h2>
+    <p class="lede reveal" style="--i:2">Slice 1 is time-boxed and read-only by design. Nothing in Slice 2 is built until Slice 1 proves it removes the manual import work.</p>
+  </div>
+  <div class="content">
+    <div class="s15-wrap">
+      <div class="road-grid">
+        <div class="panel road-card now reveal" style="--i:3">
+          <div class="road-head">
+            <span class="pill ok no-dot">Slice 1 · build now</span>
+            <h3>Discover, list, toggle, load</h3>
+          </div>
+          <div class="road-list">
+            <div class="road-item"><svg class="ic ok"><use href="#i-check"/></svg><span>Scan ~/.zephyrus/skills and ~/.agents/skills on every resolve</span></div>
+            <div class="road-item"><svg class="ic ok"><use href="#i-check"/></svg><span>Precedence, skipped reasons, read-only rows, per-skill toggle</span></div>
+            <div class="road-item"><svg class="ic ok"><use href="#i-check"/></svg><span>Skills panel + discovery list with paths</span></div>
+            <div class="road-item"><svg class="ic ok"><use href="#i-check"/></svg><span>Load on request via agent tools; no prompt injection</span></div>
+            <div class="road-item"><svg class="ic ok"><use href="#i-check"/></svg><span>Collision checks on every managed write path</span></div>
+            <div class="road-item"><svg class="ic ok"><use href="#i-check"/></svg><span>Symlink fences; toolset filter only</span></div>
+          </div>
+        </div>
+        <div class="panel road-card reveal" style="--i:4">
+          <div class="road-head">
+            <span class="pill ice no-dot">Slice 2 · only if earned</span>
+            <h3>Prompt hints</h3>
+          </div>
+          <div class="road-list">
+            <div class="road-item"><svg class="ic ice"><use href="#i-arrow"/></svg><span>Prompt hints: enabled global skills add name + description only</span></div>
+            <div class="road-item"><svg class="ic ice"><use href="#i-arrow"/></svg><span>No body excerpts; bodies load on demand</span></div>
+            <div class="road-item"><svg class="ic ice"><use href="#i-arrow"/></svg><span>Still never unlocks tools</span></div>
+            <div class="road-item"><svg class="ic ice"><use href="#i-arrow"/></svg><span>Optional ~/.claude/skills root, off by default, if users ask</span></div>
+            <div class="road-item"><svg class="ic ice"><use href="#i-arrow"/></svg><span>Copy-to-managed-library action</span></div>
+          </div>
+          <div class="road-note">Slice 2 starts only if Slice 1 is used and passes acceptance on Windows, macOS, and Linux. Success: <span class="strong" style="white-space:nowrap">npx skills add -g</span> &rarr; appears on refresh with zero files added under <span class="path">data/skills</span> &rarr; enable &rarr; load works; manual imports drop to zero.</div>
+        </div>
+        <div class="panel road-card never reveal" style="--i:5">
+          <div class="road-head">
+            <span class="pill bad no-dot">Not in Slice 1</span>
+            <h3>Left out on purpose</h3>
+          </div>
+          <div class="road-list">
+            <div class="road-item"><svg class="ic bad"><use href="#i-x"/></svg><span>Project or workspace skill scanning</span></div>
+            <div class="road-item"><svg class="ic bad"><use href="#i-x"/></svg><span>Editing, testing, or backing up global skills</span></div>
+            <div class="road-item"><svg class="ic bad"><use href="#i-x"/></svg><span>Automatic copying into data/skills during discovery</span></div>
+            <div class="road-item"><svg class="ic bad"><use href="#i-x"/></svg><span>Unlocking toolsets from external frontmatter</span></div>
+            <div class="road-item"><svg class="ic bad"><use href="#i-x"/></svg><span>Scanning ~/.claude/skills or other tool folders in Slice 1</span></div>
+            <div class="road-item"><svg class="ic bad"><use href="#i-x"/></svg><span>A ZEPHYRUS_HOME override</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="folio"><b>15</b><span>/ 16</span></div>
+</section>
+
+<!-- 16 · Closing -->
+<section class="slide close" id="slide-16" data-screen-label="16 Recap" aria-label="Slide 16 of 16: Recap">
+  <header class="chrome">
+    <div class="brand"><img src="../../static/icons/Zephyrus-Mark.png" alt="">ZEPHYRUS</div>
+    <div class="deck-tag">Plan explainer · recap</div>
+  </header>
+  <div class="close-main">
+    <div>
+      <div class="kicker reveal">Recap</div>
+      <h1 class="close-title reveal" style="--i:1">One resolver.<br>Three folders.<br>Zero copies.</h1>
+      <p class="close-lede reveal" style="--i:2">If you remember one thing: Zephyrus reads the skills you already installed, in a fixed order, without touching them. Everything else follows from that.</p>
+      <div class="close-link reveal" style="--i:3">
+        <a class="cover-link" href="./global-user-skills.md">Open the full plan <svg class="ic"><use href="#i-arrow"/></svg></a>
+      </div>
+    </div>
+    <div class="close-list">
+      <div class="close-item reveal" style="--i:3"><div class="n">1</div><div class="t"><b>Managed always wins.</b> data/skills &rarr; ~/.zephyrus/skills &rarr; ~/.agents/skills. Losers are listed as skipped with their real path.</div></div>
+      <div class="close-item reveal" style="--i:4"><div class="n">2</div><div class="t"><b>External skills are read-only.</b> Enable or disable per skill; edits, audits, and backups stay inside the managed library.</div></div>
+      <div class="close-item reveal" style="--i:5"><div class="n">3</div><div class="t"><b>Scan live, never cache the folder list.</b> New files inside old folders show up on the next lookup — no restart.</div></div>
+      <div class="close-item reveal" style="--i:6"><div class="n">4</div><div class="t"><b>Slice 1 is small on purpose.</b> Discover, list, toggle, load, filter toolsets. Prove it removes manual imports before adding prompt hints.</div></div>
+    </div>
+  </div>
+  <div class="folio"><b>16</b><span>/ 16</span></div>
+</section>
+</div>
+</div>
+
+<div class="deck-ui" role="group" aria-label="Slide navigation">
+  <div class="deck-dock">
+    <button class="nav-btn" id="prevBtn" type="button" aria-label="Previous slide">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg>
+    </button>
+    <div class="deck-progress" id="progress" aria-hidden="true"></div>
+    <div class="deck-count" id="count" aria-live="polite">01 / 16</div>
+    <button class="nav-btn" id="nextBtn" type="button" aria-label="Next slide">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+    </button>
+  </div>
+</div>
+<div class="deck-hint" aria-hidden="true">Arrow keys to move</div>
+<noscript>This deck needs JavaScript for slide navigation.</noscript>
+
+<script>
+(function () {
+  var slides = Array.prototype.slice.call(document.querySelectorAll('.slide'));
+  var stage = document.getElementById('stage');
+  var progress = document.getElementById('progress');
+  var count = document.getElementById('count');
+  var prevBtn = document.getElementById('prevBtn');
+  var nextBtn = document.getElementById('nextBtn');
+  var index = 0;
+
+  // Fixed 1920×1080 canvas scaled to fit the viewport.
+  function fit() {
+    var s = Math.min(window.innerWidth / 1920, window.innerHeight / 1080);
+    stage.style.transform = 'translate(-50%, -50%) scale(' + s + ')';
+  }
+  fit();
+  window.addEventListener('resize', fit);
+
+  slides.forEach(function (slide, i) {
+    var dot = document.createElement('button');
+    dot.type = 'button';
+    dot.setAttribute('aria-label', 'Slide ' + (i + 1));
+    dot.addEventListener('click', function () { show(i); });
+    progress.appendChild(dot);
+  });
+  var dots = Array.prototype.slice.call(progress.children);
+
+  function show(n) {
+    index = Math.max(0, Math.min(slides.length - 1, n));
+    slides.forEach(function (slide, i) {
+      var on = i === index;
+      slide.classList.toggle('is-active', on);
+      slide.setAttribute('aria-hidden', on ? 'false' : 'true');
+      dots[i].classList.toggle('is-on', on);
+    });
+    count.textContent = String(index + 1).padStart(2, '0') + ' / ' + String(slides.length).padStart(2, '0');
+    prevBtn.disabled = index === 0;
+    nextBtn.disabled = index === slides.length - 1;
+    try { history.replaceState(null, '', '#' + (index + 1)); } catch (e) {}
+  }
+
+  function step(delta) { show(index + delta); }
+
+  prevBtn.addEventListener('click', function () { step(-1); });
+  nextBtn.addEventListener('click', function () { step(1); });
+  document.addEventListener('keydown', function (e) {
+    if (e.altKey || e.ctrlKey || e.metaKey) return;
+    if (e.key === 'ArrowRight' || e.key === 'PageDown' || (e.key === ' ' && !e.shiftKey)) { e.preventDefault(); step(1); }
+    else if (e.key === 'ArrowLeft' || e.key === 'PageUp' || (e.key === ' ' && e.shiftKey)) { e.preventDefault(); step(-1); }
+    else if (e.key === 'Home') { e.preventDefault(); show(0); }
+    else if (e.key === 'End') { e.preventDefault(); show(slides.length - 1); }
+  });
+
+  // Swipe on touch screens.
+  var touchX = null;
+  document.addEventListener('touchstart', function (e) { touchX = e.changedTouches[0].clientX; }, { passive: true });
+  document.addEventListener('touchend', function (e) {
+    if (touchX === null) return;
+    var dx = e.changedTouches[0].clientX - touchX;
+    if (Math.abs(dx) > 50) step(dx < 0 ? 1 : -1);
+    touchX = null;
+  }, { passive: true });
+
+  // Live demo switches on slide 6.
+  document.querySelectorAll('.tg').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var on = btn.getAttribute('aria-checked') !== 'true';
+      btn.setAttribute('aria-checked', on ? 'true' : 'false');
+      var card = btn.closest('.toggle-card');
+      card.setAttribute('data-state', on ? 'on' : 'off');
+      card.querySelector('.tg-label').textContent = on ? 'ON' : 'OFF';
+      var status = card.querySelector('[data-status]');
+      var text = on ? status.getAttribute('data-on') : status.getAttribute('data-off');
+      var words = text.split(' ');
+      status.innerHTML = '<b>' + words[0] + '</b> ' + words.slice(1).join(' ');
+    });
+  });
+
+  var start = parseInt((location.hash || '').replace('#', ''), 10);
+  show(Number.isFinite(start) && start > 0 ? start - 1 : 0);
+})();
+</script>
+</body>
+</html>

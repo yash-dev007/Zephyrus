@@ -30,7 +30,9 @@ import sys
 from typing import Dict, Iterable, List, Optional
 
 from .skill_catalog import get_catalog
+from .skill_discovery import ExternalSkillCollisionError
 from .skill_format import Skill, slugify
+from .skill_registry import SkillRegistry
 from .skill_usage import get_usage_store
 
 logger = logging.getLogger(__name__)
@@ -82,6 +84,7 @@ class SkillsManager:
         # Shared immutable metadata snapshot. Usage counters stay outside it.
         self.catalog = get_catalog(data_dir)
         self.usage_store = get_usage_store(data_dir)
+        self.registry = SkillRegistry(self)
 
     # ----------------------------------------------------------------------
     # Path helpers
@@ -327,6 +330,12 @@ class SkillsManager:
     ) -> Dict:
         # Normalize name
         nm = slugify(name or title or description or "skill")
+        collision = self.registry.find_external_collision(nm, owner=owner)
+        if collision is not None:
+            raise ExternalSkillCollisionError(
+                nm, str(collision.get("origin_path") or ""),
+                str(collision.get("origin") or "external"),
+            )
 
         # Free dedup-at-creation (always, no API): for LLM-authored skills,
         # skip if a near-identical skill already exists (Jaccard over
@@ -400,6 +409,13 @@ class SkillsManager:
         sk = Skill.from_markdown(skill_md)
         nm = slugify(sk.name or os.path.basename(os.path.dirname(_rel)) or "skill")
         cat = slugify(category or sk.category or "imported", fallback="imported")
+        collision = self.registry.find_external_collision(nm, owner=owner)
+        if collision is not None:
+            raise SkillImportError(
+                f"Skill '{nm}' is a read-only global skill at "
+                f"{collision.get('origin_path', '')}. Remove or rename the global "
+                "folder before importing a copy."
+            )
 
         safe_files = [(_safe_relpath(rel), content) for rel, content in files.items()]
         nm = self._reserve_bundle(cat, nm)
@@ -477,6 +493,12 @@ class SkillsManager:
             # Rename
             new_name = slugify(updates.get("name") or sk.name)
             if new_name != sk.name:
+                collision = self.registry.find_external_collision(new_name, owner=sk.owner)
+                if collision is not None:
+                    raise ExternalSkillCollisionError(
+                        new_name, str(collision.get("origin_path") or ""),
+                        str(collision.get("origin") or "external"),
+                    )
                 sk.name = new_name
 
             # Write to potentially new path
@@ -613,6 +635,7 @@ class SkillsManager:
         *,
         active_toolsets: Optional[List[str]] = None,
         platform: Optional[str] = None,
+        extra_rows: Optional[List[Dict]] = None,
     ) -> List[Dict]:
         """Return the `[{name, description, category, status}]` list the
         agent sees in its system prompt.
@@ -629,7 +652,7 @@ class SkillsManager:
         escalation) — those are work-in-progress and pollute the
         prompt with half-finished procedures.
         """
-        rows = self._eligible_rows(owner, active_toolsets, platform)
+        rows = self._eligible_rows(owner, active_toolsets, platform, extra_rows=extra_rows)
         return [self._index_entry(row) for row in rows]
 
     @staticmethod
@@ -650,11 +673,14 @@ class SkillsManager:
         return (active.issuperset(row.get("requires_toolsets") or ())
                 and active.isdisjoint(row.get("fallback_for_toolsets") or ()))
 
-    def _eligible_rows(self, owner, active_toolsets, platform):
+    def _eligible_rows(self, owner, active_toolsets, platform, extra_rows=None):
         active = set(active_toolsets) if active_toolsets is not None else None
         platform = platform or RUNTIME_PLATFORM
+        combined = list(self.catalog.load_metadata(owner=owner))
+        if extra_rows:
+            combined.extend(dict(row) for row in extra_rows)
         rows = (
-            row for row in self.catalog.load_metadata(owner=owner)
+            row for row in combined
             if (row.get("status") in (None, "published")
                 or (row.get("status") == "draft" and row.get("source") == "teacher-escalation"))
             and self._available(row, platform, active)
@@ -676,6 +702,7 @@ class SkillsManager:
         active_toolsets: Optional[List[str]] = None,
         platform: Optional[str] = None,
         max_items: int = SKILL_SEARCH_MAX_ITEMS,
+        extra_rows: Optional[List[Dict]] = None,
     ) -> List[Dict]:
         """Search the *eligible* catalogue, bounded to ``max_items``.
 
@@ -683,7 +710,8 @@ class SkillsManager:
         legacy, and teacher-escalation drafts; platform + toolset gated.
         """
         rows = self.select_for_turn(query, owner, active_toolsets=active_toolsets,
-                                    platform=platform, max_items=max_items)
+                                    platform=platform, max_items=max_items,
+                                    extra_rows=extra_rows)
         return [self._index_entry(row) for row in rows]
 
     def select_for_turn(
@@ -694,6 +722,7 @@ class SkillsManager:
         active_toolsets: Optional[List[str]] = None,
         platform: Optional[str] = None,
         max_items: int = SKILL_SEARCH_MAX_ITEMS,
+        extra_rows: Optional[List[Dict]] = None,
     ) -> List[Dict]:
         """Return the ranked eligible metadata used for both prompt and tools.
 
@@ -706,7 +735,7 @@ class SkillsManager:
             limit = self.SKILL_SEARCH_MAX_ITEMS
         if not limit:
             return []
-        pool = self._eligible_rows(owner, active_toolsets, platform)
+        pool = self._eligible_rows(owner, active_toolsets, platform, extra_rows=extra_rows)
         query = str(query or "").strip()
         if not query:
             return pool[:limit]
@@ -729,13 +758,31 @@ class SkillsManager:
         owner: Optional[str],
         active_toolsets: Optional[List[str]],
         platform: Optional[str],
+        extra_rows: Optional[List[Dict]] = None,
     ) -> set:
         return {
             s.get("name") for s in self.index_for(
-                owner=owner, active_toolsets=active_toolsets, platform=platform
+                owner=owner, active_toolsets=active_toolsets, platform=platform,
+                extra_rows=extra_rows,
             )
             if s.get("name")
         }
+
+    @staticmethod
+    def _external_row_for(name: str, extra_rows: Optional[List[Dict]]) -> Optional[Dict]:
+        for row in extra_rows or []:
+            if row.get("source") == "external" and row.get("name") == name:
+                return row
+        return None
+
+    def _managed_folder_for(self, name: str, owner: Optional[str], local_context: bool) -> Optional[str]:
+        for path in self._iter_skill_files():
+            sk = self._read_skill(path)
+            if not sk or sk.name != name:
+                continue
+            if local_context or (sk.owner or "") == (owner or ""):
+                return os.path.dirname(path)
+        return None
 
     def references_for_reader(
         self,
@@ -745,6 +792,7 @@ class SkillsManager:
         active_toolsets: Optional[List[str]] = None,
         platform: Optional[str] = None,
         max_items: int = 20,
+        extra_rows: Optional[List[Dict]] = None,
     ) -> List[str]:
         """Return bounded relative reference names for an eligible skill.
 
@@ -755,8 +803,12 @@ class SkillsManager:
         name = name.strip() if isinstance(name, str) else str(name or "").strip()
         if not name:
             return []
-        if name not in self._eligible_reader_names(owner, active_toolsets, platform):
+        if name not in self._eligible_reader_names(owner, active_toolsets, platform, extra_rows=extra_rows):
             return []
+        ext = self._external_row_for(name, extra_rows)
+        if ext is not None:
+            from .skill_discovery import external_references
+            return external_references(ext.get("origin_path", ""), max_items=max_items)
         try:
             limit = max(0, min(int(max_items), 50))
         except (TypeError, ValueError):
@@ -795,6 +847,7 @@ class SkillsManager:
         platform: Optional[str] = None,
         offset: int = 0,
         limit: Optional[int] = None,
+        extra_rows: Optional[List[Dict]] = None,
     ) -> Optional[Dict]:
         """Return a bounded procedure body for an eligible skill.
 
@@ -804,16 +857,39 @@ class SkillsManager:
         name = name.strip() if isinstance(name, str) else str(name or "").strip()
         if not name:
             return None
-        if name not in self._eligible_reader_names(owner, active_toolsets, platform):
+        if name not in self._eligible_reader_names(owner, active_toolsets, platform, extra_rows=extra_rows):
             return None
-        text = self.read_skill_md(
-            name,
-            owner=owner,
-            local_context=(not owner and not self.catalog.requires_owner()),
-        )
+        ext = self._external_row_for(name, extra_rows)
+        if ext is not None:
+            text = ext.get("_raw_markdown")
+            if not isinstance(text, str):
+                return None
+            page = self._bounded_text(text, offset=offset, limit=limit, name=name)
+            page.update({
+                "folder": ext.get("origin_path"),
+                "read_only": True,
+                "source": "external",
+                "origin": ext.get("origin"),
+                "origin_path": ext.get("origin_path"),
+                "references": self.references_for_reader(
+                    name, owner=owner, active_toolsets=active_toolsets,
+                    platform=platform, extra_rows=extra_rows,
+                ),
+            })
+            return page
+        local_context = (not owner and not self.catalog.requires_owner())
+        text = self.read_skill_md(name, owner=owner, local_context=local_context)
         if text is None:
             return None
-        return self._bounded_text(text, offset=offset, limit=limit, name=name)
+        page = self._bounded_text(text, offset=offset, limit=limit, name=name)
+        page.update({
+            "folder": self._managed_folder_for(name, owner, local_context),
+            "references": self.references_for_reader(
+                name, owner=owner, active_toolsets=active_toolsets,
+                platform=platform, extra_rows=extra_rows,
+            ),
+        })
+        return page
 
     def read_reference_for_reader(
         self,
@@ -825,22 +901,38 @@ class SkillsManager:
         platform: Optional[str] = None,
         offset: int = 0,
         limit: Optional[int] = None,
+        extra_rows: Optional[List[Dict]] = None,
     ) -> Optional[Dict]:
         name = name.strip() if isinstance(name, str) else str(name or "").strip()
         ref_path = ref_path.strip() if isinstance(ref_path, str) else str(ref_path or "").strip()
         if not name or not ref_path:
             return None
-        if name not in self._eligible_reader_names(owner, active_toolsets, platform):
+        if name not in self._eligible_reader_names(owner, active_toolsets, platform, extra_rows=extra_rows):
             return None
+        ext = self._external_row_for(name, extra_rows)
+        if ext is not None:
+            from .skill_discovery import read_external_reference
+            text = read_external_reference(ext.get("origin_path", ""), ref_path)
+            if text is None:
+                return None
+            page = self._bounded_text(text, offset=offset, limit=limit, name=name)
+            page.update({
+                "folder": ext.get("origin_path"),
+                "read_only": True,
+                "source": "external",
+                "origin": ext.get("origin"),
+                "origin_path": ext.get("origin_path"),
+            })
+            return page
+        local_context = (not owner and not self.catalog.requires_owner())
         text = self.read_skill_reference(
-            name,
-            ref_path,
-            owner=owner,
-            local_context=(not owner and not self.catalog.requires_owner()),
+            name, ref_path, owner=owner, local_context=local_context,
         )
         if text is None:
             return None
-        return self._bounded_text(text, offset=offset, limit=limit, name=name)
+        page = self._bounded_text(text, offset=offset, limit=limit, name=name)
+        page["folder"] = self._managed_folder_for(name, owner, local_context)
+        return page
 
     def _bounded_text(
         self,

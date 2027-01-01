@@ -22,6 +22,8 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field, StrictStr
 
 from services.memory.skills import SkillsManager
+from services.memory.skill_discovery import ExternalSkillCollisionError, slugify
+from services.memory.skill_registry import SkillRegistry
 from src.auth_helpers import require_user
 from src.prompt_security import UNTRUSTED_CONTEXT_POLICY, guarded_source_text
 from core.middleware import require_admin
@@ -88,6 +90,12 @@ class SkillTestRequest(BaseModel):
 
 class SkillInvokeRequest(BaseModel):
     request: Optional[StrictStr] = None
+
+
+class GlobalSkillToggleRequest(BaseModel):
+    origin: StrictStr
+    name: StrictStr
+    enabled: bool
 
 
 class SkillUpdateRequest(BaseModel):
@@ -1154,15 +1162,46 @@ async def run_scheduled_skill_audit(skills_manager: SkillsManager,
 
 def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
     router = APIRouter(prefix="/api/skills", tags=["skills"])
+    registry = getattr(skills_manager, "registry", None) or SkillRegistry(skills_manager)
 
     def _owner(request: Request) -> Optional[str]:
         return require_user(request) or None
 
     def _require_skill(skill_id, user):
-        skill = skills_manager.find_skill(skill_id, owner=user)
+        skill = registry.merged_find(skill_id, owner=user)
         if skill is None:
             raise HTTPException(404, "Skill not found")
         return skill
+
+    def _readonly_error(skill: dict) -> HTTPException:
+        path = skill.get("origin_path") or skill.get("path") or ""
+        name = skill.get("name") or skill.get("id") or ""
+        return HTTPException(
+            403,
+            f"Skill '{name}' is read-only (global skill at {path}).",
+        )
+
+    def _require_writable_skill(skill_id, user):
+        skill = _require_skill(skill_id, user)
+        if skill.get("read_only") or skill.get("source") == "external":
+            raise _readonly_error(skill)
+        return skill
+
+    def _toggle_user(request: Request) -> Optional[str]:
+        user = require_user(request) or None
+        if not user:
+            return None
+        auth_mgr = getattr(request.app.state, "auth_manager", None)
+        if auth_mgr is not None and getattr(auth_mgr, "is_configured", False):
+            users = getattr(auth_mgr, "users", {}) or {}
+            try:
+                if len(users) > 1 and not auth_mgr.is_admin(user):
+                    raise HTTPException(403, "Admin only")
+            except HTTPException:
+                raise
+            except Exception:
+                pass
+        return user
 
     def _local_context() -> bool:
         """True when an absent identity is an explicit local context.
@@ -1203,7 +1242,7 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
     @router.get("")
     async def list_skills(request: Request):
         user = _owner(request)
-        skills = await asyncio.to_thread(skills_manager.load, owner=user)
+        skills = await asyncio.to_thread(registry.merged_load, user)
         return {"skills": skills, "count": len(skills)}
 
     @router.get("/index")
@@ -1223,10 +1262,10 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
         a slash command the model would not normally be allowed to discover.
         """
         user = _owner(request)
-        rows = await asyncio.to_thread(skills_manager.load, owner=user)
+        rows = await asyncio.to_thread(registry.merged_load, user)
         all_skills = {s.get("name"): s for s in rows}
         entries = []
-        for s in await asyncio.to_thread(skills_manager.index_for, owner=user):
+        for s in await asyncio.to_thread(registry.merged_index, user):
             name = (s.get("name") or "").strip()
             if not name:
                 continue
@@ -1243,6 +1282,10 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
                 "last_used": full.get("last_used"),
                 "matched": int(full.get("matched") or 0),
                 "last_matched": full.get("last_matched"),
+                "read_only": bool(full.get("read_only")),
+                "source": full.get("source"),
+                "origin": full.get("origin"),
+                "origin_path": full.get("origin_path"),
             })
         entries.sort(key=lambda row: row["name"])
         return {"skills": entries, "count": len(entries)}
@@ -1422,7 +1465,7 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
                 504,
                 f"Skill import exceeded {SKILL_IMPORT_TIMEOUT_SECONDS // 60} minutes",
             ) from e
-        except SkillImportError as e:
+        except (SkillImportError, ExternalSkillCollisionError) as e:
             raise HTTPException(400, str(e)) from e
         except httpx.HTTPError as e:
             logger.warning("skill import fetch failed: %s", e)
@@ -1438,32 +1481,35 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
     @router.post("/add")
     async def add_skill(request: Request, body: SkillAddRequest):
         user = _owner(request)
-        entry = skills_manager.add_skill(
-            # New shape
-            name=body.name,
-            description=body.description,
-            category=body.category,
-            tags=body.tags,
-            platforms=body.platforms,
-            requires_toolsets=body.requires_toolsets,
-            fallback_for_toolsets=body.fallback_for_toolsets,
-            when_to_use=body.when_to_use,
-            procedure=body.procedure,
-            pitfalls=body.pitfalls,
-            verification=body.verification,
-            status=body.status,
-            version=body.version,
-            confidence=body.confidence,
-            source=body.source,
-            teacher_model=body.teacher_model,
-            session_id=body.session_id,
-            owner=user,
-            # Old shape (manager translates)
-            title=body.title or "",
-            problem=body.problem or "",
-            solution=body.solution or "",
-            steps=body.steps,
-        )
+        try:
+            entry = skills_manager.add_skill(
+                # New shape
+                name=body.name,
+                description=body.description,
+                category=body.category,
+                tags=body.tags,
+                platforms=body.platforms,
+                requires_toolsets=body.requires_toolsets,
+                fallback_for_toolsets=body.fallback_for_toolsets,
+                when_to_use=body.when_to_use,
+                procedure=body.procedure,
+                pitfalls=body.pitfalls,
+                verification=body.verification,
+                status=body.status,
+                version=body.version,
+                confidence=body.confidence,
+                source=body.source,
+                teacher_model=body.teacher_model,
+                session_id=body.session_id,
+                owner=user,
+                # Old shape (manager translates)
+                title=body.title or "",
+                problem=body.problem or "",
+                solution=body.solution or "",
+                steps=body.steps,
+            )
+        except ExternalSkillCollisionError as exc:
+            raise HTTPException(409, str(exc)) from exc
         if not entry.get("_deduped"):
             _fire_skill_added(user)
         return {"ok": True, "deduped": bool(entry.get("_deduped")), "skill": entry}
@@ -1478,25 +1524,30 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
         user = _owner(request)
         request_text = (body.request or "").strip() if body else ""
 
-        invokable = {
-            s.get("name"): s for s in await asyncio.to_thread(skills_manager.index_for, owner=user)
+        eligible_names = {
+            s.get("name") for s in await asyncio.to_thread(registry.merged_index, user)
             if (s.get("name") or "").strip()
         }
-        match = invokable.get(skill_id)
+        full_rows = await asyncio.to_thread(registry.merged_load, user)
+        match = next(
+            (r for r in full_rows if r.get("name") == skill_id and skill_id in eligible_names),
+            None,
+        )
         if not match:
             raise HTTPException(404, "Skill is not available for slash invocation")
 
         name = match.get("name")
         md = await asyncio.to_thread(
-            skills_manager.read_skill_md,
+            registry.read_markdown,
             name,
-            owner=user,
+            _manager_owner(user, match),
             local_context=(user is None and _local_context()),
         )
         if md is None:
             raise HTTPException(404, "Skill source unavailable")
 
-        skills_manager.record_use(name, owner=user)
+        if not (match.get("read_only") or match.get("source") == "external"):
+            skills_manager.record_use(name, owner=user)
         reference = guarded_source_text("selected skill", md)
         message = (
             "Use the selected skill as reference material for my request.\n\n"
@@ -1511,25 +1562,84 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
             "message": message,
         }
 
+    @router.get("/discovered")
+    async def get_discovered_global_skills(request: Request):
+        user = _owner(request)
+        return await asyncio.to_thread(registry.discovery, owner=user)
+
+    @router.post("/discovered/toggle")
+    async def toggle_discovered_global_skill(request: Request, body: GlobalSkillToggleRequest):
+        _toggle_user(request)
+        if not registry.feature_enabled():
+            raise HTTPException(403, "Global user skills are disabled")
+        origin = str(body.origin or "").strip().lower()
+        slug = slugify(str(body.name or ""), fallback="")
+        if not slug:
+            raise HTTPException(400, "name is required")
+        try:
+            registry.set_enabled(origin, slug, bool(body.enabled))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return {"ok": True, "origin": origin, "name": slug, "enabled": bool(body.enabled)}
+
     @router.get("/{skill_id}")
     async def get_skill(request: Request, skill_id: str):
         user = _owner(request)
         return await asyncio.to_thread(_require_skill, skill_id, user)
 
     @router.get("/{skill_id}/markdown")
-    async def get_skill_markdown(request: Request, skill_id: str):
+    async def get_skill_markdown(request: Request, skill_id: str, origin: Optional[str] = None):
         """Return the raw SKILL.md text — used by the slash-invocation flow
         and the editor's 'view source' affordance."""
         user = _owner(request)
-        match = await asyncio.to_thread(_require_skill, skill_id, user)
+        if origin:
+            preview = await asyncio.to_thread(
+                registry.preview_external, skill_id, origin=origin, owner=user,
+            )
+            if preview is not None:
+                return {
+                    "name": preview.get("name"),
+                    "markdown": preview.get("_raw_markdown") or "",
+                    "read_only": True,
+                    "source": "external",
+                    "origin": preview.get("origin"),
+                    "origin_path": preview.get("origin_path"),
+                }
+        try:
+            match = await asyncio.to_thread(_require_skill, skill_id, user)
+        except HTTPException as exc:
+            if exc.status_code != 404:
+                raise
+            preview = await asyncio.to_thread(
+                registry.preview_external, skill_id, origin=origin, owner=user,
+            )
+            if preview is None:
+                raise
+            return {
+                "name": preview.get("name"),
+                "markdown": preview.get("_raw_markdown") or "",
+                "read_only": True,
+                "source": "external",
+                "origin": preview.get("origin"),
+                "origin_path": preview.get("origin_path"),
+            }
         md = await asyncio.to_thread(
-            skills_manager.read_skill_md,
+            registry.read_markdown,
             match.get("name"),
-            owner=_manager_owner(user, match),
+            _manager_owner(user, match),
+            local_context=(user is None and _local_context()),
         )
         if md is None:
             raise HTTPException(404, "Skill source unavailable (legacy entry?)")
-        return {"name": match.get("name"), "markdown": md}
+        out = {"name": match.get("name"), "markdown": md}
+        if match.get("read_only") or match.get("source") == "external":
+            out.update({
+                "read_only": True,
+                "source": "external",
+                "origin": match.get("origin"),
+                "origin_path": match.get("origin_path"),
+            })
+        return out
 
     @router.post("/{skill_id}/test")
     async def test_skill(request: Request, skill_id: str, body: SkillTestRequest):
@@ -1544,7 +1654,7 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
         user = _owner(request)
         task = body.task.strip()
 
-        match = await asyncio.to_thread(_require_skill, skill_id, user)
+        match = await asyncio.to_thread(_require_writable_skill, skill_id, user)
         name = match.get("name")
         md = await asyncio.to_thread(
             skills_manager.read_skill_md,
@@ -1640,12 +1750,6 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
         if _skill_audit_jobs.get(key, {}).get("status") == "running":
             return _running_audit_response(_skill_audit_jobs[key])
 
-        # Worker model (Default, normalized) + optional teacher — shared resolver.
-        try:
-            url, model, headers, teacher = await asyncio.to_thread(_resolve_audit_models, owner=user)
-        except ValueError as e:
-            raise HTTPException(400, str(e))
-
         skills = await asyncio.to_thread(skills_manager.load, owner=user)
         existing = _skill_audit_jobs.get(key)
         if existing and existing.get("status") == "running":
@@ -1653,6 +1757,12 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
 
         by_name = {s.get("name"): s for s in skills if s.get("name")}
         if isinstance(requested_names, list):
+            for raw in requested_names:
+                nm = str(raw or "").strip()
+                if nm and nm not in by_name:
+                    ext = await asyncio.to_thread(registry.external_candidate, nm, owner=user)
+                    if ext is not None:
+                        raise _readonly_error(ext)
             names = []
             seen = set()
             for raw in requested_names:
@@ -1681,6 +1791,12 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
             ]
         if not names:
             return {"ok": True, "status": "done", "total": 0, "results": [], "log": ["No skills to audit."]}
+
+        # Worker model (Default, normalized) + optional teacher — shared resolver.
+        try:
+            url, model, headers, teacher = await asyncio.to_thread(_resolve_audit_models, owner=user)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
 
         _skill_audit_jobs[key] = {
             "status": "running", "scope": scope, "model": model,
@@ -1727,12 +1843,15 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
         new_content = body.get("markdown")
         if not isinstance(new_content, str) or not new_content.strip():
             raise HTTPException(400, "markdown is required")
-        match = await asyncio.to_thread(_require_skill, skill_id, user)
+        match = await asyncio.to_thread(_require_writable_skill, skill_id, user)
         try:
             sk = Skill.from_markdown(new_content)
         except Exception as e:
             raise HTTPException(400, f"Could not parse SKILL.md: {e}")
-        ok = _save_parsed_skill(skills_manager, match["name"], sk, _manager_owner(user, match))
+        try:
+            ok = _save_parsed_skill(skills_manager, match["name"], sk, _manager_owner(user, match))
+        except ExternalSkillCollisionError as exc:
+            raise HTTPException(409, str(exc)) from exc
         if not ok:
             raise HTTPException(500, "Update failed")
         # Manual markdown edits can create or substantially rewrite a draft
@@ -1745,14 +1864,17 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
     @router.put("/{skill_id}")
     async def update_skill(request: Request, skill_id: str, body: SkillUpdateRequest):
         user = _owner(request)
-        match = await asyncio.to_thread(_require_skill, skill_id, user)
+        match = await asyncio.to_thread(_require_writable_skill, skill_id, user)
 
         updates = body.dict(exclude_none=True)
         if not updates:
             return {"ok": True}
-        ok = skills_manager.update_skill(
-            match.get("name"), updates, owner=_manager_owner(user, match)
-        )
+        try:
+            ok = skills_manager.update_skill(
+                match.get("name"), updates, owner=_manager_owner(user, match)
+            )
+        except ExternalSkillCollisionError as exc:
+            raise HTTPException(409, str(exc)) from exc
         if not ok:
             raise HTTPException(404, "Skill not found")
         if not match.get("audit_verdict"):
@@ -1762,7 +1884,7 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
     @router.delete("/{skill_id}")
     async def delete_skill(request: Request, skill_id: str):
         user = _owner(request)
-        match = await asyncio.to_thread(_require_skill, skill_id, user)
+        match = await asyncio.to_thread(_require_writable_skill, skill_id, user)
         ok = skills_manager.delete_skill(
             match.get("name"), owner=_manager_owner(user, match)
         )
@@ -1777,8 +1899,7 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
         if not isinstance(query, str) or not query.strip():
             raise HTTPException(400, "query is required")
         user = _owner(request)
-        skills = await asyncio.to_thread(skills_manager.load, owner=user)
-        results = skills_manager.get_relevant_skills(query, skills, max_items=10)
+        results = await asyncio.to_thread(registry.merged_search, query, user)
         return {"skills": results, "query": query, "count": len(results)}
 
     return router

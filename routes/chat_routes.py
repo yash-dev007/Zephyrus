@@ -46,7 +46,7 @@ from routes.chat_helpers import (
 )
 from src.action_intents import (
     ToolIntent, classify_tool_intent as _classify_tool_intent, is_local_lookup,
-    is_site_search, can_presearch_message, requests_no_web, requests_site_navigation,
+    is_site_search, can_presearch_message, lookup_worthy, requests_no_web, requests_site_navigation,
 )
 from src.tool_security import apply_plan_restrictions
 from src.tool_policy import (
@@ -183,9 +183,16 @@ def _ensure_current_request_is_latest_user(messages: List[Dict[str, Any]], curre
 
 
 _WEB_FOLLOWUP_RE = re.compile(
-    r"^\s*(?:(?:can|could|would|will)\s+you\s+)?"
-    r"(?:check|try\s+again|look(?:\s+now|\s+it\s+up)?|search(?:\s+now|\s+online|\s+it)?|"
-    r"do\s+it|again)\??\s*$",
+    r"^\s*(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?"
+    r"(?:"
+    r"check|try\s+again|retry(?:\s+(?:the\s+)?(?:web\s*search|websearch|search|web|online))?|again|do\s+it|"
+    r"look(?:\s+(?:it|this|that))?\s+up(?:\s+(?:now|again|online|on\s+(?:the\s+)?web))?|"
+    r"(?:re-?\s*)?search(?:\s+(?:again|now|online|it|the\s+web|web|on\s+(?:the\s+)?web))?|"
+    r"(?:is\s+)?it\s+(?:available|out|released|live|real|true)|"
+    r"what(?:\s+did\s+you\s+(?:find|get|see))?|"
+    r"(?:so\s+)?tell\s+me(?:\s+more)?|more(?:\s+details)?|details|continue|go\s+on|"
+    r"(?:what\s+are\s+)?(?:the\s+)?sources?"
+    r")\s*\??\s*$",
     re.I,
 )
 _RECENT_WEB_CONTEXT_RE = re.compile(
@@ -193,6 +200,14 @@ _RECENT_WEB_CONTEXT_RE = re.compile(
     r"price|current|latest|search|look\s+up|online)\b",
     re.I,
 )
+_WEB_EVIDENCE_TOOLS = frozenset({"web_search", "web_fetch"})
+
+
+def _message_metadata(msg) -> dict:
+    md = getattr(msg, "metadata", None)
+    if md is None and isinstance(msg, dict):
+        md = msg.get("metadata")
+    return md if isinstance(md, dict) else {}
 
 
 def _recent_session_text(sess, limit: int = 8, max_chars: int = 2000) -> str:
@@ -208,10 +223,27 @@ def _recent_session_text(sess, limit: int = 8, max_chars: int = 2000) -> str:
     return " ".join(chunks)[-max_chars:]
 
 
+def _recent_session_has_web_evidence(sess, limit: int = 8) -> bool:
+    history = getattr(sess, "history", None) or getattr(sess, "_history", None) or []
+    for msg in history[-limit:]:
+        md = _message_metadata(msg)
+        if md.get("web_sources"):
+            return True
+        for ev in md.get("tool_events") or []:
+            if not isinstance(ev, dict):
+                continue
+            tool = str(ev.get("tool") or "")
+            if tool in _WEB_EVIDENCE_TOOLS or tool.startswith("mcp__builtin_browser__"):
+                return True
+    return False
+
+
 def _is_contextual_web_followup(message: str, sess) -> bool:
     """Treat short retry/check replies as web lookups when recent context was web."""
     if not message or not _WEB_FOLLOWUP_RE.search(message):
         return False
+    if _recent_session_has_web_evidence(sess):
+        return True
     return bool(_RECENT_WEB_CONTEXT_RE.search(_recent_session_text(sess)))
 
 
@@ -598,12 +630,17 @@ def setup_chat_routes(
         )
         use_web = (
             tool_toggle_enabled(use_web)
-            and _classify_tool_intent(message).category == "web"
+            and (
+                _classify_tool_intent(message).category == "web"
+                or lookup_worthy(message)
+            )
             and not is_web_search_explicitly_denied(chat_request.allow_web_search)
             and not tool_policy.blocks("web_search")
             # Direct chat has no agent loop to handle named-site lookups.
             and can_presearch_message(message, allow_site_search=True)
             and not use_research
+            and not incognito
+            and not att_ids
         )
         allow_tool_preprocessing = not tool_policy.block_all_tool_calls
 
@@ -769,6 +806,7 @@ def setup_chat_routes(
         # its way through a plain chat request (and fail, especially with the
         # shell disabled).
         auto_escalated = False
+        _contextual_web_followup = False
         _tool_intent = _classify_tool_intent(message) if isinstance(message, str) else None
         if chat_mode == "chat" and _tool_intent and _tool_intent.needs_tools:
             chat_mode = "agent"
@@ -823,8 +861,10 @@ def setup_chat_routes(
                 chat_mode == "chat"
                 and isinstance(message, str)
                 and (not _tool_intent or not _tool_intent.needs_tools)
+                and _search_enabled
                 and _is_contextual_web_followup(message, sess)
             ):
+                _contextual_web_followup = True
                 _tool_intent = ToolIntent(True, "web", "contextual web lookup follow-up")
                 chat_mode = "agent"
                 auto_escalated = True
@@ -974,8 +1014,17 @@ def setup_chat_routes(
         # FormData sends strings, including the truthy string "false".
         # Tool visibility alone can't guarantee that the model actually checks
         # current facts. Reuse chat pre-search once for standalone lookups.
+        # In chat mode, the explicit web toggle enables pre-search for
+        # lookup-worthy messages even without "search the web" phrasing.
+        # Contextual follow-ups ("what", "search on web") escalate to the agent
+        # loop instead so the short reply is resolved from recent context.
         use_web = (
-            _search_enabled and chat_mode == "agent" and _explicit_web_intent
+            _search_enabled
+            and (
+                (chat_mode == "agent" and _explicit_web_intent)
+                or (chat_mode == "chat" and lookup_worthy(message))
+            )
+            and not _contextual_web_followup
             and not (att_ids or active_doc_id or approved_plan or plan_mode or incognito)
             and can_presearch_message(message)
             and not tool_policy.blocks("web_search")

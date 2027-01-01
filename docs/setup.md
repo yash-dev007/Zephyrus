@@ -178,6 +178,30 @@ Key settings:
 
 All upload-limit variables are validated (must be a positive integer) and optional; an invalid value fails fast at startup. See [Configuration](operations/configuration.md) for the full environment reference and `settings.json`/`features.json` details.
 
+### Global user skills with `npx skills`
+
+Zephyrus reads two user-global folders without copying files into `data/skills`:
+
+| OS | Zephyrus global | npx global |
+| --- | --- | --- |
+| Linux | `~/.zephyrus/skills` | `~/.agents/skills` |
+| macOS | `~/.zephyrus/skills` | `~/.agents/skills` |
+| Windows | `%USERPROFILE%\.zephyrus\skills` | `%USERPROFILE%\.agents\skills` |
+
+Install global skills with the `-g` flag and no `-a`:
+
+```bash
+npx skills add -g <source>
+```
+
+This writes to `~/.agents/skills`, where Zephyrus discovers it as a disabled read-only global skill. Open **Brain → Skills → Discovered global skills**, preview it, and toggle it on to make it available to the agent.
+
+- `npx skills add <source>` (without `-g`) installs project-local skills. Zephyrus does not scan project or workspace folders.
+- `npx skills add -g -a claude-code <source>` writes only `~/.claude/skills`. That folder is not scanned in Slice 1.
+- To place a skill manually, create `~/.zephyrus/skills/<name>/SKILL.md`. Skills in this folder are enabled by default.
+- Do not symlink `~/.zephyrus/skills` to `~/.agents/skills`; startup creates `~/.zephyrus/skills` first, so the link would nest as `skills/skills` and find nothing. Zephyrus reads both folders directly.
+- In Docker, home is `/app`. `docker-compose.yml` mounts `${HOME}/.agents/skills` read-only and `${HOME}/.zephyrus` so startup can create `${HOME}/.zephyrus/skills` on the host with the app user's ownership. No manual `mkdir` is needed; recreate the container with `docker compose up -d` after changing the compose file.
+
 ### Built-in MCP servers (optional setup)
 
 Zephyrus auto-registers a few built-in MCP servers at startup. The npx-based browser server (`@playwright/mcp`) only starts when its npm package is already in the local npx cache. If a package is not cached, that server is skipped with a startup log message explaining what to do, so a fresh install does not block on a multi-minute npm download.

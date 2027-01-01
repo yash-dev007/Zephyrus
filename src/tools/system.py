@@ -116,7 +116,7 @@ async def do_manage_skills(
     name = _clean_str(args.get("name") or args.get("skill_id"))
 
     if action in ("list", "index", ""):
-        all_skills = sm.load(owner=owner)
+        all_skills = sm.registry.merged_load(owner=owner)
         if not all_skills:
             return {"results": "No skills yet. Create one with action='add'."}
         published = [s for s in all_skills if s.get("status") == "published"]
@@ -143,9 +143,14 @@ async def do_manage_skills(
             message = (f"Skill {name!r} not found" if reference is None
                        else f"Reference {reference!r} not found under {name!r}")
             return {"error": message, "exit_code": 1}
-        return {key: loaded[key] for key in (
+        result = {key: loaded[key] for key in (
             "results", "offset", "limit", "total_chars", "truncated", "next_offset",
         )}
+        if "folder" in loaded:
+            result["folder"] = loaded["folder"]
+        if reference is None and "references" in loaded:
+            result["references"] = loaded["references"]
+        return result
 
     if action == "add":
         if not name:
@@ -169,30 +174,34 @@ async def do_manage_skills(
                 _status_arg = "published" if _prefs.get("auto_approve_skills", True) else "draft"
             except Exception:
                 _status_arg = "draft"
-        entry = sm.add_skill(
-            name=name,
-            description=_clean_str(args.get("description") or args.get("title")),
-            category=args.get("category") or "general",
-            tags=args.get("tags") or [],
-            platforms=args.get("platforms") or [],
-            requires_toolsets=args.get("requires_toolsets") or [],
-            fallback_for_toolsets=args.get("fallback_for_toolsets") or [],
-            when_to_use=(args.get("when_to_use") if args.get("when_to_use") is not None
-                         else args.get("problem", "")),
-            procedure=proc,
-            pitfalls=args.get("pitfalls") or [],
-            verification=args.get("verification") or [],
-            status=_status_arg,
-            version=args.get("version") or "1.0.0",
-            confidence=args.get("confidence", 0.8),
-            source=args.get("source", "learned"),
-            teacher_model=args.get("teacher_model"),
-            owner=owner,
-            title=args.get("title", ""),
-            problem=args.get("problem", ""),
-            solution=args.get("solution") or args.get("body_extra") or "",
-            steps=args.get("steps") or [],
-        )
+        from services.memory.skill_discovery import ExternalSkillCollisionError
+        try:
+            entry = sm.add_skill(
+                name=name,
+                description=_clean_str(args.get("description") or args.get("title")),
+                category=args.get("category") or "general",
+                tags=args.get("tags") or [],
+                platforms=args.get("platforms") or [],
+                requires_toolsets=args.get("requires_toolsets") or [],
+                fallback_for_toolsets=args.get("fallback_for_toolsets") or [],
+                when_to_use=(args.get("when_to_use") if args.get("when_to_use") is not None
+                             else args.get("problem", "")),
+                procedure=proc,
+                pitfalls=args.get("pitfalls") or [],
+                verification=args.get("verification") or [],
+                status=_status_arg,
+                version=args.get("version") or "1.0.0",
+                confidence=args.get("confidence", 0.8),
+                source=args.get("source", "learned"),
+                teacher_model=args.get("teacher_model"),
+                owner=owner,
+                title=args.get("title", ""),
+                problem=args.get("problem", ""),
+                solution=args.get("solution") or args.get("body_extra") or "",
+                steps=args.get("steps") or [],
+            )
+        except ExternalSkillCollisionError as exc:
+            return {"error": str(exc), "exit_code": 1}
         if entry.get("_deduped"):
             return {"results": (
                 f"A near-identical skill already exists: `{entry['name']}` — not creating "
@@ -225,9 +234,16 @@ async def do_manage_skills(
         existing = sm.load(owner=owner)
         match = next((s for s in existing if s.get("name") == name), None)
         if not match:
+            ext = sm.registry.external_candidate(name, owner=owner)
+            if ext is not None:
+                return {"error": _external_readonly_error(name, ext), "exit_code": 1}
             return {"error": f"Skill {name!r} not found", "exit_code": 1}
         sk_new.owner = match.get("owner") or owner
-        ok = sm.update_skill(name, _skill_dump(sk_new), owner=owner)
+        from services.memory.skill_discovery import ExternalSkillCollisionError
+        try:
+            ok = sm.update_skill(name, _skill_dump(sk_new), owner=owner)
+        except ExternalSkillCollisionError as exc:
+            return {"error": str(exc), "exit_code": 1}
         return {"results": f"Edited skill `{sk_new.name}`."} if ok else {"error": "Update failed", "exit_code": 1}
 
     if action == "patch":
@@ -241,6 +257,9 @@ async def do_manage_skills(
             return {"error": "new_string must be a string", "exit_code": 1}
         md = sm.read_skill_md(name, owner=owner)
         if md is None:
+            ext = sm.registry.external_candidate(name, owner=owner)
+            if ext is not None:
+                return {"error": _external_readonly_error(name, ext), "exit_code": 1}
             return {"error": f"Skill {name!r} not found", "exit_code": 1}
         count = md.count(old)
         if count == 0:
@@ -255,7 +274,11 @@ async def do_manage_skills(
         sk_new.name = slugify(sk_new.name or name)
         updates = _skill_dump(sk_new)
         updates.pop("owner")  # A content patch cannot transfer a skill to another account.
-        ok = sm.update_skill(name, updates, owner=owner)
+        from services.memory.skill_discovery import ExternalSkillCollisionError
+        try:
+            ok = sm.update_skill(name, updates, owner=owner)
+        except ExternalSkillCollisionError as exc:
+            return {"error": str(exc), "exit_code": 1}
         return {"results": f"Patched skill `{sk_new.name}`."} if ok else {"error": "Patch update failed", "exit_code": 1}
 
     if action == "publish":
@@ -264,6 +287,9 @@ async def do_manage_skills(
         all_skills = sm.load(owner=owner)
         match = next((s for s in all_skills if s.get("name") == name), None)
         if not match:
+            ext = sm.registry.external_candidate(name, owner=owner)
+            if ext is not None:
+                return {"error": _external_readonly_error(name, ext), "exit_code": 1}
             return {"error": f"Skill {name!r} not found", "exit_code": 1}
         updates = {"status": "published"}
         if args.get("confidence") is not None:
@@ -282,13 +308,18 @@ async def do_manage_skills(
         if not name:
             return {"error": "name is required for delete", "exit_code": 1}
         ok = sm.delete_skill(name, owner=owner)
-        return {"results": f"Deleted skill `{name}`."} if ok else {"error": f"Skill {name!r} not found", "exit_code": 1}
+        if ok:
+            return {"results": f"Deleted skill `{name}`."}
+        ext = sm.registry.external_candidate(name, owner=owner)
+        if ext is not None:
+            return {"error": _external_readonly_error(name, ext), "exit_code": 1}
+        return {"error": f"Skill {name!r} not found", "exit_code": 1}
 
     if action == "search":
         query = _clean_str(args.get("query"))
         if not query:
             return {"error": "query is required for search", "exit_code": 1}
-        results = sm.search_for_reader(
+        results = sm.registry.search_for_reader(
             query,
             owner=owner,
             active_toolsets=_reader_active_tools(disabled_tools),
@@ -307,6 +338,14 @@ async def do_manage_skills(
         ),
         "exit_code": 1,
     }
+
+
+def _external_readonly_error(name: str, ext: Dict) -> str:
+    path = ext.get("origin_path") or ext.get("path") or ""
+    return (
+        f"Skill '{name}' is read-only (global skill at {path}). "
+        "Edit or remove the global folder directly instead."
+    )
 
 
 def _skill_dump(sk) -> Dict:
@@ -346,10 +385,15 @@ def _read_skill_page(sm, name, reference, owner, active_tools, args):
                   if args.get("limit") is not None else None),
     }
     if reference is None:
-        page = sm.load_for_reader(name, **options)
+        page = sm.registry.load_for_reader(name, **options)
     else:
-        page = sm.read_reference_for_reader(name, reference, **options)
-    if page is not None and page.get("offset") == 0:
+        page = sm.registry.read_reference_for_reader(name, reference, **options)
+    if (
+        page is not None
+        and page.get("offset") == 0
+        and not page.get("read_only")
+        and page.get("source") != "external"
+    ):
         try:
             sm.record_use(name, owner=owner)
         except Exception:
@@ -400,7 +444,7 @@ def _read_skill(content, owner, disabled_tools) -> Dict:
     if action == "search":
         query = _clean_str(args.get("query"))
         max_items = _safe_int(args.get("max_items"), sm.SKILL_SEARCH_MAX_ITEMS)
-        results = sm.search_for_reader(
+        results = sm.registry.search_for_reader(
             query,
             owner=owner,
             active_toolsets=active_tools,
@@ -421,7 +465,7 @@ def _read_skill(content, owner, disabled_tools) -> Dict:
             return {"error": message, "exit_code": 1}
         result = {**loaded, "exit_code": 0}
         if reference is None:
-            result["references"] = sm.references_for_reader(
+            result["references"] = sm.registry.references_for_reader(
                 name, owner=owner, active_toolsets=active_tools,
             )
         return result

@@ -26,3 +26,28 @@ def test_web_intent_agrees_across_route_and_agent(message, expected):
     route = classify_tool_intent(message).category == "web"
     agent = "web" in _classify_agent_request([], message)["domains"]
     assert (route, agent) == (expected, expected)
+
+
+def test_contextual_web_followup_uses_saved_web_evidence():
+    from core.models import ChatMessage, Session
+    from routes import chat_routes
+
+    sess = Session(
+        id="web-followup",
+        name="Web follow-up",
+        endpoint_url="https://llm.example/v1",
+        model="m",
+        history=[
+            ChatMessage("user", "tell me about open ai skydive"),
+            ChatMessage(
+                "assistant",
+                "Found it — let me get the details.",
+                metadata={"web_sources": [{"url": "https://openai.com/index/meet-skydive/"}]},
+            ),
+        ],
+    )
+    for message in ("what", "so tell me", "re search on web", "it available", "retry websearch"):
+        assert chat_routes._is_contextual_web_followup(message, sess), message
+
+    plain = Session(id="plain", name="Plain", endpoint_url="", model="m")
+    assert not chat_routes._is_contextual_web_followup("what", plain)

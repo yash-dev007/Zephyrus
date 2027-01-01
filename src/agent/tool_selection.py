@@ -259,7 +259,15 @@ async def select_tools(
                 _skill_max_items = 3
             _sm = SkillsManager(DATA_DIR)
             _owner_skills = _sm.catalog.load_metadata(owner=owner) if _skills_on else []
-            if _owner_skills:
+            _has_skills = bool(_owner_skills)
+            if _skills_on and not _has_skills:
+                try:
+                    _has_skills = bool(_sm.registry.external_rows(
+                        owner=owner, apply_eligibility=False
+                    ))
+                except Exception:
+                    _has_skills = False
+            if _has_skills:
                 relevant_tools.add("manage_skills")
                 try:
                     from src.skill_rollout import skill_reader_enabled
@@ -275,6 +283,8 @@ async def select_tools(
                 if _reader_on:
                     relevant_tools.add("skill")
                     try:
+                        # Prompt selection stays managed-only in slice 1: do not
+                        # inject external rows into prompts or unlock tools from them.
                         skill_selection = _sm.select_for_turn(
                             retrieval_query,
                             owner=owner,
@@ -282,6 +292,8 @@ async def select_tools(
                             max_items=_skill_max_items,
                         )
                         for _sk in skill_selection:
+                            if _sk.get("source") == "external":
+                                continue
                             relevant_tools.update(
                                 t for t in (_sk.get("requires_toolsets") or [])
                                 if t in _known and t not in disabled_tools
@@ -297,6 +309,8 @@ async def select_tools(
                         threshold=0.25, max_items=3,
                         active_toolsets=_active_toolsets,
                     ):
+                        if _sk.get("source") == "external":
+                            continue
                         relevant_tools.update(
                             t for t in (_sk.get("requires_toolsets") or [])
                             if t in _known and t not in disabled_tools

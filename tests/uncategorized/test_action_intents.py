@@ -1,4 +1,4 @@
-from src.action_intents import classify_tool_intent, message_needs_tools
+from src.action_intents import classify_tool_intent, lookup_worthy, message_needs_tools
 
 
 def test_calendar_entry_request_promotes_to_agent():
@@ -66,3 +66,37 @@ def test_explanatory_calendar_questions_stay_plain_chat():
 def test_router_reports_non_calendar_categories():
     assert classify_tool_intent("open my calendar").category == "ui"
     assert classify_tool_intent("research cost effective local models").category == "research"
+
+
+def test_lookup_worthy_recognizes_factual_questions_but_not_ordinary_chat():
+    assert lookup_worthy("tell me about open ai skydive")
+    assert lookup_worthy("Find me about open ai sky dive")
+    assert lookup_worthy("Find out about open ai skydive")
+    assert lookup_worthy("tell be about sky dive seach one web")
+    assert lookup_worthy("Can you tell me about open ai skydive?")
+    assert lookup_worthy("Could you tell me about OpenAI Skydive?")
+    assert lookup_worthy("What do you know about OpenAI Skydive?")
+    assert lookup_worthy("Who is Alan Turing?")
+    assert lookup_worthy("What is the capital of France?")
+    assert lookup_worthy("What is the latest Python version?")
+    assert lookup_worthy("Weather in Mumbai")
+
+
+def test_coding_lookups_still_route_to_web():
+    assert lookup_worthy("Look up Python API docs online")
+    assert lookup_worthy("Find React component docs online")
+    assert lookup_worthy("Search for Python list methods online")
+    assert classify_tool_intent("Look up Python API docs online").category == "web"
+    assert classify_tool_intent("Find React component docs online").category == "web"
+    assert classify_tool_intent("Search for Python list methods online").category == "web"
+
+
+def test_lookup_worthy_excludes_math_explanations_code_and_private_content():
+    for message in (
+        "hello", "thanks", "What is 2 + 2?", "Explain binary search",
+        "Write a Python function to reverse a list", "How do I search the web?",
+        "Search my notes for receipts", "Search Wikipedia for cats",
+        "Don't browse. What is the latest release?", "Can you look it up?",
+        "Search for my email alice@example.com", "who are you",
+    ):
+        assert not lookup_worthy(message), message

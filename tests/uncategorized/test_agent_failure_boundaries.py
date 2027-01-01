@@ -58,6 +58,46 @@ def test_failed_generation_never_executes_collected_calls(monkeypatch, native, e
     assert chunks[-1] == "data: [DONE]\n\n"
 
 
+def test_failed_round_after_web_evidence_keeps_prior_results(monkeypatch):
+    monkeypatch.setattr(al, "get_setting", lambda key, default=None: default)
+    monkeypatch.setattr(al, "get_mcp_manager", lambda: None)
+    monkeypatch.setattr(al, "estimate_tokens", lambda *a, **k: 10)
+    monkeypatch.setattr("src.model_context.budget_context_for_model", lambda *a, **kw: 0)
+    rounds = []
+
+    async def stream(_candidates, messages, **kwargs):
+        rounds.append(True)
+        if len(rounds) == 1:
+            yield 'data: ' + json.dumps({"type": "tool_calls", "calls": [
+                {"id": "call_1", "name": "web_search", "arguments": '{"query":"open ai skydive"}'}
+            ]}) + "\n\n"
+        else:
+            yield 'event: error\ndata: {"status": 429, "text": "rate limited"}\n\n'
+        yield "data: [DONE]\n\n"
+
+    async def execute(*args, **kwargs):
+        return "web_search", {
+            "output": "SEARCH RESULTS SUMMARY:\n[1] Meet Skydive\n    URL: https://openai.com/index/meet-skydive/\n    Snippet: OpenAI launched Skydive.",
+            "web_sources": [{"url": "https://openai.com/index/meet-skydive/", "title": "Meet Skydive"}],
+            "exit_code": 0,
+        }
+
+    monkeypatch.setattr(al, "stream_llm_with_fallback", stream)
+    monkeypatch.setattr(al, "execute_tool_block", execute)
+
+    async def run():
+        return [chunk async for chunk in al.stream_agent_loop(
+            "https://api.openai.com/v1", "m",
+            [{"role": "user", "content": "tell me about open ai skydive"}],
+            relevant_tools={"web_search"}, max_rounds=3,
+        )]
+
+    chunks = asyncio.run(run())
+    assert any('"type": "web_sources"' in chunk for chunk in chunks)
+    assert any("No tools from this round were executed" in chunk for chunk in chunks)
+    assert any("results from earlier rounds were kept" in chunk for chunk in chunks)
+
+
 @pytest.mark.parametrize("payload", [
     {"stdout": "partial"}, {"output": "partial"}, {"content": "partial"},
     {"results": "partial"}, {"response": "partial"},

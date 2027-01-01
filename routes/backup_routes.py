@@ -145,6 +145,7 @@ def setup_backup_routes(memory_manager, preset_manager, skills_manager) -> APIRo
             memory_manager.save(existing)
             imported.append(f"{added} memories")
 
+        skipped_skills = []
         # ── Skills ──
         if "skills" in body and isinstance(body["skills"], list):
             existing = skills_manager.load_all()
@@ -185,29 +186,35 @@ def setup_backup_routes(memory_manager, preset_manager, skills_manager) -> APIRo
                 # skills_manager.save() no longer exists. Write each new skill
                 # via add_skill (source="user" skips auto-dedup — this is an
                 # explicit backup restore).
-                result = skills_manager.add_skill(
-                    title=title,
-                    name=skill.get("name"),
-                    description=skill.get("description"),
-                    problem=skill.get("problem", ""),
-                    solution=skill.get("solution", ""),
-                    steps=skill.get("steps"),
-                    tags=skill.get("tags"),
-                    source="user",
-                    teacher_model=skill.get("teacher_model"),
-                    confidence=skill.get("confidence", 0.8),
-                    owner=owner,
-                    category=skill.get("category", "general"),
-                    when_to_use=skill.get("when_to_use"),
-                    procedure=skill.get("procedure"),
-                    pitfalls=skill.get("pitfalls"),
-                    verification=skill.get("verification"),
-                    platforms=skill.get("platforms"),
-                    requires_toolsets=skill.get("requires_toolsets"),
-                    fallback_for_toolsets=skill.get("fallback_for_toolsets"),
-                    status=skill.get("status", "draft"),
-                    version=skill.get("version", "1.0.0"),
-                )
+                from services.memory.skill_discovery import ExternalSkillCollisionError
+                try:
+                    result = skills_manager.add_skill(
+                        title=title,
+                        name=skill.get("name"),
+                        description=skill.get("description"),
+                        problem=skill.get("problem", ""),
+                        solution=skill.get("solution", ""),
+                        steps=skill.get("steps"),
+                        tags=skill.get("tags"),
+                        source="user",
+                        teacher_model=skill.get("teacher_model"),
+                        confidence=skill.get("confidence", 0.8),
+                        owner=owner,
+                        category=skill.get("category", "general"),
+                        when_to_use=skill.get("when_to_use"),
+                        procedure=skill.get("procedure"),
+                        pitfalls=skill.get("pitfalls"),
+                        verification=skill.get("verification"),
+                        platforms=skill.get("platforms"),
+                        requires_toolsets=skill.get("requires_toolsets"),
+                        fallback_for_toolsets=skill.get("fallback_for_toolsets"),
+                        status=skill.get("status", "draft"),
+                        version=skill.get("version", "1.0.0"),
+                    )
+                except ExternalSkillCollisionError as exc:
+                    logger.info("Backup restore skipped skill collision: %s", exc)
+                    skipped_skills.append(str(exc))
+                    continue
                 if result.get("_deduped"):
                     continue
                 if result.get("name"):
@@ -294,9 +301,17 @@ def setup_backup_routes(memory_manager, preset_manager, skills_manager) -> APIRo
                     logger.warning("Failed to restore research report %s: %s", rid, exc)
             imported.append(f"{added} research report(s)")
 
-        if not imported:
+        if not imported and not skipped_skills:
             return {"ok": False, "message": "No recognized data found in the file"}
 
-        return {"ok": True, "imported": imported, "message": f"Imported: {', '.join(imported)}"}
+        result_payload = {
+            "ok": True,
+            "imported": imported,
+            "message": f"Imported: {', '.join(imported)}" if imported else "No data imported",
+        }
+        if skipped_skills:
+            result_payload["skipped_skills"] = skipped_skills
+            result_payload["message"] += f"; skipped: {'; '.join(skipped_skills)}"
+        return result_payload
 
     return router

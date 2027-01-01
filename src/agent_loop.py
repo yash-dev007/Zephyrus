@@ -1095,7 +1095,13 @@ async def _stream_agent_loop(
         # A failed generation is not a committed action batch. Even complete
         # calls received before the failure must not produce side effects.
         if _stream_failed:
-            failure_notice = "\n\nThe model stream failed. No tools from this round were executed. Please retry."
+            if tool_events or web_sources:
+                failure_notice = (
+                    "\n\nThe model stream failed before finishing. No tools from this round "
+                    "were executed; results from earlier rounds were kept. Please retry."
+                )
+            else:
+                failure_notice = "\n\nThe model stream failed. No tools from this round were executed. Please retry."
             full_response += failure_notice
             yield sse({"delta": failure_notice})
             break

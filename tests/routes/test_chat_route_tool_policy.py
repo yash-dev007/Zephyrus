@@ -173,6 +173,7 @@ def drive_chat_stream(
     post_tasks=None,
     prior_mode="chat",
     real_intent=False,
+    real_followup=False,
     non_streaming=False,
     rounds=30,
 ):
@@ -251,7 +252,8 @@ def drive_chat_stream(
     monkeypatch.setattr(chat_routes, "build_chat_context", fake_build_ctx)
     if not real_intent:
         monkeypatch.setattr(chat_routes, "_classify_tool_intent", lambda message: None)
-    monkeypatch.setattr(chat_routes, "_is_contextual_web_followup", lambda message, sess: False)
+    if not real_followup:
+        monkeypatch.setattr(chat_routes, "_is_contextual_web_followup", lambda message, sess: False)
     monkeypatch.setattr(chat_routes, "_ensure_current_request_is_latest_user", lambda messages, current: messages)
     monkeypatch.setattr(chat_routes, "_is_image_generation_session", lambda sess, owner=None: False)
     monkeypatch.setattr(chat_routes, "get_session_mode", lambda sid: prior_mode)
@@ -550,6 +552,22 @@ def test_lookup_runs_before_passive_agent(monkeypatch, message, extras, expected
         assert any("web_sources" in line for line in chunks)
 
 
+@pytest.mark.parametrize("extra", [
+    {"incognito": True},
+    {"attachments": ["doc-1"]},
+])
+def test_non_streaming_lookup_respects_private_context(monkeypatch, extra):
+    options = {}
+    drive_chat_stream(
+        monkeypatch,
+        {"message": "Who is Alan Turing?", "use_web": True, **extra},
+        context_options=options,
+        real_intent=True,
+        non_streaming=True,
+    )
+    assert options["use_web"] is False
+
+
 @pytest.mark.parametrize("flag", ["use_web", "allow_web_search"])
 @pytest.mark.parametrize("message", ["hello", "thanks", "What is 2 + 2?", "Explain binary search",
                                      "Write a Python function to reverse a list"])
@@ -561,6 +579,75 @@ def test_web_permission_keeps_ordinary_chat_direct(monkeypatch, flag, message):
     )
     assert not options["use_web"]
     assert fallback and not agent
+
+
+@pytest.mark.parametrize("flag", ["allow_web_search", "use_web"])
+@pytest.mark.parametrize("message", [
+    "tell me about open ai skydive",
+    "Find me about open ai sky dive",
+    "tell be about sky dive seach one web",
+    "Can you tell me about open ai skydive?",
+    "Who is Alan Turing?",
+    "What is the capital of France?",
+])
+def test_chat_web_toggle_presearch_lookup_worthy(monkeypatch, flag, message):
+    """Chat mode with the web toggle on auto-searches lookup-worthy messages."""
+    from src.chat_processor import ChatProcessor
+
+    monkeypatch.setattr("src.llm_core.llm_call", MagicMock(return_value=""))
+    search = MagicMock(return_value=("evidence", [{"url": "https://example.org"}]))
+    monkeypatch.setattr("src.chat_processor.comprehensive_web_search", search)
+    options = {}
+    captured, fallback, chunks, _ = drive_chat_stream(
+        monkeypatch, {"mode": "chat", "message": message, flag: "true"},
+        real_intent=True, context_options=options,
+        processor=ChatProcessor(memory_manager=None, personal_docs_manager=None),
+    )
+    assert options["use_web"] is True
+    assert search.call_count == 1
+    assert not captured and fallback
+    assert any("web_sources" in line for line in chunks)
+
+
+def _session_with_prior_web_turn():
+    from core.models import ChatMessage
+
+    session = _FakeSession()
+    session.history = [
+        ChatMessage("user", "tell me about open ai skydive"),
+        ChatMessage(
+            "assistant",
+            "Found it — let me get the details.",
+            metadata={
+                "web_sources": [
+                    {"url": "https://openai.com/index/meet-skydive/", "title": "Meet Skydive"},
+                ],
+                "tool_events": [
+                    {"round": 1, "tool": "web_search", "command": "{}", "output": "ok", "exit_code": 0},
+                ],
+            },
+        ),
+    ]
+    return session
+
+
+@pytest.mark.parametrize("message", ["what", "so tell me", "re search on web", "it available", "retry websearch"])
+def test_contextual_web_followup_escalates_without_short_presearch(monkeypatch, message):
+    options = {}
+    captured, fallback, _, _ = drive_chat_stream(
+        monkeypatch,
+        {"mode": "chat", "message": message, "allow_web_search": "true"},
+        session=_session_with_prior_web_turn(),
+        real_intent=True,
+        real_followup=True,
+        context_options=options,
+    )
+    assert captured, "contextual web follow-up should reach the agent loop"
+    assert set(captured["forced_tools"]) == set(WEB_TOOL_NAMES)
+    assert "web_search" not in (captured["disabled_tools"] or ())
+    # The short reply needs recent context; the agent resolves it with tools
+    # instead of pre-searching the literal word "what".
+    assert options["use_web"] is False
 
 
 def test_global_disabled_web_wins_over_explicit_enable(monkeypatch):

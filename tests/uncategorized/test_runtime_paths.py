@@ -48,3 +48,40 @@ def test_get_default_data_dir_frozen():
         res = get_default_data_dir()
         expected = os.path.join(os.path.expanduser("~"), ".zephyrus", "data")
         assert res == expected
+
+
+# ---------------------------------------------------------------------------
+# Global user skill roots (slice 1)
+# ---------------------------------------------------------------------------
+
+def test_global_skill_paths_follow_home(monkeypatch, tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    from src import runtime_paths
+
+    assert runtime_paths.get_zephyrus_home() == str(home / ".zephyrus")
+    assert runtime_paths.get_user_skills_dir() == str(home / ".zephyrus" / "skills")
+    assert runtime_paths.get_agents_skills_dir() == str(home / ".agents" / "skills")
+
+
+def test_global_skill_paths_windows_home(monkeypatch, tmp_path):
+    home = tmp_path / "profile"
+    home.mkdir()
+    from src import runtime_paths
+
+    monkeypatch.setattr(runtime_paths.Path, "home", classmethod(lambda cls: home))
+    assert runtime_paths.get_zephyrus_home() == str(home / ".zephyrus")
+    assert runtime_paths.get_user_skills_dir() == str(home / ".zephyrus" / "skills")
+    assert runtime_paths.get_agents_skills_dir() == str(home / ".agents" / "skills")
+
+
+def test_frozen_data_dir_unchanged_by_global_helpers(monkeypatch, tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    with mock.patch.object(sys, "frozen", True, create=True):
+        from src.runtime_paths import get_default_data_dir, get_user_skills_dir
+        assert get_default_data_dir() == os.path.join(str(home), ".zephyrus", "data")
+        assert get_user_skills_dir() == os.path.join(str(home), ".zephyrus", "skills")
+        assert get_user_skills_dir() != get_default_data_dir()

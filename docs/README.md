@@ -72,6 +72,10 @@ This index links every guide in the documentation set. Start with [Getting start
 - [Glossary](reference/glossary.md)
 - [Known limitations](reference/known-limitations.md)
 
+## Plans
+
+- [Global user skills discovery and cross-platform `.zephyrus`](plans/global-user-skills.md) - read-only discovery of `~/.zephyrus/skills` and `~/.agents/skills` across Windows, macOS, and Linux.
+
 ## Project-level documents
 
 - [Contributing](../CONTRIBUTING.md)

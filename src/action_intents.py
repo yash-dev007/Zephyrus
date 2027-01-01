@@ -95,10 +95,58 @@ _LOCAL_LOOKUP = re.compile(
 )
 _NON_WEB_TASK = re.compile(
     r"^\s*(?:please\s+)?(?:write|draft|compose|rewrite|translate|summarize)\b"
-    r"|\b(?:binary|linear|depth[ -]first|breadth[ -]first)\s+search\b|\belectric(?:al)?\s+current\b",
+    r"|\b(?:binary|linear|depth[ -]first|breadth[ -]first)\s+search\b|\belectric(?:al)?\s+current\b"
+    r"|\b(?:write|implement|create|build|fix|debug|refactor|optimi[sz]e)\b.{0,60}"
+    r"\b(?:function|class|method|script|program|algorithm|query|component|api|test)\b",
     re.I,
 )
 _EXPLICIT_LOOKUP = re.compile(r"\b(?:search\s+(?:the\s+web|online)|look\s+up\s+online|use\s+web\s+search)\b", re.I)
+_ONLINE_LOOKUP = re.compile(
+    r"^\s*(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?"
+    r"(?:look\s+up|find|search(?:\s+for)?)\b.{0,160}\b(?:online|on\s+(?:the\s+)?web|on\s+the\s+internet)\b",
+    re.I,
+)
+_SMALL_TALK = re.compile(
+    r"^\s*(?:hi|hello|hey|yo|sup|thanks|thank\s+you|thx|ok(?:ay)?|cool|great|nice|got\s+it|"
+    r"bye|goodbye|good\s+(?:morning|afternoon|evening)|how\s+are\s+you|"
+    r"how(?:'s|\s+is)\s+it\s+going|what(?:'s|\s+is)\s+up|"
+    r"who\s+are\s+you|what\s+are\s+you|what\s+can\s+you\s+do|what\s+do\s+you\s+do|"
+    r"what(?:'s|\s+is)\s+your\s+name)[\s!,.?]*$",
+    re.I,
+)
+_ARITHMETIC_QUERY = re.compile(
+    r"^\s*(?:(?:what\s+is|what's|whats|calculate|compute|solve|evaluate|what\s+is\s+the\s+value\s+of)\s+)?"
+    r"[\d\s+\-*/^().,%x×÷]+[?]?\s*$",
+    re.I,
+)
+_EXPLANATORY_QUERY = re.compile(
+    r"^\s*(?:please\s+)?(?:explain|describe|define|summari[sz]e|compare|contrast)\b"
+    r"|^\s*(?:how\s+(?:do|does|can|would|should|to)|why\s+(?:do|does|is|are|did))\b"
+    r"|\bwhat\s+(?:does|do)\b.{0,80}\bmean\b"
+    r"|\bhow\s+to\b",
+    re.I,
+)
+_LOOKUP_CUE = re.compile(
+    r"^\s*(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?(?:"
+    r"tell\s+(?:me|be)\s+(?:more\s+)?about\b|"
+    r"find\s+(?:me\s+)?(?:out\s+)?about\b|"
+    r"find\s+(?:me\s+)?(?:some\s+)?(?:info(?:rmation)?|details?)\s+(?:about|on)\b|"
+    r"what\s+(?:can\s+you\s+tell\s+me|do\s+you\s+know)\s+about\b|"
+    r"do\s+you\s+know(?:\s+anything)?\s+about\b|"
+    r"(?:give|show|share)\s+me\s+(?:some\s+)?(?:info(?:rmation)?|details?|background|facts?)\s+(?:on|about)\b|"
+    r"who\s+(?:is|was|are|were)\b|"
+    r"what\s+(?:is|are|was|were|happened|happens|'s|\u2019s)\b|"
+    r"when\s+(?:is|was|did|does|will|were)\b|"
+    r"where\s+(?:is|was|are|were)\b|"
+    r"how\s+(?:many|much|old|tall|big|long|far|high|fast|deep)\b|"
+    r"(?:latest|current|recent|today'?s?|live)\b|"
+    r"\b(?:news|weather|forecast|price|stock|score|release|version|update|updates|status)\b|"
+    r"(?:look\s+up|find|search)\b.{0,80}\b(?:online|web|internet)\b|"
+    r"\b(?:seach|serch)\b|"
+    r"(?:research|investigate|look\s+into)\b"
+    r")",
+    re.I,
+)
 
 
 def is_local_lookup(text: object) -> bool:
@@ -123,10 +171,11 @@ def can_presearch_message(text: str, *, allow_site_search: bool = False) -> bool
     """Keep automatic queries self-contained and free of embedded content."""
     if not text or len(text) > 300:
         return False
+    explicit_lookup = _EXPLICIT_LOOKUP.search(text) or _ONLINE_LOOKUP.search(text)
     return not (
         requests_no_web(text) or is_local_lookup(text)
         or (is_site_search(text) and (not allow_site_search or requests_site_navigation(text)))
-        or (_NON_WEB_TASK.search(text) and not _EXPLICIT_LOOKUP.search(text))
+        or (_NON_WEB_TASK.search(text) and not explicit_lookup)
         or _CONTEXTUAL_LOOKUP.fullmatch(text.strip())
         or _PRIVATE_OR_EMBEDDED.search(text)
     )
@@ -134,9 +183,29 @@ def can_presearch_message(text: str, *, allow_site_search: bool = False) -> bool
 
 def exclude_web_hint(text: str) -> bool:
     """Keep local tasks and explanatory questions out of quick lookup routing."""
+    explicit_lookup = _EXPLICIT_LOOKUP.search(text) or _ONLINE_LOOKUP.search(text)
     return requests_no_web(text) or is_local_lookup(text) or bool(
-        _EXPLANATORY_PREFIX.search(text) or (_NON_WEB_TASK.search(text) and not _EXPLICIT_LOOKUP.search(text))
+        _EXPLANATORY_PREFIX.search(text) or (_NON_WEB_TASK.search(text) and not explicit_lookup)
     )
+
+
+def lookup_worthy(text: str) -> bool:
+    """Whether a chat-mode message should auto-search when the web toggle is on.
+
+    Conservative: excludes small talk, arithmetic, explanations, coding tasks,
+    local/private lookups, embedded content, and textual opt-outs. Used only
+    for pre-search; explicit agent lookup routing stays in classify_tool_intent.
+    """
+    if not isinstance(text, str):
+        return False
+    text = text.strip()
+    if not text or not can_presearch_message(text):
+        return False
+    if _SMALL_TALK.fullmatch(text) or _EXPLANATORY_QUERY.search(text):
+        return False
+    if _ARITHMETIC_QUERY.match(text) and any(ch.isdigit() for ch in text):
+        return False
+    return bool(_LOOKUP_CUE.search(text))
 
 
 _ROUTING_PATTERNS: tuple[tuple[str, str, Pattern[str]], ...] = tuple(

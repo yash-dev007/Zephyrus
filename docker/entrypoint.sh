@@ -71,7 +71,7 @@ repair_tree_ownership() {
 repair_app_tree_ownership() {
     if [ -d /app ]; then
         find /app -xdev \
-            \( -path /app/data -o -path /app/logs -o -path /app/.ssh -o -path /app/.cache -o -path /app/.local \) -prune \
+            \( -path /app/data -o -path /app/logs -o -path /app/.ssh -o -path /app/.cache -o -path /app/.local -o -path /app/.zephyrus \) -prune \
             -o -not -uid "$PUID" -print0 2>/dev/null \
             | xargs -0 -r chown "$PUID:$PGID" 2>/dev/null || true
     fi
@@ -103,6 +103,11 @@ fi
 for dir in /app/data /app/logs /app/.ssh /app/.cache/huggingface /app/.local; do
     repair_bind_mount_ownership "$dir"
 done
+# Create ~/.zephyrus/skills on first start (including the host bind mount) and
+# hand it to the app user. Do not recurse: this is the app user's home dotdir.
+if mkdir -p /app/.zephyrus/skills 2>/dev/null; then
+    chown "$PUID:$PGID" /app/.zephyrus /app/.zephyrus/skills 2>/dev/null || true
+fi
 
 # Cookbook installs vllm/etc. via `pip install --user`, which pulls
 # nvidia-cuda-* wheels into /app/.local but does not set CUDA_HOME or

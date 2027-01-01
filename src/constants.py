@@ -36,6 +36,8 @@ SUBAGENTS_PLANS_FILE = os.path.join(DATA_DIR, "subagents_plans.json")
 VAULT_FILE = os.path.join(DATA_DIR, "vault.json")
 TIDY_CALENDAR_STATE_FILE = os.path.join(DATA_DIR, "tidy_calendar_state.json")
 SKILLS_FILE = os.path.join(DATA_DIR, "skills.json")
+GLOBAL_SKILL_STATE_FILENAME = "global_skill_state.json"
+GLOBAL_SKILL_STATE_FILE = os.path.join(DATA_DIR, GLOBAL_SKILL_STATE_FILENAME)
 MODEL_CAPABILITIES_FILE = os.path.join(DATA_DIR, "model_capabilities.json")
 APP_DB = os.path.join(DATA_DIR, "app.db")
 

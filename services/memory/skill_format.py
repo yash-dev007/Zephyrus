@@ -78,7 +78,7 @@ def slugify(text: str, fallback: str = "skill") -> str:
 # and block lists with `-`. That covers everything in our schema and avoids
 # a new dependency.
 
-_FM_KEY_RE = re.compile(r"^([a-z_][a-z0-9_]*):\s*(.*)$", re.IGNORECASE)
+_FM_KEY_RE = re.compile(r"^([a-z_][a-z0-9_-]*):\s*(.*)$", re.IGNORECASE)
 _FM_BLOCK_LIST_RE = re.compile(r"^\s*-\s*(.*)$")
 
 
@@ -165,13 +165,61 @@ def parse_frontmatter(text: str) -> tuple[Dict[str, Any], str]:
     body = text[closing.end():].lstrip("\r\n")
     fm: Dict[str, Any] = {}
     pending_key: Optional[str] = None
+    block_key: Optional[str] = None
+    block_folded = False
+    block_lines: List[str] = []
+
+    def flush_block() -> None:
+        nonlocal block_key, block_lines
+        if block_key is None:
+            return
+        while block_lines and not block_lines[-1].strip():
+            block_lines.pop()
+        non_empty = [line for line in block_lines if line.strip()]
+        indent = min(
+            (len(line) - len(line.lstrip(" \t")) for line in non_empty),
+            default=0,
+        )
+        dedented = [
+            line[indent:] if line.strip() else "" for line in block_lines
+        ]
+        if block_folded:
+            folded: List[str] = []
+            for line in dedented:
+                if not line:
+                    folded.append("\n")
+                else:
+                    if folded and not folded[-1].endswith("\n"):
+                        folded.append(" ")
+                    folded.append(line)
+            fm[block_key] = "".join(folded)
+        else:
+            fm[block_key] = "\n".join(dedented)
+        block_key = None
+        block_lines = []
+
     for line in fm_text.splitlines():
+        if block_key is not None:
+            if not line.strip():
+                block_lines.append("")
+                continue
+            if line[:1] in (" ", "\t"):
+                block_lines.append(line)
+                continue
+            flush_block()
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         m = _FM_KEY_RE.match(line)
         if m:
             key, val = m.group(1), m.group(2)
-            if val.strip() == "":
+            marker = val.strip()
+            if marker in ("|", ">", "|-", ">-", "|+", ">+"):
+                block_key = key
+                block_folded = marker.startswith(">")
+                block_lines = []
+                pending_key = None
+                continue
+            if marker == "":
                 pending_key = key
                 fm[key] = []
             else:
@@ -181,6 +229,7 @@ def parse_frontmatter(text: str) -> tuple[Dict[str, Any], str]:
         m2 = _FM_BLOCK_LIST_RE.match(line)
         if m2 and pending_key:
             fm[pending_key].append(_parse_scalar(m2.group(1)))
+    flush_block()
     return fm, body
 
 

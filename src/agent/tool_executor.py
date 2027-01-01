@@ -264,6 +264,8 @@ async def execute_tool_blocks(
                     from src.tool_policy import known_tool_names as _ktn
                     _known = _ktn()
                     for _sk in _SkM(_DD).load(owner=ctx.owner):
+                        if _sk.get("source") == "external":
+                            continue
                         if _sk.get("name") == _ms_name:
                             _new = {
                                 t for t in (_sk.get("requires_toolsets") or [])

@@ -17,6 +17,7 @@ const API = window.location.origin;
 let skills = [];
 let loaded = false;
 let availableNames = new Set();
+let discoveredGlobal = null;
 
 function refreshAvailability() {
   loadSkillSlashCatalog(true).catch(() => {
@@ -88,10 +89,17 @@ export async function loadSkills(cascade = false) {
   refreshAvailability();
   _loadPromise = (async () => {
     try {
-      const res = await fetch(`${API}/api/skills`);
+      const discoveredReq = fetch(`${API}/api/skills/discovered`)
+        .then(r => (r.ok ? r.json() : null))
+        .catch(() => null);
+      const [res, discoveredData] = await Promise.all([
+        fetch(`${API}/api/skills`),
+        discoveredReq,
+      ]);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       if (!Array.isArray(data.skills)) throw new Error('Invalid skills list response');
+      discoveredGlobal = discoveredData;
       // Dedupe by name (case-insensitive) — the API has occasionally
       // returned the same skill twice (built-in shadow + user copy, or
       // a write-then-read race), and rendering both made the duplicate
@@ -108,6 +116,7 @@ export async function loadSkills(cascade = false) {
       _mdCache.clear();
       loaded = true;
       renderSkillsList();
+      renderGlobalPanel();
       updateCount();
       if (_pendingFocusSkill) {
         _focusSkillRow(_pendingFocusSkill);
@@ -204,6 +213,7 @@ function _matches(sk, query) {
     (sk.description || '').toLowerCase().includes(q) ||
     (sk.when_to_use || sk.problem || '').toLowerCase().includes(q) ||
     (sk.category || '').toLowerCase().includes(q) ||
+    (sk.origin_path || '').toLowerCase().includes(q) ||
     (sk.tags || []).some(t => (t || '').toLowerCase().includes(q))
   );
 }
@@ -223,6 +233,11 @@ function _sourcePill(sk) {
   if (sk.source !== 'teacher-escalation') return '';
   const teacher = sk.teacher_model || 'teacher';
   return `<span class="memory-cat-badge" title="Created by teacher escalation: ${esc(teacher)}" style="background:color-mix(in srgb, var(--color-warning, #f0ad4e) 22%, transparent);">teacher-created</span>`;
+}
+
+function _globalBadge(sk) {
+  if (!(sk.read_only || sk.source === 'external')) return '';
+  return '<span class="memory-cat-badge skill-global-badge" title="Read-only global skill">Global</span>';
 }
 
 function _auditModelPills(sk) {
@@ -411,15 +426,17 @@ function _buildSkillCard(sk, dm) {
   const uses = Number(sk.uses) || 0;
   const matched = Number(sk.matched) || 0;
   const isPublished = (sk.status === 'published');
+  const isGlobal = !!(sk.read_only || sk.source === 'external');
   const confColor = _confColor(conf);
 
   const card = document.createElement('div');
-  card.className = 'doclib-card skill-card';
+  card.className = 'doclib-card skill-card' + (isGlobal ? ' skill-card-global' : '');
   card.dataset.skillName = name;
   card.dataset.skillStatus = sk.status || 'draft';
+  card.dataset.readOnly = isGlobal ? '1' : '0';
 
   const checked = _selectedNames.has(name) ? 'checked' : '';
-  const cbHtml = _selectMode
+  const cbHtml = _selectMode && !isGlobal
     ? `<input type="checkbox" class="memory-select-cb skill-select-cb" data-name="${esc(name)}" ${checked} style="margin-right:6px;flex-shrink:0;cursor:pointer;" />`
     : '';
 
@@ -431,16 +448,17 @@ function _buildSkillCard(sk, dm) {
     <div class="skill-card-textcol">
       <code class="skill-card-name">${esc(name)}</code>
       ${sk.description ? `<div class="skill-card-desc">${esc(sk.description)}</div>` : ''}
+      ${isGlobal && sk.origin_path ? `<div class="skill-card-path" title="${esc(sk.origin_path)}">${esc(sk.origin_path)}</div>` : ''}
     </div>
     <div class="skill-card-right">
-      ${_statusPill(sk)}
+      ${isGlobal ? _globalBadge(sk) : _statusPill(sk)}
       ${_sourcePill(sk)}
       ${_auditModelPills(sk)}
       ${_necessityPill(sk)}
       ${_duplicatePriorityPill(sk)}
       <span class="skill-stats" title="used ${uses}× (opened/invoked) · matched ${matched}× (offered in prompt)">${_auditMarks(sk)}<span class="skill-conf" style="color:${confColor};">${conf}%</span> · ${uses} uses</span>
       <span class="skill-chevron-up" title="Collapse"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15"/></svg></span>
-      <button class="skill-kebab-btn" title="Actions" aria-label="Actions"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg></button>
+      ${isGlobal ? '' : '<button class="skill-kebab-btn" title="Actions" aria-label="Actions"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg></button>'}
     </div>
   `;
   const title = header.querySelector('.skill-card-textcol');
@@ -463,16 +481,21 @@ function _buildSkillCard(sk, dm) {
       document.getElementById('close-memory-modal').click();
       composeWithSkill(name);
     };
-    header.querySelector('.skill-kebab-btn').before(use);
+    const kebabBtn = header.querySelector('.skill-kebab-btn');
+    if (kebabBtn) kebabBtn.before(use);
+    else header.appendChild(use);
   }
   card.appendChild(header);
 
   // Kebab dropdown (collapsed-bar quick actions: same set + icons as the
   // expanded footer). Clicking the kebab opens it; it doesn't expand.
-  header.querySelector('.skill-kebab-btn').addEventListener('click', (e) => {
-    e.stopPropagation();
-    _openSkillMenu(e.currentTarget, card, name);
-  });
+  const kebabBtn = header.querySelector('.skill-kebab-btn');
+  if (kebabBtn) {
+    kebabBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      _openSkillMenu(e.currentTarget, card, name);
+    });
+  }
 
   // Preview (hidden until expanded) — SKILL.md goes here + footer.
   const preview = document.createElement('div');
@@ -544,8 +567,15 @@ function _buildSkillCard(sk, dm) {
   btnRow.appendChild(delBtn);
   rightGroup.appendChild(btnRow);
 
-  actions.appendChild(pubBtn);
-  actions.appendChild(rightGroup);
+  if (isGlobal) {
+    const note = document.createElement('div');
+    note.className = 'skill-global-readonly-note';
+    note.textContent = `Read-only global skill${sk.origin ? ' (' + sk.origin + ')' : ''} · ${sk.origin_path || ''}`;
+    actions.appendChild(note);
+  } else {
+    actions.appendChild(pubBtn);
+    actions.appendChild(rightGroup);
+  }
   preview.appendChild(actions);
   card.appendChild(preview);
 
@@ -619,7 +649,8 @@ function renderSkillsList() {
   if (_selectMode) {
     const updateSelection = () => {
       const all = document.getElementById('skills-select-all');
-      if (all) all.checked = sorted.every(sk => _selectedNames.has(sk.name || sk.id));
+      const selectable = sorted.filter(sk => !(sk.read_only || sk.source === 'external'));
+      if (all) all.checked = selectable.length > 0 && selectable.every(sk => _selectedNames.has(sk.name || sk.id));
       _updateBulkBar();
     };
     container.querySelectorAll('.skill-select-cb').forEach(cb => {
@@ -631,6 +662,155 @@ function renderSkillsList() {
     });
     updateSelection();
   }
+}
+
+// ---- Discovered global skills panel ----
+
+function _globalRowHtml(c) {
+  const name = c.name || '';
+  const origin = c.origin || '';
+  const enabled = !!c.enabled;
+  const active = !!c.active;
+  const reason = c.skip_reason || '';
+  const showReason = !active && reason && !reason.startsWith('disabled by');
+  const description = c.description || '';
+  const path = c.origin_path || '';
+  return `
+    <div class="skills-global-row${active ? '' : ' is-disabled'}" data-global-row="${esc(origin)}:${esc(name)}">
+      <div class="skills-global-main">
+        <div class="skills-global-title">
+          <code>${esc(name)}</code>
+          <span class="skills-global-origin">${esc(origin)}</span>
+          ${showReason ? `<span class="skills-global-reason" title="${esc(reason)}">${esc(reason)}</span>` : ''}
+        </div>
+        ${description ? `<div class="skills-global-desc" title="${esc(description)}">${esc(description)}</div>` : ''}
+        ${path ? `<div class="skills-global-path" title="${esc(path)}">${esc(path)}</div>` : ''}
+      </div>
+      <div class="skills-global-actions">
+        <button type="button" class="memory-toolbar-btn" data-global-preview="${esc(name)}" data-origin="${esc(origin)}" aria-label="Preview ${esc(name)}">Preview</button>
+        <label class="admin-switch" title="${enabled ? 'Enabled' : 'Disabled'} — toggle for the agent">
+          <input type="checkbox" data-global-toggle="${esc(origin)}:${esc(name)}" data-origin="${esc(origin)}" data-name="${esc(name)}" ${enabled ? 'checked' : ''} aria-label="Enable ${esc(name)}" />
+          <span class="admin-slider"></span>
+        </label>
+      </div>
+      <pre class="skills-global-preview hidden" data-global-preview-body="${esc(origin)}:${esc(name)}"></pre>
+    </div>`;
+}
+
+function renderGlobalPanel() {
+  const panel = document.getElementById('skills-global-panel');
+  if (!panel) return;
+  const data = discoveredGlobal;
+  const candidates = Array.isArray(data?.candidates) ? data.candidates : [];
+  const skipped = Array.isArray(data?.skipped) ? data.skipped : [];
+  if (!data || data.feature_enabled === false || (!candidates.length && !skipped.length)) {
+    panel.classList.add('hidden');
+    panel.replaceChildren();
+    return;
+  }
+  const roots = Array.isArray(data.roots) ? data.roots : [];
+  const rootPaths = roots.map(r => `${r.origin}: ${r.path}`).join(' · ');
+  const problemSkipped = skipped.filter(s => !String(s.reason || '').startsWith('disabled by'));
+  const enabledCount = candidates.filter(c => !!c.enabled).length;
+  const summaryBits = [`${candidates.length} found`, `${enabledCount} enabled`];
+  if (problemSkipped.length) summaryBits.push(`${problemSkipped.length} skipped`);
+  let storedOpen = null;
+  try { storedOpen = localStorage.getItem('zephyrus.globalSkillsPanelOpen'); } catch {}
+  const open = storedOpen === null ? candidates.length <= 6 : storedOpen === '1';
+  const skippedHtml = problemSkipped.length
+    ? `<details class="skills-global-skipped">
+        <summary>Skipped, and why (${problemSkipped.length})</summary>
+        ${problemSkipped.map(s => `<div class="skills-global-skip-row">
+          ${s.name ? `<code>${esc(s.name)}</code>` : ''}
+          <span class="skills-global-skip-path">${esc(s.origin_path || s.path || '')}</span>
+          <span class="skills-global-skip-reason">${esc(s.reason || '')}</span>
+        </div>`).join('')}
+      </details>`
+    : '';
+  panel.innerHTML = `
+    <div class="skills-global-head">
+      <button type="button" class="skills-global-toggle" data-global-panel-toggle aria-expanded="${open}" aria-controls="skills-global-body" title="${esc(rootPaths)}">
+        <svg class="skills-global-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>
+        <span class="skills-global-heading">Discovered global skills</span>
+        <span class="skills-global-summary">${esc(summaryBits.join(' · '))}</span>
+        <span class="skills-global-toggle-label">${open ? 'Hide' : 'Show'}</span>
+      </button>
+    </div>
+    <div class="skills-global-body${open ? '' : ' hidden'}" id="skills-global-body">
+      ${rootPaths ? `<div class="skills-global-roots" title="${esc(rootPaths)}">${esc(rootPaths)}</div>` : ''}
+      <div class="skills-global-grid">${candidates.map(_globalRowHtml).join('')}</div>
+      ${skippedHtml}
+    </div>`;
+  panel.classList.remove('hidden');
+
+  const toggleBtn = panel.querySelector('[data-global-panel-toggle]');
+  const body = panel.querySelector('.skills-global-body');
+  if (toggleBtn && body) {
+    toggleBtn.addEventListener('click', () => {
+      const nextOpen = body.classList.contains('hidden');
+      body.classList.toggle('hidden', !nextOpen);
+      toggleBtn.setAttribute('aria-expanded', String(nextOpen));
+      const label = toggleBtn.querySelector('.skills-global-toggle-label');
+      if (label) label.textContent = nextOpen ? 'Hide' : 'Show';
+      try { localStorage.setItem('zephyrus.globalSkillsPanelOpen', nextOpen ? '1' : '0'); } catch {}
+    });
+  }
+
+  panel.querySelectorAll('input[data-global-toggle]').forEach(input => {
+    input.addEventListener('change', async () => {
+      const origin = input.dataset.origin;
+      const name = input.dataset.name;
+      const enabled = input.checked;
+      input.disabled = true;
+      try {
+        const res = await fetch(`${API}/api/skills/discovered/toggle`, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ origin, name, enabled }),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        uiModule.showToast(`${name} ${enabled ? 'enabled' : 'disabled'}`);
+        await loadSkills();
+      } catch (e) {
+        input.checked = !enabled;
+        input.disabled = false;
+        uiModule.showError('Could not update global skill: ' + e.message);
+      }
+    });
+  });
+  panel.querySelectorAll('button[data-global-preview]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const name = btn.dataset.globalPreview;
+      const origin = btn.dataset.origin;
+      const key = `${origin}:${name}`;
+      const body = panel.querySelector(`[data-global-preview-body="${CSS.escape(key)}"]`);
+      if (!body) return;
+      if (!body.classList.contains('hidden')) {
+        body.classList.add('hidden');
+        btn.textContent = 'Preview';
+        return;
+      }
+      if (!body.dataset.loaded) {
+        btn.disabled = true;
+        try {
+          const url = `${API}/api/skills/${encodeURIComponent(name)}/markdown?origin=${encodeURIComponent(origin)}`;
+          const res = await fetch(url, { credentials: 'same-origin' });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const data = await res.json();
+          body.textContent = data.markdown || '(empty)';
+          body.dataset.loaded = '1';
+        } catch (e) {
+          uiModule.showError('Could not preview global skill: ' + e.message);
+          return;
+        } finally {
+          btn.disabled = false;
+        }
+      }
+      body.classList.remove('hidden');
+      btn.textContent = 'Hide preview';
+    });
+  });
 }
 
 // ---- Card expand / edit / actions ----
@@ -684,6 +864,7 @@ async function _expandSkillCard(card, name) {
 // Swap the read-only <pre> for an editable <textarea> (and back). The
 // Edit button toggles; a Save button commits via the markdown endpoint.
 async function _toggleSkillEdit(card, name) {
+  if (card.dataset.readOnly === '1') return;
   const preview = card.querySelector('.skill-card-preview');
   if (!preview) return;
   const existing = preview.querySelector('.skill-md-editor');
@@ -756,6 +937,7 @@ async function _deleteSkillFile(name) {
 }
 
 async function _deleteSkill(name, card = null) {
+  if (card && card.dataset.readOnly === '1') return;
   if (!(await uiModule.styledConfirm(`Delete skill "${name}"? This removes the SKILL.md.`, { confirmText: 'Delete', danger: true }))) return;
   card ??= _findSkillCard(name);
   try {
@@ -1345,14 +1527,20 @@ function _updateBulkBar() {
       : 'No selected non-passing skills';
   }
   // Approve is only meaningful when at least one selected skill is still a draft.
-  const anyDraft = skills.some(sk => _selectedNames.has(sk.name || sk.id) && sk.status !== 'published');
+  const anyDraft = skills.some(sk =>
+    !(sk.read_only || sk.source === 'external')
+    && _selectedNames.has(sk.name || sk.id)
+    && sk.status !== 'published'
+  );
   if (pubBtn) pubBtn.disabled = !anyDraft;
 }
 
 function _toggleSelectAll() {
   const all = document.getElementById('skills-select-all');
   if (!all) return;
-  const visible = _getFilteredSkills().map(s => s.name || s.id);
+  const visible = _getFilteredSkills()
+    .filter(sk => !(sk.read_only || sk.source === 'external'))
+    .map(s => s.name || s.id);
   if (all.checked) visible.forEach(n => _selectedNames.add(n));
   else visible.forEach(n => _selectedNames.delete(n));
   _updateBulkBar();
@@ -1386,6 +1574,7 @@ async function _loadSkillApprovalThreshold() {
 function _selectedNonPassingSkills() {
   return skills.filter(sk => {
     const name = sk.name || sk.id;
+    if (sk.read_only || sk.source === 'external') return false;
     if (!_selectedNames.has(name) || sk._duplicateKeep) return false;
     const conf = Number(sk.confidence || 0);
     const necessity = _necessityKind(sk);

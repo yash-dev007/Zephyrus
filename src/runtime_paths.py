@@ -2,6 +2,7 @@
 
 import os
 import sys
+from pathlib import Path
 
 
 def get_app_root() -> str:
@@ -28,3 +29,40 @@ def get_default_data_dir() -> str:
     if getattr(sys, "frozen", False):
         return os.path.join(os.path.expanduser("~"), ".zephyrus", "data")
     return os.path.join(get_app_root(), "data")
+
+def get_zephyrus_home() -> str:
+    """Return the per-user Zephyrus config/home directory.
+
+    Uses ``Path.home()`` so the same dot-folder layout works on Linux, macOS,
+    and Windows (``HOME`` on POSIX, ``USERPROFILE`` on Windows).
+    """
+    return str(Path.home() / ".zephyrus")
+
+
+def get_user_skills_dir() -> str:
+    """Return Zephyrus's user-global read-only skills directory."""
+    return os.path.join(get_zephyrus_home(), "skills")
+
+
+def get_agents_skills_dir() -> str:
+    """Return the npx/agents user-global skills directory (``~/.agents/skills``)."""
+    return str(Path.home() / ".agents" / "skills")
+
+
+def ensure_user_skills_dir() -> str | None:
+    """Create ``~/.zephyrus/skills`` best-effort at startup.
+
+    Never raises: an unwritable home must not prevent startup. ``~/.agents``
+    is never created by Zephyrus.
+    """
+    import logging
+
+    path = get_user_skills_dir()
+    try:
+        os.makedirs(path, exist_ok=True)
+        return path
+    except Exception as exc:
+        logging.getLogger(__name__).debug(
+            "Could not create user skills directory %s: %s", path, exc
+        )
+        return None

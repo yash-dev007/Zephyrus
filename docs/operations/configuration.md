@@ -130,11 +130,24 @@
 | `ZEPHYRUS_MCP_ALLOWED_COMMANDS` | unset | Restrict allowed stdio MCP commands. |
 | `ZEPHYRUS_COMPACT_WORKSPACE_HISTORY` | unset | Experimental extra workspace-history compression. |
 | `ZEPHYRUS_SKILL_READER` | unset | Enable read-only skill reader rollout. |
+| `ZEPHYRUS_GLOBAL_SKILLS` | unset | Force user-global skill discovery off (`0`/`false`/`off`) or on (`1`/`true`/`on`). |
 | `ZEPHYRUS_ENABLE_HOST_DOCKER` | unset | Enable host Docker access (overlay). |
 | `BACKGROUND_TASK_BROWSER_ACTIVE_SECONDS` | unset | Background task foreground gate tuning. |
 | `BACKGROUND_TASK_FOREGROUND_GATE` | unset | Background task foreground gate. |
 | `BACKGROUND_TASK_MAX_WAIT_SECONDS` | unset | Background task max wait. |
 | `BACKGROUND_TASK_QUIET_MS` | unset | Background task quiet period. |
+
+## Global user skills
+
+User-global skill discovery reads `~/.zephyrus/skills` and `~/.agents/skills` read-only (managed `data/skills` always wins). Home resolves with `Path.home()`; there is no `ZEPHYRUS_HOME` relocation variable and `get_default_data_dir()` is unchanged.
+
+`ZEPHYRUS_GLOBAL_SKILLS` is the kill switch and operator override:
+
+- `0` / `false` / `off` forces the feature off.
+- `1` / `true` / `on` forces it on.
+- Otherwise it is on for `AUTH_ENABLED=false`, a missing `auth.json`, or an `auth.json` with zero or one account; it is off for multi-account auth files and unreadable/malformed auth files.
+
+In a multi-account deployment the feature fails closed by default because the server user's home is shared. Setting `ZEPHYRUS_GLOBAL_SKILLS=1` exposes server-installed global skills to every account by explicit operator choice; per-skill toggles are stored server-wide in `data/global_skill_state.json` (`GLOBAL_SKILL_STATE_FILE`). Per-skill state defaults: `~/.zephyrus/skills` enabled, `~/.agents/skills` disabled; stale toggles for removed folders are ignored.
 
 ## `data/settings.json`
 

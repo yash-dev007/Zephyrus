@@ -698,6 +698,44 @@ def _session_is_research_spinoff(sess) -> bool:
     return False
 
 
+def _recent_web_sources_message(sess, *, limit: int = 6, max_sources: int = 5):
+    """Replay recent web source labels so follow-ups know a lookup happened.
+
+    Saved assistant metadata holds ``web_sources`` but provider sanitization
+    strips metadata before the next request. Without this compact context a
+    follow-up after a failed or partially streamed lookup can make the model
+    deny that any search ran. Treat these as historical references, not fresh
+    evidence for an unrelated new topic.
+    """
+    history = getattr(sess, "history", None) or getattr(sess, "_history", None) or []
+    for msg in reversed(list(history)[-limit:]):
+        md = getattr(msg, "metadata", None)
+        if md is None and isinstance(msg, dict):
+            md = msg.get("metadata")
+        if not isinstance(md, dict):
+            continue
+        sources = md.get("web_sources")
+        if not isinstance(sources, list) or not sources:
+            continue
+        lines = []
+        for i, src in enumerate(sources[:max_sources], 1):
+            if not isinstance(src, dict):
+                continue
+            url = str(src.get("url") or "").strip()
+            if not url:
+                continue
+            title = str(src.get("title") or "").strip()
+            lines.append(f"[{i}] {title}\n    URL: {url}" if title else f"[{i}] {url}")
+        if lines:
+            return untrusted_context_message(
+                "prior web search sources",
+                "Sources retrieved in earlier turns of this conversation. Use them only "
+                "for follow-up questions about that lookup; they are not fresh evidence "
+                "for a new unrelated topic.\n" + "\n".join(lines),
+            )
+    return None
+
+
 async def build_chat_context(
     sess,
     request,
@@ -833,6 +871,11 @@ async def build_chat_context(
 
     # Build messages
     messages = preface + sess.get_context_messages()
+    if not web_sources and not search_context and not is_research_spinoff:
+        prior_web = _recent_web_sources_message(sess)
+        if prior_web:
+            insert_at = len(messages) - 1 if messages and messages[-1].get("role") == "user" else len(messages)
+            messages.insert(insert_at, prior_web)
 
     # Current date/time — injected as a standalone *user*-role context message
     # placed immediately before the latest user turn, NOT folded into the

@@ -30,6 +30,11 @@ def create_directories():
     """Create necessary directories if they don't exist."""
     for directory in (DATA_DIR, PERSONAL_DIR, RUNBOOK_DIR, UPLOAD_DIR):
         os.makedirs(directory, exist_ok=True)
+    try:
+        from src.runtime_paths import ensure_user_skills_dir
+        ensure_user_skills_dir()
+    except Exception as exc:
+        logger.debug("Could not ensure user skills directory: %s", exc)
         
 def initialize_managers(base_dir: str, rag_manager=None) -> Dict[str, Any]:
     """

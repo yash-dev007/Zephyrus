@@ -110,3 +110,36 @@ def test_summarize_stream_error():
     assert "400" in llm_core._summarize_stream_error('event: error\ndata: {"status": 400, "text": "nope"}\n\n')
     assert llm_core._summarize_stream_error(None) == "primary model failed"
     assert llm_core._summarize_stream_error("garbage") == "primary model failed"
+
+
+def test_rate_limit_retries_same_candidate_before_fallback(monkeypatch):
+    monkeypatch.setattr(llm_core.LLMConfig, "RETRY_DELAY", 0)
+    calls = []
+
+    def per_model(model):
+        calls.append(model)
+        if model == "primary" and calls.count("primary") == 1:
+            return ['event: error\ndata: {"status": 429, "text": "rate limited"}\n\n']
+        return ['data: {"delta": "ok"}\n\n', "data: [DONE]\n\n"]
+
+    chunks = _run_fallback(monkeypatch, per_model)
+    assert calls == ["primary", "primary"]
+    assert any('"delta": "ok"' in chunk for chunk in chunks)
+    assert not any('"fallback"' in chunk for chunk in chunks)
+
+
+def test_rate_limit_retries_are_bounded_then_fall_back(monkeypatch):
+    monkeypatch.setattr(llm_core.LLMConfig, "RETRY_DELAY", 0)
+    calls = []
+
+    def per_model(model):
+        calls.append(model)
+        if model == "primary":
+            return ['event: error\ndata: {"status": 429, "text": "rate limited"}\n\n']
+        return ['data: {"delta": "backup"}\n\n', "data: [DONE]\n\n"]
+
+    chunks = _run_fallback(monkeypatch, per_model)
+    assert calls == ["primary", "primary", "primary", "backup"]
+    fallback = [json.loads(c[6:]) for c in chunks if c.startswith("data: ") and '"fallback"' in c]
+    assert fallback and "429" in fallback[0]["reason"]
+    assert any('"backup"' in chunk for chunk in chunks)

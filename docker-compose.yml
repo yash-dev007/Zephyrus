@@ -16,6 +16,10 @@
       # land under /app/.local for the zephyrus user. Persist them so a
       # container recreate does not silently remove installed serve engines.
       - ${APP_DATA_DIR:-./data}/local:/app/.local:z
+      # User-global skills installed on the host. The parent mount lets startup
+      # create ~/.zephyrus/skills with the host user's ownership.
+      - ${HOME}/.agents/skills:/app/.agents/skills:ro,z
+      - ${HOME}/.zephyrus:/app/.zephyrus:z
     extra_hosts:
       # Lets the container reach local services on the Docker host, including
       # Ollama at http://host.docker.internal:11434.

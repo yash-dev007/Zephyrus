@@ -83,6 +83,32 @@ def test_allowed_models_nonempty_list_still_restricts_without_new_flag(monkeypat
         )
 
 
+def test_recent_web_sources_message_replays_saved_metadata():
+    from core.models import ChatMessage, Session
+
+    sess = Session(
+        id="web-sources",
+        name="Web sources",
+        endpoint_url="",
+        model="m",
+        history=[
+            ChatMessage("user", "tell me about open ai skydive"),
+            ChatMessage(
+                "assistant",
+                "Partial answer",
+                metadata={"web_sources": [
+                    {"url": "https://openai.com/index/meet-skydive/", "title": "Meet Skydive"},
+                ]},
+            ),
+        ],
+    )
+    msg = chat_helpers._recent_web_sources_message(sess)
+    assert msg is not None
+    assert "https://openai.com/index/meet-skydive/" in msg["content"]
+    assert "Meet Skydive" in msg["content"]
+    assert msg["metadata"]["source"] == "prior web search sources"
+
+
 def test_no_restriction_allows_any_model(monkeypatch):
     monkeypatch.setattr("routes.chat_helpers.effective_user", lambda request: "alice")
 
