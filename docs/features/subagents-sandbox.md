@@ -82,6 +82,11 @@ transfers), and `claimed_files` (model claims, unverified).
 
 - A coding/testing/debugging agent with no secure provider fails with
   `sandbox unavailable` when `subagents_sandbox_require_secure=true`.
+- Default Docker Compose does not mount the host Docker socket, so the Docker
+  sandbox provider is unavailable inside that container. Enable
+  `docker/host-docker.yml` (see [Deployment](../operations/deployment.md)) or
+  run Zephyrus natively. Setting `subagents_sandbox_require_secure=false`
+  allows the local provider for development only; it is not a security boundary.
 - An unknown network policy fails before the container starts.
 - A sandbox creation error fails the agent; it never falls back to host
   execution.

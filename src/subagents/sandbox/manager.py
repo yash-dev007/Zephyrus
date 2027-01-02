@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from src.constants import DATA_DIR
+from src.host_docker_access import HOST_DOCKER_ACCESS_HINT, running_in_container
 from src.settings import get_setting
 
 from src.subagents.sandbox.artifacts import (
@@ -160,6 +161,9 @@ class SandboxManager:
             self._provider = self._select_provider()
         return self._provider
 
+    def _docker_unavailable_hint(self) -> str:
+        return f" {HOST_DOCKER_ACCESS_HINT}" if running_in_container() else ""
+
     def _select_provider(self) -> SandboxProvider:
         name = self.config.provider
         if name == "auto":
@@ -169,11 +173,15 @@ class SandboxManager:
                 raise SandboxUnavailable(
                     "No secure sandbox provider is available. Install Docker or "
                     "set subagents_sandbox_require_secure=false for local development."
+                    + self._docker_unavailable_hint()
                 )
             return LocalSandboxProvider()
         if name == "docker":
             if not DockerSandboxProvider.available():
-                raise SandboxUnavailable("Docker sandbox provider is unavailable.")
+                raise SandboxUnavailable(
+                    "Docker sandbox provider is unavailable."
+                    + self._docker_unavailable_hint()
+                )
             return DockerSandboxProvider()
         if name == "local":
             if self.config.require_secure:

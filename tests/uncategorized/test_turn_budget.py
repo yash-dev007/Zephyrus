@@ -51,7 +51,7 @@ async def test_failed_stream_closes_before_fallback(monkeypatch, limit):
         events.append(model)
         if model == "primary":
             try:
-                yield 'event: error\ndata: {"status":503}\n\n'
+                yield 'event: error\ndata: {"status":400}\n\n'
             finally:
                 events.append("closed")
         else:
@@ -161,6 +161,50 @@ async def test_nonstream_charges_and_denies_before_transport(monkeypatch):
             await llm_core.llm_call_async(*args, max_tokens=30)
         assert exc.value.status_code == 429
         assert budget.reported == 58 and not budget.reserved and len(calls) == 2
+    finally:
+        current_budget.reset(token)
+
+
+@pytest.mark.asyncio
+async def test_nonstream_retry_releases_reservation_before_backoff(monkeypatch):
+    budget = TurnBudget(100)
+    token = current_budget.set(budget)
+    monkeypatch.setattr(llm_core, "_get_cached_response", lambda *a: None)
+    monkeypatch.setattr(llm_core, "_set_cached_response", lambda *a: None)
+    monkeypatch.setattr(llm_core, "_is_host_dead", lambda *a: False)
+    monkeypatch.setattr(llm_core, "_get_http_client", lambda: None)
+    monkeypatch.setattr(llm_core.LLMConfig, "RETRY_DELAY", 10)
+    responses = [
+        SimpleNamespace(is_success=False, status_code=429, text='{"error":"slow down"}'),
+        SimpleNamespace(
+            is_success=True,
+            json=lambda: {
+                "choices": [{"message": {"content": "ok"}}],
+                "usage": {"prompt_tokens": 19, "completion_tokens": 10},
+            },
+        ),
+    ]
+
+    async def async_send(*args, **kwargs):
+        return responses.pop(0)
+
+    monkeypatch.setattr(llm_core, "httpx_post_kimi_aware_async", async_send)
+    reserved_during_sleep = []
+
+    async def fake_sleep(seconds):
+        reserved_during_sleep.append((seconds, budget.reserved))
+
+    monkeypatch.setattr(llm_core.asyncio, "sleep", fake_sleep)
+    try:
+        result = await llm_core.llm_call_async(
+            "https://api.openai.com/v1",
+            "test",
+            [{"role": "user", "content": "hi"}],
+            max_tokens=30,
+        )
+        assert result == "ok"
+        assert reserved_during_sleep == [(10, 0)]
+        assert budget.reserved == 0 and budget.reported == 29
     finally:
         current_budget.reset(token)
 

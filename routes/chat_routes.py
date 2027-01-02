@@ -64,6 +64,30 @@ _active_streams: Dict[str, dict] = {}
 _IMAGE_MODEL_PREFIXES = ("gpt-image", "dall-e", "chatgpt-image")
 
 
+def _request_fallback_candidates(request, owner, log_context: str) -> list:
+    """Resolve owner-approved fallback models shared by chat and subagents."""
+    try:
+        from src.endpoint_resolver import resolve_chat_fallback_candidates
+        candidates = resolve_chat_fallback_candidates(owner=owner)
+    except Exception as e:
+        logger.warning("Fallback candidates unresolved for %s: %s", log_context, e)
+        candidates = []
+    # A fallback must never answer with a model the caller's allowlist forbids.
+    try:
+        allowed = _allowed_models_for_request(request)
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.warning("Fallback allowlist lookup failed; failing closed for %s", log_context, exc_info=e)
+        raise HTTPException(401, "Authentication required")
+    if allowed is not None:
+        candidates = [
+            cand for cand in candidates
+            if len(cand) > 1 and cand[1] in allowed
+        ]
+    return candidates
+
+
 def _stream_set(session_id: str, **fields) -> None:
     """Update fields on the active-stream entry for `session_id`, or
     no-op if the entry has already been popped. Using .get() avoids a
@@ -1363,28 +1387,9 @@ def setup_chat_routes(
             # Configured fallback chain for the default chat model. Tried in
             # order if the session's primary model fails before producing
             # output. Resolved once per request.
-            try:
-                from src.endpoint_resolver import resolve_chat_fallback_candidates
-                _fallback_candidates = resolve_chat_fallback_candidates(owner=_user)
-            except Exception as e:
-                logger.warning("Chat fallback candidates unresolved for session %s: %s", session, e)
-                _fallback_candidates = []
-            # A fallback must never answer with a model the caller's allowlist
-            # forbids — otherwise a restricted user reaches a blocked model by
-            # letting the primary fail. None = unrestricted (single-user /
-            # admin / unconfigured), so the chain passes through untouched.
-            try:
-                _allowed_fb = _allowed_models_for_request(request)
-            except HTTPException:
-                raise
-            except Exception as e:
-                logger.warning("Fallback allowlist lookup failed; failing closed for session %s", session, exc_info=e)
-                raise HTTPException(401, "Authentication required")
-            if _allowed_fb is not None:
-                _fallback_candidates = [
-                    _cand for _cand in _fallback_candidates
-                    if len(_cand) > 1 and _cand[1] in _allowed_fb
-                ]
+            _fallback_candidates = _request_fallback_candidates(
+                request, _user, f"session {session}",
+            )
 
             # Send model name early so the frontend can show it during streaming
             _model_suffix = "Research" if effective_do_research else None
@@ -2097,6 +2102,9 @@ def setup_chat_routes(
         if options.get("incognito") is True:
             sess.incognito = True
         _remember_workspace(sess, session_id, workspace)
+        fallbacks = tuple(_request_fallback_candidates(
+            request, owner, f"subagent session {session_id}",
+        ))
         return subagents.ParentContext(
             session_id=session_id,
             owner=owner,
@@ -2104,6 +2112,7 @@ def setup_chat_routes(
             model=getattr(sess, "model", "") or "",
             endpoint_url=getattr(sess, "endpoint_url", "") or "",
             headers=getattr(sess, "headers", {}) or {},
+            fallbacks=fallbacks,
             tool_policy=ToolPolicy(
                 disabled_tools=frozenset(
                     set(get_setting("disabled_tools", []) or [])

@@ -99,7 +99,7 @@ class LLMConfig:
     DEFAULT_TEMPERATURE = 1.0
     DEFAULT_MAX_TOKENS = 0
     MAX_RETRIES = 3
-    RETRY_DELAY = 0.5
+    RETRY_DELAY = 10
     STREAM_TIMEOUT = 300
     # TCP+TLS connect budget for a SINGLE attempt. The old hard-coded 3.0s
     # assumed LAN/Tailscale peers ('SYN in <100ms'); it is too tight for public
@@ -1159,8 +1159,10 @@ async def llm_call_async(
                     f"LLM async call to {target_url} failed in {duration:.2f}s "
                     f"(attempt {attempt}): HTTP {r.status_code} {friendly}"
                 )
-                if r.status_code in (429, 502, 503, 504) and attempt < max_retries:
-                    await asyncio.sleep(LLMConfig.RETRY_DELAY)
+                if (r.status_code == 429 or r.status_code == 408 or r.status_code >= 500) and attempt < max_retries:
+                    if reservation:
+                        reservation.settle()
+                    await asyncio.sleep(LLMConfig.RETRY_DELAY * attempt)
                     continue
                 raise HTTPException(r.status_code, friendly)
             logger.info(f"LLM async call to {target_url} succeeded in {duration:.2f}s (attempt {attempt})")
@@ -1187,13 +1189,17 @@ async def llm_call_async(
             logger.warning(f"LLM async connect to {target_url} failed after {duration:.2f}s: {e}{_tail}")
             if _cooled or attempt >= max_retries:
                 raise HTTPException(503, f"Cannot reach {_host_key(target_url)}: {e}")
-            await asyncio.sleep(LLMConfig.RETRY_DELAY)
+            if reservation:
+                reservation.settle()
+            await asyncio.sleep(LLMConfig.RETRY_DELAY * attempt)
         except (httpx.RequestError, httpx.HTTPStatusError) as e:
             duration = time.time() - start
             logger.warning(f"LLM async call attempt {attempt} failed after {duration:.2f}s: {e}")
             if attempt >= max_retries:
                 raise HTTPException(502, f"POST {target_url} failed after {max_retries} attempts: {e}")
-            await asyncio.sleep(LLMConfig.RETRY_DELAY)
+            if reservation:
+                reservation.settle()
+            await asyncio.sleep(LLMConfig.RETRY_DELAY * attempt)
         finally:
             if reservation:
                 reservation.settle()
@@ -1898,18 +1904,24 @@ def _stream_error_status(err_chunk: Optional[str]) -> Optional[int]:
     return None
 
 
-_STREAM_RATE_LIMIT_ATTEMPTS = 3
+_STREAM_RETRY_ATTEMPTS = 3
+
+
+def _is_retryable_stream_error(status: Optional[int]) -> bool:
+    """Transient upstream failures worth retrying on the same candidate."""
+    return status in (408, 429) or (status is not None and 500 <= status < 600)
 
 
 async def stream_llm_with_fallback(candidates, messages, **kwargs):
-    """Wrap stream_llm with bounded 429 retries and an ordered fallback chain.
+    """Wrap stream_llm with bounded retries and an ordered fallback chain.
 
     `candidates` is a list of (url, model, headers). Each is tried in order,
     but only retried on a *pre-content* failure — i.e. an ``event: error``
     that arrives before any assistant text / tool-call data has been yielded.
-    A pre-content HTTP 429 gets bounded retries on the same candidate first,
-    because rate limits are usually transient; other pre-content errors move
-    to the next candidate. Once a candidate has emitted real output we never
+    A pre-content transient error (429, 408, 5xx — including timeouts and
+    connection failures, which surface as 502/503/504) is retried on the same
+    candidate with backoff (10s, then 20s); other pre-content errors move to
+    the next candidate. Once a candidate has emitted real output we never
     switch or retry (that would duplicate streamed tokens); a later error
     from that candidate passes through unchanged. The dead-host cooldown in
     stream_llm makes repeat attempts at an offline primary effectively instant.
@@ -1925,10 +1937,10 @@ async def stream_llm_with_fallback(candidates, messages, **kwargs):
     last_error = None
     for i, (url, model, headers) in enumerate(cands):
         is_last = (i == len(cands) - 1)
-        for attempt in range(1, _STREAM_RATE_LIMIT_ATTEMPTS + 1):
+        for attempt in range(1, _STREAM_RETRY_ATTEMPTS + 1):
             emitted = False
             moved_on = False
-            rate_limited_chunk = None
+            retry_chunk = None
             # A pre-content break must release the model slot and token reservation
             # before the next attempt/candidate attempts admission.
             async with aclosing(stream_llm(url, model, messages, headers=headers, **kwargs)) as stream:
@@ -1937,11 +1949,12 @@ async def stream_llm_with_fallback(candidates, messages, **kwargs):
                         if '"code":"turn_budget"' in chunk:
                             yield chunk
                             return
-                        if not emitted and _stream_error_status(chunk) == 429 and attempt < _STREAM_RATE_LIMIT_ATTEMPTS:
-                            rate_limited_chunk = chunk
+                        status = _stream_error_status(chunk)
+                        if not emitted and _is_retryable_stream_error(status) and attempt < _STREAM_RETRY_ATTEMPTS:
+                            retry_chunk = chunk
                             logger.warning(
-                                "[stream] %s rate limited before output; retry %s/%s",
-                                model, attempt, _STREAM_RATE_LIMIT_ATTEMPTS - 1,
+                                "[stream] %s transient error (status %s) before output; retry %s/%s",
+                                model, status, attempt, _STREAM_RETRY_ATTEMPTS - 1,
                             )
                             break
                         if not emitted and not is_last:
@@ -1984,7 +1997,7 @@ async def stream_llm_with_fallback(candidates, messages, **kwargs):
                             }) + '\n\n')
                         emitted = True
                     yield chunk
-            if rate_limited_chunk is not None:
+            if retry_chunk is not None:
                 await asyncio.sleep(LLMConfig.RETRY_DELAY * attempt)
                 continue
             if moved_on:

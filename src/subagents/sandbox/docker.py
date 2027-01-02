@@ -9,12 +9,16 @@ and CPU/memory/PID limits. The host Docker socket is never mounted.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import shutil
+import socket
 import subprocess
 import uuid
 from typing import Optional
 
+from src.constants import DATA_DIR
+from src.host_docker_access import local_docker_available, running_in_container
 from src.subagents.sandbox.base import (
     SandboxError,
     SandboxHandle,
@@ -31,6 +35,64 @@ def _docker_bin() -> Optional[str]:
     return shutil.which("docker")
 
 
+def _host_workspace_path(workspace: str) -> str:
+    """Translate a workspace under DATA_DIR to its host path when running in Docker."""
+    if not running_in_container():
+        return workspace
+    real_workspace = os.path.realpath(workspace)
+    real_data = os.path.realpath(DATA_DIR)
+    if not (real_workspace == real_data or real_workspace.startswith(real_data + os.sep)):
+        raise SandboxUnavailable(
+            f"Sandbox workspace '{workspace}' is outside the host-mounted data directory."
+        )
+    binary = _docker_bin()
+    if not binary:
+        raise SandboxUnavailable(
+            "Cannot translate the sandbox workspace path without the Docker CLI."
+        )
+    try:
+        result = subprocess.run(
+            [binary, "inspect", "--format", "{{json .Mounts}}", socket.gethostname()],
+            capture_output=True, text=True, timeout=5,
+        )
+    except Exception as exc:
+        raise SandboxUnavailable(
+            f"Could not inspect the Zephyrus container mounts: {exc}"
+        ) from exc
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip()[:200]
+        raise SandboxUnavailable(
+            "Could not determine the host path for the sandbox workspace"
+            + (f": {detail}" if detail else ".")
+        )
+    try:
+        mounts = json.loads((result.stdout or "") or "[]")
+    except (TypeError, ValueError) as exc:
+        raise SandboxUnavailable("Docker returned invalid container mount data.") from exc
+    if not isinstance(mounts, list):
+        raise SandboxUnavailable("Docker returned invalid container mount data.")
+    best_dest = None
+    best_source = None
+    for mount in mounts:
+        if not isinstance(mount, dict):
+            continue
+        dest = os.path.normpath(str(mount.get("Destination") or ""))
+        source = str(mount.get("Source") or "")
+        if dest == "." or not source:
+            continue
+        if dest != "/" and real_data != dest and not real_data.startswith(dest + os.sep):
+            continue
+        if best_dest is None or len(dest) > len(best_dest):
+            best_dest = dest
+            best_source = source
+    if best_dest is None or best_source is None:
+        raise SandboxUnavailable(
+            "Sandbox workspace is not on a host-mounted data directory; "
+            "mount the Zephyrus data directory as a Docker bind mount or volume."
+        )
+    return os.path.join(best_source, os.path.relpath(real_workspace, best_dest))
+
+
 class DockerSandboxProvider(SandboxProvider):
     name = "docker"
 
@@ -40,7 +102,7 @@ class DockerSandboxProvider(SandboxProvider):
         if _AVAILABLE is not None:
             return _AVAILABLE
         binary = _docker_bin()
-        if not binary:
+        if not binary or not local_docker_available(cli_available=True):
             _AVAILABLE = False
             return False
         try:
@@ -48,7 +110,10 @@ class DockerSandboxProvider(SandboxProvider):
                 [binary, "info", "--format", "{{.ServerVersion}}"],
                 capture_output=True, text=True, timeout=5,
             )
-            _AVAILABLE = result.returncode == 0
+            # Some Docker CLIs exit 0 even when the daemon is unreachable; require
+            # an actual server version so an unreachable daemon is not misreported
+            # as a missing sandbox image.
+            _AVAILABLE = result.returncode == 0 and bool((result.stdout or "").strip())
         except Exception:
             _AVAILABLE = False
         return _AVAILABLE
@@ -78,7 +143,8 @@ class DockerSandboxProvider(SandboxProvider):
             )
             if await inspect.wait() != 0:
                 raise SandboxUnavailable(
-                    f"Sandbox image '{spec.image}' is not available locally."
+                    f"Sandbox image '{spec.image}' is not available locally. "
+                    f"Pull it with `docker pull {spec.image}` or update subagents_sandbox_image."
                 )
         except SandboxUnavailable:
             raise
@@ -103,7 +169,7 @@ class DockerSandboxProvider(SandboxProvider):
             "--cpus", str(limits.cpus),
             "--pids-limit", str(int(limits.pids)),
             "--ulimit", "nofile=256:256",
-            "-v", f"{os.path.realpath(spec.workspace)}:/workspace:rw",
+            "-v", f"{_host_workspace_path(os.path.realpath(spec.workspace))}:/workspace:rw",
             "-w", "/workspace",
             "--label", "zephyrus.sandbox=1",
             "--entrypoint", entrypoint,

@@ -379,3 +379,110 @@ def test_subagent_openai_request_omits_provider_specific_thinking():
         False, disable_thinking=True,
     )
     assert "thinking" not in payload
+
+
+def _provider_parent(tmp_path, fallbacks=()):
+    return ParentContext(
+        session_id="sess-sub", owner="alice", workspace=str(tmp_path),
+        model="primary", endpoint_url="https://primary.example/v1/chat/completions",
+        headers={}, fallbacks=tuple(fallbacks), tool_policy=ToolPolicy(),
+    )
+
+
+def _fake_provider_stream(monkeypatch, script):
+    from src import llm_core
+    monkeypatch.setattr(llm_core.LLMConfig, "RETRY_DELAY", 0)
+    calls = []
+
+    async def fake_stream(url, model, messages, **kwargs):
+        calls.append((url, model))
+        for chunk in script(len(calls), url, model):
+            yield chunk
+
+    monkeypatch.setattr(llm_core, "stream_llm", fake_stream)
+    return calls
+
+
+def test_subagent_retries_rate_limited_primary_then_succeeds(tmp_path, monkeypatch):
+    error = 'event: error\ndata: {"status": 429, "text": "rate limited"}\n\n'
+    success = ['data: ' + json.dumps({"delta": _json_result()}) + "\n\n", "data: [DONE]\n\n"]
+
+    calls = _fake_provider_stream(
+        monkeypatch, lambda n, url, model: [error] if n == 1 else success,
+    )
+
+    async def scenario():
+        manager = SubagentManager("sess-sub")
+        record = await manager.spawn(
+            AgentSpec(name="R", role="research", task="work"),
+            _provider_parent(
+                tmp_path,
+                fallbacks=(("https://backup.example/v1/chat/completions", "backup", {}),),
+            ),
+        )
+        await manager.wait([record.agent_id])
+        return record
+
+    record = asyncio.run(scenario())
+    assert record.status == "completed"
+    assert calls == [("https://primary.example/v1/chat/completions", "primary")] * 2
+
+
+def test_subagent_moves_to_fallback_on_permanent_provider_error(tmp_path, monkeypatch):
+    error = 'event: error\ndata: {"status": 400, "text": "bad request"}\n\n'
+    success = ['data: ' + json.dumps({"delta": _json_result()}) + "\n\n", "data: [DONE]\n\n"]
+
+    calls = _fake_provider_stream(
+        monkeypatch,
+        lambda n, url, model: [error] if model == "primary" else success,
+    )
+
+    async def scenario():
+        manager = SubagentManager("sess-sub")
+        record = await manager.spawn(
+            AgentSpec(name="R", role="research", task="work"),
+            _provider_parent(
+                tmp_path,
+                fallbacks=(("https://backup.example/v1/chat/completions", "backup", {}),),
+            ),
+        )
+        await manager.wait([record.agent_id])
+        return record
+
+    record = asyncio.run(scenario())
+    assert record.status == "completed"
+    assert calls == [
+        ("https://primary.example/v1/chat/completions", "primary"),
+        ("https://backup.example/v1/chat/completions", "backup"),
+    ]
+
+
+def test_subagent_retries_transient_server_error_then_falls_back(tmp_path, monkeypatch):
+    error = 'event: error\ndata: {"status": 503, "text": "unavailable"}\n\n'
+    success = ['data: ' + json.dumps({"delta": _json_result()}) + "\n\n", "data: [DONE]\n\n"]
+
+    calls = _fake_provider_stream(
+        monkeypatch,
+        lambda n, url, model: [error] if model == "primary" else success,
+    )
+
+    async def scenario():
+        manager = SubagentManager("sess-sub")
+        record = await manager.spawn(
+            AgentSpec(name="R", role="research", task="work"),
+            _provider_parent(
+                tmp_path,
+                fallbacks=(("https://backup.example/v1/chat/completions", "backup", {}),),
+            ),
+        )
+        await manager.wait([record.agent_id])
+        return record
+
+    record = asyncio.run(scenario())
+    assert record.status == "completed"
+    assert calls == [
+        ("https://primary.example/v1/chat/completions", "primary"),
+        ("https://primary.example/v1/chat/completions", "primary"),
+        ("https://primary.example/v1/chat/completions", "primary"),
+        ("https://backup.example/v1/chat/completions", "backup"),
+    ]

@@ -370,3 +370,40 @@ def test_panel_uses_current_folder_before_first_message(router, tmp_path, monkey
         assert len(subagents.get_manager("sess-route").records) == 2
 
     asyncio.run(scenario())
+
+
+def test_spawn_parent_includes_allowlisted_provider_fallbacks(router, monkeypatch):
+    router_obj, _session = router
+    import src.endpoint_resolver as endpoint_resolver
+
+    monkeypatch.setattr("src.settings.is_feature_enabled", lambda *a: True)
+    monkeypatch.setattr(
+        chat_routes, "_allowed_models_for_request",
+        lambda request: {"test-model", "backup"},
+    )
+    monkeypatch.setattr(
+        endpoint_resolver, "resolve_chat_fallback_candidates",
+        lambda owner=None: [
+            ("https://backup.example/v1/chat/completions", "backup", {"Authorization": "Bearer b"}),
+            ("https://forbidden.example/v1/chat/completions", "forbidden", {}),
+        ],
+    )
+
+    async def fake(*args, **kwargs):
+        return json.dumps({"summary": "ok"}), [], {}
+
+    monkeypatch.setattr("src.subagents.loop._collect_model", fake)
+    spawn = _route(router_obj, "/api/chat/{session_id}/agents/spawn", "POST")
+
+    async def scenario():
+        result = await spawn(_request({
+            "agents": [{"name": "A", "role": "research", "task": "Summarize"}],
+        }), "sess-route")
+        manager = subagents.get_manager("sess-route")
+        await manager.wait([result["agents"][0]["agent_id"]])
+        return manager.parent
+
+    parent = asyncio.run(scenario())
+    assert parent.fallbacks == (
+        ("https://backup.example/v1/chat/completions", "backup", {"Authorization": "Bearer b"}),
+    )

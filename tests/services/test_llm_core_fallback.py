@@ -91,7 +91,7 @@ def test_duplicate_route_is_attempted_only_once(monkeypatch):
 
     async def fake_stream(url, model, messages, **kw):
         calls.append((url, model))
-        yield 'event: error\ndata: {"status": 503, "text": "down"}\n\n'
+        yield 'event: error\ndata: {"status": 400, "text": "bad request"}\n\n'
 
     monkeypatch.setattr(llm_core, "stream_llm", fake_stream)
 
@@ -143,3 +143,63 @@ def test_rate_limit_retries_are_bounded_then_fall_back(monkeypatch):
     fallback = [json.loads(c[6:]) for c in chunks if c.startswith("data: ") and '"fallback"' in c]
     assert fallback and "429" in fallback[0]["reason"]
     assert any('"backup"' in chunk for chunk in chunks)
+
+
+def test_transient_server_error_retries_same_candidate(monkeypatch):
+    monkeypatch.setattr(llm_core.LLMConfig, "RETRY_DELAY", 0)
+    calls = []
+
+    def per_model(model):
+        calls.append(model)
+        if calls.count(model) == 1:
+            return ['event: error\ndata: {"status": 503, "text": "upstream down"}\n\n']
+        return ['data: {"delta": "ok"}\n\n', "data: [DONE]\n\n"]
+
+    chunks = _run_fallback(monkeypatch, per_model)
+    assert calls == ["primary", "primary"]
+    assert any('"delta": "ok"' in chunk for chunk in chunks)
+
+
+def test_non_retryable_client_error_moves_to_fallback_without_retry(monkeypatch):
+    calls = []
+
+    def per_model(model):
+        calls.append(model)
+        if model == "primary":
+            return ['event: error\ndata: {"status": 400, "text": "bad request"}\n\n']
+        return ['data: {"delta": "backup"}\n\n', "data: [DONE]\n\n"]
+
+    _run_fallback(monkeypatch, per_model)
+    assert calls == ["primary", "backup"]
+
+
+def test_stream_retry_backoff_is_ten_then_twenty_seconds(monkeypatch):
+    sleeps = []
+
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(llm_core.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(llm_core.LLMConfig, "RETRY_DELAY", 10)
+    calls = []
+
+    def per_model(model):
+        calls.append(model)
+        return ['event: error\ndata: {"status": 429, "text": "rate limited"}\n\n']
+
+    async def run():
+        out = []
+        async for c in llm_core.stream_llm_with_fallback(
+            [("u1", "primary", {})], [{"role": "user", "content": "hi"}]
+        ):
+            out.append(c)
+        return out
+
+    async def fake_stream(url, model, messages, **kw):
+        for ln in per_model(model):
+            yield ln
+
+    monkeypatch.setattr(llm_core, "stream_llm", fake_stream)
+    asyncio.run(run())
+    assert calls == ["primary", "primary", "primary"]
+    assert sleeps == [10, 20]

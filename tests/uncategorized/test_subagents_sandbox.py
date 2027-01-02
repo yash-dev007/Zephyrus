@@ -185,6 +185,105 @@ def test_local_provider_requires_explicit_opt_in(tmp_path):
         SandboxManager("sess", SandboxConfig(provider="local", require_secure=True))
 
 
+def test_docker_available_false_inside_container_without_host_access(monkeypatch):
+    import src.subagents.sandbox.docker as docker_mod
+
+    monkeypatch.setattr(docker_mod, "_AVAILABLE", None)
+    monkeypatch.setattr(docker_mod, "_docker_bin", lambda: "/usr/bin/docker")
+    monkeypatch.setattr(docker_mod, "local_docker_available", lambda **kw: False)
+    assert docker_mod.DockerSandboxProvider.available() is False
+
+
+def test_docker_available_requires_real_daemon_response(monkeypatch):
+    import src.subagents.sandbox.docker as docker_mod
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(docker_mod, "_AVAILABLE", None)
+    monkeypatch.setattr(docker_mod, "_docker_bin", lambda: "/usr/bin/docker")
+    monkeypatch.setattr(docker_mod, "local_docker_available", lambda **kw: True)
+    monkeypatch.setattr(
+        docker_mod.subprocess, "run",
+        lambda *a, **k: SimpleNamespace(returncode=0, stdout="", stderr="Cannot connect"),
+    )
+    assert docker_mod.DockerSandboxProvider.available() is False
+
+    monkeypatch.setattr(docker_mod, "_AVAILABLE", None)
+    monkeypatch.setattr(
+        docker_mod.subprocess, "run",
+        lambda *a, **k: SimpleNamespace(returncode=0, stdout="29.0.0\n", stderr=""),
+    )
+    assert docker_mod.DockerSandboxProvider.available() is True
+
+
+def test_host_workspace_path_translates_container_data_dir(monkeypatch, tmp_path):
+    import src.subagents.sandbox.docker as docker_mod
+    from types import SimpleNamespace
+
+    data_dir = tmp_path / "data"
+    workspace = data_dir / "subagents" / "sess" / "a1" / "workspace"
+    workspace.mkdir(parents=True)
+    monkeypatch.setattr(docker_mod, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(docker_mod, "running_in_container", lambda: True)
+    monkeypatch.setattr(docker_mod, "_docker_bin", lambda: "/usr/bin/docker")
+    monkeypatch.setattr(docker_mod.socket, "gethostname", lambda: "zephyrus-1")
+    monkeypatch.setattr(
+        docker_mod.subprocess, "run",
+        lambda *a, **k: SimpleNamespace(
+            returncode=0,
+            stdout=json.dumps([{"Destination": str(data_dir), "Source": "/host/data"}]),
+            stderr="",
+        ),
+    )
+    assert docker_mod._host_workspace_path(str(workspace)) == (
+        "/host/data/subagents/sess/a1/workspace"
+    )
+
+
+def test_host_workspace_path_uses_longest_matching_mount(monkeypatch, tmp_path):
+    import src.subagents.sandbox.docker as docker_mod
+    from types import SimpleNamespace
+
+    data_dir = tmp_path / "data"
+    workspace = data_dir / "subagents" / "sess" / "a1" / "workspace"
+    workspace.mkdir(parents=True)
+    monkeypatch.setattr(docker_mod, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(docker_mod, "running_in_container", lambda: True)
+    monkeypatch.setattr(docker_mod, "_docker_bin", lambda: "/usr/bin/docker")
+    monkeypatch.setattr(docker_mod.socket, "gethostname", lambda: "zephyrus-1")
+    mount_dest = str(tmp_path)
+    monkeypatch.setattr(
+        docker_mod.subprocess, "run",
+        lambda *a, **k: SimpleNamespace(
+            returncode=0,
+            stdout=json.dumps([
+                {"Destination": "/", "Source": "/host/root"},
+                {"Destination": mount_dest, "Source": "/host/workspace"},
+            ]),
+            stderr="",
+        ),
+    )
+    expected = f"/host/workspace/{data_dir.relative_to(tmp_path).as_posix()}/subagents/sess/a1/workspace"
+    assert docker_mod._host_workspace_path(str(workspace)) == expected
+
+
+def test_host_workspace_path_fails_when_mount_cannot_be_resolved(monkeypatch, tmp_path):
+    import src.subagents.sandbox.docker as docker_mod
+    from types import SimpleNamespace
+
+    data_dir = tmp_path / "data"
+    workspace = data_dir / "subagents" / "sess" / "a1" / "workspace"
+    workspace.mkdir(parents=True)
+    monkeypatch.setattr(docker_mod, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(docker_mod, "running_in_container", lambda: True)
+    monkeypatch.setattr(docker_mod, "_docker_bin", lambda: "/usr/bin/docker")
+    monkeypatch.setattr(
+        docker_mod.subprocess, "run",
+        lambda *a, **k: SimpleNamespace(returncode=1, stdout="", stderr="Error: No such object"),
+    )
+    with pytest.raises(SandboxUnavailable, match="host path"):
+        docker_mod._host_workspace_path(str(workspace))
+
+
 @pytest.mark.skipif(not DockerSandboxProvider.available(), reason="docker unavailable")
 def test_docker_isolation_boundary(tmp_path, monkeypatch):
     monkeypatch.setenv("ADVERSARIAL_SANDBOX_SECRET", "s3cr3t-value")
